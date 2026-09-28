@@ -12,7 +12,9 @@ from . import ghwatch, paths, project, status
 
 DAY = 86400
 THRESHOLD = 3
-LEDGER_RE = re.compile(r"^\s*(?:- )?Task \d+ - ([0-9a-f]{7,40}) - review: fixes")
+SHA_RE = r"[0-9a-f]{7,40}"
+LEDGER_RE = re.compile(r"^\s*(?:- )?Task \d+ - (" + SHA_RE + r"(?:,\s*" + SHA_RE + r")*) - review: fixes")
+KEEP_VERIFY_DAYS = 30
 
 
 def _verify_path():
@@ -26,8 +28,23 @@ def record_verify(project_name, pr, track, ok, ts=None) -> None:
         track = entry.get("track") if isinstance(entry, dict) else None
     rec = {"ts": time.time() if ts is None else ts, "project": project_name, "pr": pr,
            "track": track, "ok": bool(ok)}
-    with open(_verify_path(), "a") as f:
-        f.write(json.dumps(rec) + "\n")
+    path = _verify_path()
+    kept = []
+    try:
+        with open(path) as f:
+            for line in f.read().splitlines():
+                try:
+                    if rec["ts"] - json.loads(line)["ts"] <= KEEP_VERIFY_DAYS * DAY:
+                        kept.append(line)
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    kept.append(json.dumps(rec))
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(kept) + "\n")
+    os.replace(tmp, path)
 
 
 def _commit_time(cwd, sha):
@@ -40,7 +57,7 @@ def _commit_time(cwd, sha):
 
 
 def ledger_fixes(p, t, now, days=7) -> int:
-    plan = status._plan_file(p, t)
+    plan = status.plan_file(p, t)
     if not plan:
         return 0
     try:
@@ -56,7 +73,11 @@ def ledger_fixes(p, t, now, days=7) -> int:
         m = LEDGER_RE.match(line)
         if not m:
             continue
-        ct = _commit_time(wt, m.group(1))
+        ct = None
+        for sha in reversed(re.split(r",\s*", m.group(1))):  # dated by the last sha that resolves
+            ct = _commit_time(wt, sha)
+            if ct is not None:
+                break
         if ct is not None and now - ct <= days * DAY:
             n += 1
     return n
@@ -89,9 +110,11 @@ def suggestions(cfg, p, st, now) -> list:
     out = []
     for t in p.tracks.values():
         key = f"{p.name}/{t.name}"
+        if now - sent.get(key, float("-inf")) < 7 * DAY:
+            continue  # cheap check first: no git or log work inside the 7 days
         reviews = ledger_fixes(p, t, now)
         fails = verify_failures(p.name, t.name, now)
-        if reviews + fails < THRESHOLD or now - sent.get(key, float("-inf")) < 7 * DAY:
+        if reviews + fails < THRESHOLD:
             continue
         parts = []
         if reviews:

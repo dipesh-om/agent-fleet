@@ -1,5 +1,6 @@
 import json
 import os
+from unittest import mock
 
 from tests import gitrepo
 from tests.helpers import FleetTestCase, REPO
@@ -46,7 +47,8 @@ def project_worktree(p, name):
 
 class LedgerTest(QualityBase):
     def make(self, wt, boundary_age=None):
-        ages = {"NEW1": 1 * DAY, "NEW2": 6 * DAY, "PASS": 1 * DAY, "OLD": 8 * DAY,
+        ages = {"NEW1": 1 * DAY, "NEW2": 6 * DAY, "PASS": 1 * DAY, "OLD": 8 * DAY, "OLD2": 9 * DAY,
+                "OLD3": 10 * DAY, "NEW4": 3 * DAY, "NEW5": 1 * DAY, "NEW6": 1 * DAY,
                 "NEW3": boundary_age if boundary_age is not None else 2 * DAY}
         shas = {}
         for k, age in ages.items():
@@ -61,19 +63,43 @@ class LedgerTest(QualityBase):
     def test_counts_only_in_window_fixes(self):
         wt = self.worktree("ui")
         self.make(wt)
-        # NEW1, NEW2, NEW3 count; passed, old, unknown sha and the non-ledger line do not
-        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 3)
+        # Tasks 1, 2, 6 (one sha), 8 (last sha new), 10 (last sha unknown, earlier one new), 11 (two new shas);
+        # not: passed, old, unknown sha, non-ledger line, 9 and 12 (every resolvable sha old)
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 6)
 
     def test_window_edge_is_inclusive(self):
         wt = self.worktree("ui")
         self.make(wt, boundary_age=7 * DAY)
-        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 3)
-        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW + 1), 2)
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 6)
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW + 1), 5)
 
     def test_days_parameter(self):
         wt = self.worktree("ui")
         self.make(wt)
-        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW, days=2), 2)
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW, days=2), 4)
+
+    def test_multi_sha_lines(self):
+        wt = self.worktree("ui")
+        new = gitrepo.commit_file_at(wt, "n.txt", "n", "n", NOW - DAY)
+        old = gitrepo.commit_file_at(wt, "o.txt", "o", "o", NOW - 9 * DAY)
+        cases = [
+            (f"- Task 5 - {old[:7]}, {new[:7]} - review: fixes - several-projects scoping error, x", 1),
+            (f"- Task 5 - {new[:7]}, {old[:7]} - review: fixes", 0),  # dated by the last sha
+            (f"- Task 5 - {old[:7]}, {old[:9]}, {new[:40]} - review: fixes", 1),  # three shas
+            (f"- Task 5 - {old[:7]}, {old[:9]}, {old[:12]} - review: fixes", 0),
+            (f"- Task 5 - {new[:7]},{old[:7]} - review: passed", 0),
+            (f"- Task 5 - {new[:7]}, deadbee - review: fixes", 1),  # last unknown: fall back
+            ("- Task 5 - deadbee, cafebab - review: fixes", 0),
+        ]
+        for line, want in cases:
+            with open(os.path.join(wt, "PLAN.md"), "w") as f:
+                f.write(line + "\n")
+            self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), want, line)
+
+    def test_plan_file_is_public_and_worktree_based(self):
+        from fleetlib import status
+        wt = self.worktree("ui")
+        self.assertEqual(status.plan_file(self.p, self.p.tracks["ui"]), os.path.join(wt, "PLAN.md"))
 
     def test_missing_worktree_or_plan_is_zero(self):
         self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 0)
@@ -116,6 +142,17 @@ class VerifyTest(QualityBase):
         with open(os.path.join(self.paths.state_dir(), "verify.jsonl"), "a") as f:
             f.write("not json\n[1]\n")
         self.assertEqual(self.quality.verify_failures("myapp", "ui", time.time() + 5), 1)
+
+    def test_old_records_pruned_on_append(self):
+        q = self.quality
+        q.record_verify("myapp", 1, "ui", False, ts=NOW - 40 * DAY)
+        q.record_verify("myapp", 2, "ui", False, ts=NOW - 29 * DAY)
+        q.record_verify("myapp", 3, "ui", False, ts=NOW)  # 31 days after #1 is gone; #2 is 29 days old
+        with open(os.path.join(self.paths.state_dir(), "verify.jsonl")) as f:
+            self.assertEqual([json.loads(x)["pr"] for x in f.read().splitlines()], [2, 3])
+        q.record_verify("myapp", 4, "ui", False, ts=NOW + 30 * DAY)  # exactly 30 days: kept
+        with open(os.path.join(self.paths.state_dir(), "verify.jsonl")) as f:
+            self.assertEqual([json.loads(x)["pr"] for x in f.read().splitlines()], [3, 4])
 
     def test_no_log_is_zero(self):
         self.assertEqual(self.quality.verify_failures("myapp", "ui", NOW), 0)
@@ -210,6 +247,16 @@ class SuggestionTest(QualityBase):
         out = self.sug()
         self.assertEqual(sorted(x.split(":")[0] for x in out), ["myapp/db", "myapp/ui"])
         self.assertEqual(sorted(self.st["quality_sent"]), ["myapp/db", "myapp/ui"])
+
+    def test_skips_git_work_inside_the_seven_days(self):
+        self.st["quality_sent"]["myapp/ui"] = NOW - DAY
+        def boom(*a, **k):
+            raise AssertionError("ledger_fixes called for a track still inside its 7 days")
+        for name in ("api", "web", "db"):
+            self.st["quality_sent"]["myapp/" + name] = NOW - DAY
+        with mock.patch.object(self.quality, "ledger_fixes", boom), \
+                mock.patch.object(self.quality, "verify_failures", boom):
+            self.assertEqual(self.sug(), [])
 
     def test_never_edits_fleet_yaml(self):
         self.fixes("ui", 3)

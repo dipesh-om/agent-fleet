@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from . import github, supervisor, tmux, transcript
+from . import github, project, supervisor, tmux, transcript
 
 # Set by the detector module: (p, track, rec, info, pane) -> state name or None.
 STATE_HOOK = None
@@ -24,8 +24,8 @@ def ago(seconds) -> str:
     return f"{s // 86400}d ago"
 
 
-def _plan_file(p, t):
-    wt = os.path.join(p.repo, ".claude", "worktrees", t.name)
+def plan_file(p, t):
+    wt = project.worktree_path(p, t)
     if t.plan:
         return t.plan if os.path.isabs(t.plan) else os.path.join(wt, t.plan)
     found = glob.glob(os.path.join(wt, "docs", "**", "plans", "*.md"), recursive=True)
@@ -34,7 +34,7 @@ def _plan_file(p, t):
 
 
 def _tasks(p, t):
-    path = _plan_file(p, t)
+    path = plan_file(p, t)
     if not path:
         return "-"
     try:

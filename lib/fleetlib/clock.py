@@ -20,7 +20,8 @@ def _local(cfg, now):
 
 
 def due_digests(cfg, now, fired) -> list:
-    """Configured HH:MM times that passed today (local) less than 60 min ago and are not in `fired`."""
+    """Keys 'YYYY-MM-DD HH:MM' (the strings kept in digest_fired) of digests that passed today (local)
+    less than 60 min ago and are not in `fired`."""
     local = _local(cfg, now)
     out = []
     for t in (cfg or {}).get("digest") or []:
@@ -29,17 +30,16 @@ def due_digests(cfg, now, fired) -> list:
             continue
         at = local.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
         age_min = (local - at).total_seconds() / 60
-        hhmm = "%02d:%s" % (int(m.group(1)), m.group(2))
-        if 0 <= age_min < WINDOW_MIN and f"{local:%Y-%m-%d} {hhmm}" not in fired:
-            out.append(hhmm)
+        key = f"{local:%Y-%m-%d} {int(m.group(1)):02d}:{m.group(2)}"
+        if 0 <= age_min < WINDOW_MIN and key not in fired:
+            out.append(key)
     return out
 
 
-def mark_fired(fired, cfg, now, times) -> None:
-    """Record `times` (as returned by due_digests) in `fired` as 'YYYY-MM-DD HH:MM'; keeps the list short."""
-    day = f"{_local(cfg, now):%Y-%m-%d}"
-    for t in times:
-        key = f"{day} {t}"
+def mark_fired(st, keys) -> None:
+    """Record keys returned by due_digests in st['digest_fired']; keeps the list short."""
+    fired = st.setdefault("digest_fired", [])
+    for key in keys:
         if key not in fired:
             fired.append(key)
     del fired[:-KEEP_FIRED]
