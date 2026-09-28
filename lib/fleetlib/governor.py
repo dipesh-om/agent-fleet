@@ -1,0 +1,71 @@
+"""The governor session: registration and safe delivery of event batches into its pane."""
+import os
+import time
+
+from . import config, paths, supervisor, tmux
+
+NAME = "governor"
+DEFAULT_HEADER = "# Governor state\n"
+TEMPLATE = os.path.join("skills", "fleet-governor", "state-template.md")
+
+
+def _header():
+    try:
+        with open(os.path.join(paths.share_dir(), TEMPLATE)) as f:
+            return f.read()
+    except OSError:
+        return DEFAULT_HEADER
+
+
+def ensure_governor(cfg) -> str:
+    """Register the governor if it is missing, make sure its files exist, enable it and sync."""
+    gdir = paths.governor_dir()
+    os.makedirs(os.path.join(gdir, "log"), exist_ok=True)
+    state = os.path.join(gdir, "state.md")
+    if not os.path.exists(state):
+        with open(state, "w") as f:
+            f.write(_header())
+    if supervisor.get(NAME) is None:
+        supervisor.register({
+            "name": NAME, "cwd": gdir, "rc": NAME,
+            "model": config.model_for(cfg, "governor"),
+            "effort": config.effort_for(cfg, "governor"),
+            "mode": "auto",
+            "env": {"CLAUDE_CODE_SUBAGENT_MODEL": config.model_for(cfg, "subagents"),
+                    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(cfg["compactAt"])},
+            "prompt": f"Use the fleet-governor skill. Read {state} first.",
+            "kind": "governor",
+        })
+        line = f"{NAME}: registered"
+    else:
+        line = f"{NAME}: already registered"
+    supervisor.set_enabled(NAME, True)
+    supervisor.sync()
+    return line
+
+
+def one_line(text) -> str:
+    return " / ".join(x for x in (s.strip() for s in text.splitlines()) if x)
+
+
+def deliver(text) -> bool:
+    """Type one batch into the governor's input and submit it.
+
+    False (nothing typed) when the governor is not registered, enabled and running Claude,
+    is busy, or has unsent text in its input box.
+    """
+    msg = one_line(text)
+    if not msg or msg[0] in "/!#":  # a leading / ! # would be a command, a shell line or a note
+        raise ValueError("event text must not start with / ! # or be empty")
+    rec = supervisor.get(NAME)
+    if rec is None or not rec.get("enabled", True):
+        return False
+    if not tmux.windows().get(NAME):
+        return False
+    pane = tmux.capture(NAME)
+    if tmux.is_busy(pane) or tmux.input_box(pane):
+        return False
+    if not tmux.send_literal(NAME, msg):
+        return False
+    time.sleep(0.2)  # let the TUI take the text before Enter
+    return tmux.send_keys(NAME, "Enter")

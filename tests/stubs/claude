@@ -13,6 +13,13 @@ env | grep '^CLAUDE_' | sort > "$HOME/.stub/claude.env.$(basename "$PWD")"
 if [ "$interactive" = 0 ] || [ "$code" != 0 ]; then exit "$code"; fi
 printf '❯ '
 while IFS= read -r line; do
+  # test-only controls (not recorded): fake a busy or limited pane, or go idle again.
+  # Like the real screen: text above, a fresh empty prompt as the last line.
+  case "$line" in
+    /busy) printf '\n%.0s' $(seq 1 20); printf '* Working... (esc to interrupt)\n❯ '; continue;;
+    /idle) printf '\n%.0s' $(seq 1 20); printf '❯ '; continue;;
+    /limit) printf "\n%.0s" $(seq 1 20); printf "You've hit your 5-hour limit - resets 3am\n❯ "; continue;;
+  esac
   printf '%s\n' "$line" >> "$HOME/.stub/claude.input"
   printf '❯ '
 done

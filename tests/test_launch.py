@@ -65,7 +65,8 @@ class LaunchTests(FleetTestCase):
 
     def sessions(self):
         with open(os.path.join(self.fleet.home, ".local/state/fleet/sessions.json")) as f:
-            return {s["name"]: s for s in json.load(f)["sessions"]}
+            # the governor is covered by test_tick
+            return {s["name"]: s for s in json.load(f)["sessions"] if s["name"] != "governor"}
 
     def windows(self):
         return set(self.fleet.tmux("list-windows", "-t", "=fleet", "-F", "#{window_name}").stdout.split())

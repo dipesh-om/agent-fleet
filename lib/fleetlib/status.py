@@ -4,9 +4,10 @@ import os
 import re
 import time
 
-from . import github, project, supervisor, tmux, transcript
+from . import detect, github, project, supervisor, tmux, transcript
 
-# Set by the detector module: (p, track, rec, info, pane) -> state name or None.
+# (p, track, rec, info, pane) -> state name or None. `fleet status` installs detect_state;
+# library callers (and tests) leave it unset and see plain "running".
 STATE_HOOK = None
 
 COLUMNS = (("track", "track"), ("state", "state"), ("tasks", "tasks"), ("pr", "PR"), ("last", "last"))
@@ -67,6 +68,20 @@ def pr_for(prs, branch):
 
 def _merged(prs, branch):
     return prs is not None and any(x.get("headRefName") == branch and x.get("state") == "MERGED" for x in prs)
+
+
+_KIND_STATE = (("limit", "limit"), ("hung", "hung"), ("stalled", "stalled"), ("dead-subagent", "stalled"),
+               ("asking", "asking"), ("finished", "finished"))
+
+
+def detect_state(p, track, rec, info, pane, now=None):
+    """limit, hung, stalled, asking, finished, coding (busy) or idle, from the same detectors as the tick."""
+    now = time.time() if now is None else now
+    kinds = {c.kind for c in detect.session_conditions(rec["name"], pane, info, now)}
+    for kind, state in _KIND_STATE:
+        if kind in kinds:
+            return state
+    return "coding" if tmux.is_busy(pane or "") else "idle"
 
 
 def _refine(p, t, rec, info, pane):

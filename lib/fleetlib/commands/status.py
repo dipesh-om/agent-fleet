@@ -52,6 +52,7 @@ def run(args) -> int:
         print(f"fleet status: no projects found in {paths.projects_dir(cfg)}", file=sys.stderr)
         return 1
     now = time.time()
+    status.STATE_HOOK = status.detect_state
     for n, p in enumerate(projects):
         prs = status.fetch_prs(p)
         rows = status.build_rows(p, prs, now)

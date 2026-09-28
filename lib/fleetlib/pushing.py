@@ -244,9 +244,14 @@ def _claude_usage():
 
 
 def _mark(st, key, on):
-    """Keep `st["active"]` (list, or a set if the caller made one) in step with the condition."""
-    cur = st.setdefault("active", [])
-    if on and key not in cur:
+    """Keep `st["active"]` (tick.json's dict, or a list/set if the caller made one) in step."""
+    cur = st.setdefault("active", {})
+    if isinstance(cur, dict):
+        if on and key not in cur:
+            cur[key] = time.time()
+        elif not on:
+            cur.pop(key, None)
+    elif on and key not in cur:
         cur.add(key) if isinstance(cur, set) else cur.append(key)
     elif not on and key in cur:
         cur.discard(key) if isinstance(cur, set) else cur.remove(key)

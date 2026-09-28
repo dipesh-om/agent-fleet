@@ -1,0 +1,249 @@
+"""fleet-tick: keep sessions alive, guard usage, detect changes, hand the governor one batch.
+
+Steps 1 and 2 (supervisor sync, usage guard) run first and independently. Every step runs in
+its own try/except that logs the traceback to tick.log and carries on, so one broken detector
+never stops restarts or the usage guard.
+"""
+import contextlib
+import copy
+import fcntl
+import os
+import sys
+import time
+import traceback
+from datetime import datetime, timezone
+
+from . import (clock, config, detect, events, ghwatch, governor, paths, project, pushing,
+               quality, supervisor, tmux, transcript)
+
+LOG_MAX = 1_000_000
+LOG_KEEP = 500_000
+PENDING_MAX = 500
+LOCK_WAIT = 60
+USAGE_CMD = "claude -p /usage"
+
+
+# -- log and lock
+
+def _log_path():
+    return os.path.join(paths.state_dir(), "tick.log")
+
+
+def _trim_log(p):
+    try:
+        if os.path.getsize(p) <= LOG_MAX:
+            return
+        with open(p, "rb") as f:
+            f.seek(-LOG_KEEP, os.SEEK_END)
+            data = f.read()
+        nl = data.find(b"\n")
+        data = data[nl + 1:] if nl >= 0 else b""
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+_dry = False
+
+
+def log(msg):
+    if _dry:  # a dry run touches no files
+        print(str(msg).rstrip(), file=sys.stderr)
+        return
+    try:
+        p = _log_path()
+        _trim_log(p)
+        with open(p, "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {str(msg).rstrip()}\n")
+    except OSError:
+        pass
+
+
+def _lock_fd():
+    return os.open(os.path.join(paths.state_dir(), "tick.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+
+
+@contextlib.contextmanager
+def state_lock(wait=LOCK_WAIT):
+    """Exclusive lock on the tick state, shared by the tick and `fleet govern --pause/--resume`."""
+    fd = _lock_fd()
+    end = time.time() + wait
+    held = False
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except OSError:
+                if time.time() >= end:
+                    break  # a stuck tick must not block the human's command for ever
+                time.sleep(0.1)
+        yield
+    finally:
+        if held:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _step(label, fn, default=None):
+    try:
+        return fn()
+    except Exception:
+        log(f"{label} failed:\n{traceback.format_exc()}")
+        return default
+
+
+# -- detectors
+
+def _check_sessions(p, st, live, now):
+    """(event lines, a limit condition is new) for the registered, live tracks of one project."""
+    conds, scope = [], set()
+    for t in p.tracks.values():
+        name = f"{p.name}/{t.name}"
+        rec = supervisor.get(name)
+        if rec is None or not rec.get("enabled", True) or not live.get(name):
+            continue  # only registered sessions with Claude running are ever looked at
+
+        def one(rec=rec, name=name):
+            pane = tmux.capture(name)
+            info = transcript.read(rec["cwd"], rec["session_id"])
+            return detect.session_conditions(name, pane, info, time.time())
+        got = _step(f"{name} detectors", one)
+        if got is None:
+            continue
+        conds.extend(got)
+        scope.add(name)
+    limit_new = any(c.kind == "limit" and c.key not in st["active"] for c in conds)
+    return events.fresh(st, conds, scope), limit_new
+
+
+def _check_github(p, dry):
+    snap = ghwatch.snapshot(p)
+    if snap is None:
+        log(f"gh: {p.name}: pr list failed or printed garbage; no GitHub events this tick")
+        return []
+    lines = ghwatch.diff(p, ghwatch.load_snapshot(p.name), snap)
+    if not dry:
+        ghwatch.save_snapshot(p.name, snap)
+    return lines
+
+
+def _check_project(cfg, p, st, live, now, dry):
+    lines, limit = [], False
+    got = _step(f"{p.name} sessions", lambda: _check_sessions(p, st, live, now))
+    if got:
+        lines += got[0]
+        limit = got[1]
+    lines += _step(f"{p.name} github", lambda: _check_github(p, dry), []) or []
+    lines += _step(f"{p.name} quality", lambda: quality.suggestions(cfg, p, st, now), []) or []
+    return lines, limit
+
+
+def _digests(cfg, st, now):
+    keys = clock.due_digests(cfg, datetime.fromtimestamp(now, timezone.utc), st["digest_fired"])
+    if not keys:
+        return []
+    lines = [f"digest {k[-5:]}" for k in keys]
+    clock.mark_fired(st, keys)
+    return lines
+
+
+# -- delivery
+
+def _deliver(st, cfg, now, dry):
+    """Take a batch and hand it to the governor; a refused batch goes back to the front."""
+    batch = events.take_batch(st, now)
+    if not batch:
+        return None
+    text = events.format_batch(batch, now, cfg.get("timezone") or "UTC")
+    if dry:
+        return text
+    ok = False
+    try:
+        ok = governor.deliver(text)
+    except Exception:
+        log(f"deliver failed:\n{traceback.format_exc()}")
+    if not ok:
+        st["pending"][0:0] = batch
+        del st["sent"][len(st["sent"]) - len(batch):]  # undelivered events don't count towards the cap
+        return None
+    return text
+
+
+# -- main
+
+def _run(dry):
+    global _dry
+    _dry = dry
+    now = time.time()
+    cfg = _step("config", config.load_config)
+    if cfg is None:
+        cfg = copy.deepcopy(config.DEFAULTS)
+    st = events.load_state()
+    lines = []
+    out = []
+
+    if dry:
+        out.append(f"dry run: would sync {len(supervisor.all_sessions())} registered sessions "
+                   "and restart any that stopped (skipped)")
+        out.append(f"dry run: would run the usage guard ({USAGE_CMD}, at most every 10 min; skipped)")
+    else:
+        def sync():
+            acted = supervisor.sync()
+            for a in acted:
+                log(f"sync: {a}")
+            return [a for a in acted if a.endswith((": created", ": restarted"))]
+        lines += _step("supervisor sync", sync, []) or []
+        lines += _step("usage guard", lambda: pushing.usage_guard(cfg, st, now), []) or []
+
+    live = _step("tmux windows", tmux.windows, {}) or {}
+    projects = _step("projects", lambda: project.list_projects(cfg), []) or []
+    limit = False
+    for p in projects:
+        got = _step(f"{p.name} checks", lambda: _check_project(cfg, p, st, live, now, dry))
+        if got:
+            lines += got[0]
+            limit = limit or got[1]
+    if limit and not dry:
+        lines += _step("usage guard (limit)", lambda: pushing.usage_guard(cfg, st, now, force=True), []) or []
+    lines += _step("digest", lambda: _digests(cfg, st, now), []) or []
+
+    events.enqueue(st, lines)
+    del st["pending"][:-PENDING_MAX]
+    delivered = None
+    if dry or not st.get("paused_events"):
+        delivered = _step("delivery", lambda: _deliver(st, cfg, now, dry))
+    if dry:
+        if st.get("paused_events"):
+            out.append("dry run: events are paused (fleet govern --resume); the batch below would be held")
+        out.append(delivered if delivered else "dry run: no events")
+        print("\n".join(out))
+        return 0
+    if not _step("save state", lambda: events.save_state(st) or True, False):
+        log("state was not saved")
+    log(f"tick: {len(lines)} new events, {len(st['pending'])} pending, "
+        + ("batch delivered" if delivered else "nothing delivered"))
+    return 0
+
+
+def main(argv) -> int:
+    if any(a in ("-h", "--help") for a in argv) or any(a != "--dry-run" for a in argv):
+        print("usage: fleet-tick [--dry-run]")
+        return 0 if any(a in ("-h", "--help") for a in argv) else 2
+    dry = "--dry-run" in argv
+    if dry:
+        return _run(True)
+    fd = _lock_fd()
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log("previous tick still running; skipping this one")
+            return 0
+        return _run(False)
+    finally:
+        os.close(fd)

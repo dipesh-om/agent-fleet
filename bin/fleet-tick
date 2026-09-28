@@ -1,30 +1,15 @@
 #!/usr/bin/env python3
 """fleet-tick [--dry-run]: run by the timer every 2 minutes.
 
-Now: reconcile sessions. Later stages add usage, events and the digest here.
+Syncs sessions, guards usage, detects changes and hands the governor one batch of events.
 """
 import os
 import sys
-import time
 
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
 
-from fleetlib import paths, supervisor  # noqa: E402
-
-
-def main(argv):
-    dry = "--dry-run" in argv
-    lines = ["dry run: nothing changed"] if dry else [f"  {a}" for a in supervisor.sync()] or ["  all sessions healthy"]
-    if dry:
-        print("\n".join(lines))
-        return 0
-    if lines:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        with open(os.path.join(paths.state_dir(), "tick.log"), "a") as f:
-            f.write("".join(f"{stamp} {ln.strip()}\n" for ln in lines))
-    return 0
-
+from fleetlib import tick  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(tick.main(sys.argv[1:]))

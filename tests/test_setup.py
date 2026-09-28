@@ -1,5 +1,8 @@
+import contextlib
+import io
 import os
 import shutil
+from unittest import mock
 
 from tests.helpers import FleetEnv, FleetTestCase, STUBS
 
@@ -187,9 +190,11 @@ class CliTests(FleetTestCase):
             self.assertIn(c, r.stdout)
         r = self.fleet.run(["fleet"])
         self.assertIn("usage: fleet", r.stdout)
-        r = self.fleet.run(["fleet", "govern"])
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("fleet govern: not available yet", r.stdout + r.stderr)
+        from fleetlib import cli
+        with mock.patch.dict(cli.COMMANDS, {"frobnicate-soon": "a command that does not exist yet"}):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["frobnicate-soon"]), 2)
+        self.assertIn("fleet frobnicate-soon: not available yet", out.getvalue())
 
     def test_tick_dry_run(self):
         r = self.fleet.run(["fleet-tick", "--dry-run"])
