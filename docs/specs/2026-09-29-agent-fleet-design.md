@@ -45,6 +45,7 @@ not scripted), notifications outside Claude (email, chat apps).
 | Governor shape | A non-AI scheduler detects changes; one governor session thinks, only when woken. |
 | Style towards the human | Short, plain, one concrete example for anything technical. |
 | Name | `agent-fleet`, command `fleet`. |
+| Models | Always aliases (`sonnet`, `opus`, `fable`), never pinned ids, so sessions follow the newest model after a Claude Code update. Defaults: track controllers, subagents and the governor on `sonnet`; the planning session on `opus`. Overridable per project and per track. |
 | Language | Python 3 (stdlib + PyYAML) and bash. MIT license. |
 
 ## Repository layout
@@ -134,7 +135,8 @@ Checklist output (`fleet setup --check`):
 timezone: UTC            # used for digest times
 digest: ["10:00", "18:00"]
 usage: { warn: 80, pause: 95 }
-models: { governor: sonnet, subagents: sonnet }
+models: { controller: sonnet, subagents: sonnet, governor: sonnet, planner: opus }
+effort: { governor: medium }   # optional per role; unset = Claude Code's default
 compactAt: 50            # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every session
 projects: ~/fleet        # one folder per project, each with fleet.yaml
 ```
@@ -153,6 +155,13 @@ Setup does not create cloud machines or install a project's own stack; per-track
 
 ## Stage 2: plan and launch
 
+### Models
+
+Roles: `controller` (a track's main session), `subagents`, `governor`, `planner`. Resolution,
+most specific first: track `model` → project `defaults.models` → `~/.config/fleet/config.yaml`.
+fleet passes them as `--model <alias>` for a session, `CLAUDE_CODE_SUBAGENT_MODEL` for its
+subagents, and `--effort <level>` when `effort.<role>` is set. Aliases are never expanded to ids.
+
 ### Where project files live
 
 `~/fleet/<project>/fleet.yaml` and `~/fleet/<project>/briefs/*.md`, outside the code
@@ -166,7 +175,7 @@ base: v3                              # branch tracks start from and merge into
 checks: [npm run typecheck, npm run lint, npm test]
 mergeOrder: [api, types, ui]
 forbidden: ["the production database", "apps/*/.env*"]
-defaults: { mode: auto, subagentModel: sonnet, compactAt: 50 }
+defaults: { mode: auto, models: { controller: sonnet, subagents: sonnet }, compactAt: 50 }
 tracks:
   api:
     branch: v3-api
@@ -174,7 +183,7 @@ tracks:
     stopAfter: "Task 6"
     setup: ./scripts/track-db.sh up   # optional; runs in the worktree before start
   types: { branch: v3-types, brief: briefs/types.md }
-  ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api] }
+  ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api], model: opus }  # a hard track's controller on opus
 ```
 
 - `checks` are the commands a PR must pass; copy them from the plan's own
@@ -183,10 +192,11 @@ tracks:
 - `setup` gets `FLEET_TRACK` and `FLEET_PORT_OFFSET` (0, 100, 200…) so each track can
   run its own database on its own ports.
 - `forbidden` is free text the briefs and governor treat as off limits.
+- `defaults.models` overrides the config's `controller` and `subagents` for this project; a track's `model` overrides its controller only. Values are aliases.
 
 ### `fleet plan <spec.md>`
 
-Opens an interactive planning session (default model) with the `fleet-planner`
+Opens an interactive planning session (`models.planner`, default `opus`) with the `fleet-planner`
 skill. It:
 1. reads the spec and any plan documents it references;
 2. proposes tracks that can run in parallel without editing the same files, their
@@ -321,8 +331,9 @@ current step, what waits on the human, nudges used. Older history goes to
 - Governor on Sonnet, compacting at `compactAt`.
 - No governor turn without an event or a human message; events are one line per change.
 - `fleet-verify` runs checks as scripts, not agents.
-- Track sessions default to Sonnet subagents with the controller on the account's
-  default model.
+- Sonnet costs about half of Opus per token and is the everyday coding model, so tracks,
+  their subagents and the governor default to it. Planning a whole project is a one-off,
+  where Opus pays for itself. A project can move a hard track's controller to `opus`.
 - Expected governor load on a busy day: 20–40 short turns plus the digests.
 
 ## Failure handling
