@@ -58,7 +58,7 @@
 - Produces: stubs `tests/stubs/claude` and `tests/stubs/gh` (bash): append argv (JSON) to `$HOME/.stub/<name>.log`; print canned output from `$HOME/.stub/<name>.replies`; `claude` with no `-p` behaves as an interactive session: prints `❯ ` and appends each stdin line to `$HOME/.stub/claude.input`, loops until EOF.
 - Produces: `tests/leak_check.py`: `scan_text(text: str, deny: list[str]) -> list[str]` (findings as `"rule: match"`), `main(argv) -> int` scanning `git ls-files` contents plus `git log --format=%B origin/main..HEAD` (fallback: all commits) — exit 1 with `path:line: rule: match` per finding.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/test_leak_check.py`:
 ```python
@@ -81,10 +81,10 @@ Domains rule: a hostname-looking token `[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|io|net|o
 
 `tests/test_harness.py`: stub `claude` is first on PATH; `shutil.which("claude", path=env["PATH"])` endswith `tests/stubs/claude`; real `~` is not `HOME`; stub records argv; tmux socket is `fleet-test-*` and is gone after teardown.
 
-- [ ] **Step 2: Run to verify they fail** — `.venv/bin/python -m unittest tests.test_leak_check tests.test_harness -v` → ImportError.
-- [ ] **Step 3: Implement** `paths.py`, `helpers.py`, stubs, `leak_check.py`; create `.venv` (`python3 -m venv .venv && .venv/bin/pip install pyyaml`). CI (`.github/workflows/ci.yml`): on every push and PR, ubuntu-latest, `apt-get install -y tmux` (already present on runners is fine), `pip install pyyaml`, run the unittest command and `python tests/leak_check.py`.
-- [ ] **Step 4: Run to verify they pass** (also run leak check on the imported files and fix any finding in them).
-- [ ] **Step 5: Commit** — `test: add harness, stubs, leak check and CI`
+- [x] **Step 2: Run to verify they fail** — `.venv/bin/python -m unittest tests.test_leak_check tests.test_harness -v` → ImportError.
+- [x] **Step 3: Implement** `paths.py`, `helpers.py`, stubs, `leak_check.py`; create `.venv` (`python3 -m venv .venv && .venv/bin/pip install pyyaml`). CI (`.github/workflows/ci.yml`): on every push and PR, ubuntu-latest, `apt-get install -y tmux` (already present on runners is fine), `pip install pyyaml`, run the unittest command and `python tests/leak_check.py`.
+- [x] **Step 4: Run to verify they pass** (also run leak check on the imported files and fix any finding in them).
+- [x] **Step 5: Commit** — `test: add harness, stubs, leak check and CI`
 
 ### Task 2: Supervisor (port of claude-tasks)
 
@@ -407,3 +407,4 @@ Tasks 8, 9, 10, 12, 13, 14 touch disjoint files and may run in parallel (separat
 ## Ledger
 
 <!-- Task N - <sha> - review: passed|fixes - notes -->
+- Task 1 - f49981c, c633d42 - review: fixes - LICENSE holder restored (deny list was over-broad); 5 minors deferred
