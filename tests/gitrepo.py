@@ -64,3 +64,24 @@ class GitRepo:
     def worktrees(self):
         out = git(self.clone, "worktree", "list", "--porcelain").stdout
         return [l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("worktree ")]
+
+
+def init_repo(path):
+    """A plain repo at `path` (no origin)."""
+    os.makedirs(path, exist_ok=True)
+    subprocess.run(["git", "init", "-q", path], check=True, env=dict(os.environ, **IDENT), capture_output=True)
+    return path
+
+
+def commit_file_at(repo, path, text, msg, ts):
+    """Like commit_file, with author and committer date fixed to unix time `ts`."""
+    full = os.path.join(repo, path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
+        f.write(text)
+    when = "%d +0000" % ts
+    env = dict(os.environ, **IDENT, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    subprocess.run(["git", "-C", repo, "add", "--", path], env=env, check=True)
+    subprocess.run(["git", "-C", repo, "commit", "-q", "-m", msg], env=env, check=True, capture_output=True)
+    return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], env=env, capture_output=True,
+                          text=True, check=True).stdout.strip()
