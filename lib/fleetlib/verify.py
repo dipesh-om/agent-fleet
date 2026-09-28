@@ -8,6 +8,7 @@ that cannot run all fail the run. Findings from the secret scan name the file an
 An unknown PR exits 1 with `PR not found` and records nothing (there is no track to blame).
 """
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from . import paths, quality, secrets
 
 CHECK_TIMEOUT = 20 * 60
+DIFF_TIMEOUT = 60
 KILL_GRACE = 5
 
 
@@ -30,23 +32,30 @@ class Step:
     detail: str = ""
 
 
-def _git(cwd, *args):
+def _git(cwd, *args, timeout=None):
     return subprocess.run(["git", "-C", cwd, "-c", "core.quotepath=off", *args], capture_output=True,
-                          text=True, stdin=subprocess.DEVNULL)
+                          text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 def _err(r):
     return (r.stderr or r.stdout).strip()
 
 
+PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+ASSIGN_RE = re.compile(r"""\b(?:password|passwd|pwd|secret|token|api[_-]?key)\b["']?\s*[:=]\s*"""
+                       r"""(?:"[^"\n]*"|'[^'\n]*'|\S+)""", re.I)
+
+
 def _redact(text):
-    for _, rx in secrets.KEY_PATTERNS + [("password", secrets.PASSWORD_RE)]:
+    text = PEM_RE.sub("[redacted]", text)
+    for _, rx in secrets.KEY_PATTERNS + [("password", secrets.PASSWORD_RE), ("assignment", ASSIGN_RE)]:
         text = rx.sub("[redacted]", text)
     return text
 
 
 def _tail(text, n=20):
-    return _redact("\n".join(text.strip().splitlines()[-n:]))
+    """Last n lines, redacted first so a key block cut by the tail cannot leak its body."""
+    return "\n".join(_redact(text).strip().splitlines()[-n:])
 
 
 def _killpg(proc):
@@ -84,7 +93,7 @@ def _diff(wt, *args):
     """git diff that ignores user diff config; None on any failure."""
     r = _git(wt, "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false", "-c", "diff.external=",
              "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
-             "--src-prefix=a/", "--dst-prefix=b/", *args)
+             "--src-prefix=a/", "--dst-prefix=b/", *args, timeout=DIFF_TIMEOUT)
     return r.stdout if r.returncode == 0 else None
 
 
@@ -95,16 +104,19 @@ def _names(wt, span, *flags):
 
 def _scan(wt, span):
     """(hits, error). hits are 'path: rule' (or 'path: secret-looking file'); never the matched text."""
-    paths_ = _names(wt, span, "--diff-filter=d")
-    if paths_ is None:
-        return [], "could not scan (git diff failed)"
-    hits = [f"{f}: secret-looking file" for f in paths_ if secrets.is_secret_path(f)]
-    for f in paths_:
-        text = _diff(wt, span, "--", f":(literal){f}")
-        if text is None:
+    try:
+        paths_ = _names(wt, span, "--diff-filter=d")
+        if paths_ is None:
             return [], "could not scan (git diff failed)"
-        rules = sorted({x.split(":", 1)[0] for x in secrets.scan_added_lines(text)})
-        hits += [f"{f}: {rule}" for rule in rules]
+        hits = [f"{f}: secret-looking file" for f in paths_ if secrets.is_secret_path(f)]
+        for f in paths_:
+            text = _diff(wt, span, "--", f":(literal){f}")
+            if text is None:
+                return [], "could not scan (git diff failed)"
+            rules = sorted({x.split(":", 1)[0] for x in secrets.scan_added_lines(text)})
+            hits += [f"{f}: {rule}" for rule in rules]
+    except subprocess.TimeoutExpired:
+        return [], "could not scan (timed out)"
     return hits, None
 
 
@@ -178,8 +190,9 @@ def _refs_left(repo, refs):
 def _fetch(p, pr, pr_ref, base_ref, steps):
     """True when both refs are in place and the PR head is the one origin advertises."""
     repo = p.repo
-    r = _git(repo, "fetch", "--no-tags", "origin", f"+refs/pull/{pr}/head:{pr_ref}",
-             f"+refs/heads/{p.base}:{base_ref}")
+    # --refmap= stops git's opportunistic update of refs/remotes/origin/*; nothing but the private refs moves
+    r = _git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+             f"+refs/pull/{pr}/head:{pr_ref}", f"+refs/heads/{p.base}:{base_ref}")
     if r.returncode != 0:
         try:
             if pr_head(p, pr) is None:
@@ -229,6 +242,9 @@ def _steps(p, pr, steps):
             if merged and not p.checks:
                 steps.append(Step("checks", False, "none configured"))
             for cmd in (p.checks if merged else []):
+                if not cmd.strip():
+                    steps.append(Step("checks", False, "empty check command"))
+                    continue
                 try:
                     ok, detail = _run_check(cmd, wt)
                 except Exception as e:  # the check could not run at all: a failure, not a crash
@@ -236,7 +252,10 @@ def _steps(p, pr, steps):
                 steps.append(Step(cmd, ok, detail))
             rev = "HEAD" if merged else sha
             span = f"{base_ref}...{rev}"
-            changed = _names(wt, span)
+            try:
+                changed = _names(wt, span)
+            except subprocess.TimeoutExpired:
+                changed = None
             steps.append(Step("files", changed is not None,
                               "\n".join(changed) if changed is not None else "git diff failed"))
             if merged:
@@ -269,10 +288,10 @@ def render(steps) -> list:
     lines, files = [], []
     for s in steps:
         if s.name == "files":
-            files = [f"{'✓' if s.ok else '✗'} files ({len(s.detail.splitlines())})" if s.ok
-                     else f"✗ files — {s.detail}"]
             if s.ok:
-                files += ["  " + f for f in s.detail.splitlines()]
+                files = [f"✓ files ({len(s.detail.splitlines())})"] + ["  " + f for f in s.detail.splitlines()]
+            else:
+                files = [f"✗ files — {s.detail}"]
             continue
         lines.append(f"{'✓' if s.ok else '✗'} {s.name}")
         if not s.ok and s.detail:

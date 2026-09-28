@@ -24,6 +24,7 @@ TOY_TEST = ("import unittest\nfrom toy import add\n\n\nclass T(unittest.TestCase
             "    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n\n\n"
             "if __name__ == '__main__':\n    unittest.main()\n")
 KEY = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+DASH = "-" * 5
 
 
 class VerifyTests(FleetTestCase):
@@ -179,10 +180,10 @@ class VerifyTests(FleetTestCase):
         self.pr(7, "base-api", ("feature.txt", "x\n"))
         real = verify._git
 
-        def flaky(cwd, *args):
+        def flaky(cwd, *args, **kw):
             if "--no-ext-diff" in args:
                 return subprocess.CompletedProcess(args, 128, "", "fatal: boom")
-            return real(cwd, *args)
+            return real(cwd, *args, **kw)
         with mock.patch.object(verify, "_git", flaky):
             steps = verify.verify(p, 7)
         sec = [s for s in steps if s.name == "secrets"][0]
@@ -213,6 +214,46 @@ class VerifyTests(FleetTestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("[redacted]", r.stdout)
         self.assertNotIn(KEY, r.stdout + r.stderr)
+
+    def test_pem_block_and_assignments_are_redacted(self):
+        pem = "\n".join([DASH + "BEGIN RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEA", "zzzzTOPSECRETBODY",
+                         DASH + "END RSA PRIVATE KEY-----"])
+        for text, leak in ((pem, "TOPSECRETBODY"), (DASH + "BEGIN PRIVATE KEY-----\nTOPSECRETBODY\nmore", "TOPSECRETBODY"),
+                           ("password: hunter2", "hunter2"), ("password = 'two words here'", "words"),
+                           ('token = "a b c"', "a b c"), ("passwd=abc", "abc"), ("secret: xyzzy", "xyzzy")):
+            out = verify._tail("before\n" + text + "\nafter")
+            self.assertNotIn(leak, out, text)
+            self.assertIn("[redacted]", out)
+        self.assertIn("before", verify._tail("before\npassword: x\nafter"))
+        # a PEM body whose header fell outside the last 20 lines is still redacted
+        long_out = pem.splitlines()[0] + "\n" + "\n".join(f"TOPSECRETBODY{i}" for i in range(30))
+        self.assertNotIn("TOPSECRETBODY", verify._tail(long_out))
+
+    def test_blank_check_command_is_a_config_error(self):
+        self.project(checks=json.dumps(["true", "   "]))
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("✗ checks — empty check command", r.stdout)
+        self.assertEqual([x["ok"] for x in self.records()], [False])
+
+    def test_per_path_diff_timeout_is_not_a_pass(self):
+        p = self.project()
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        real = verify._git
+        seen = []
+
+        def slow(cwd, *args, **kw):
+            if ":(literal)feature.txt" in args:
+                seen.append(kw.get("timeout"))
+                raise subprocess.TimeoutExpired(args, 60)
+            return real(cwd, *args, **kw)
+        with mock.patch.object(verify, "_git", slow):
+            steps = verify.verify(p, 7)
+        sec = [s for s in steps if s.name == "secrets"][0]
+        self.assertFalse(sec.ok)
+        self.assertIn("could not scan (timed out)", sec.detail)
+        self.assertEqual(seen, [60])
 
     def test_conflict_fails_merge_and_skips_checks(self):
         self.pr(7, "base-api", ("toy.py", "def add(a, b):\n    return b + a\n"))
@@ -279,13 +320,35 @@ class VerifyTests(FleetTestCase):
         self.assertTrue(os.path.isdir(other))
         self.assertEqual(len(self.g.worktrees()), 2)
 
-    def test_private_refs_used_and_origin_base_untouched(self):
-        p = self.project()
+    def advance_origin_base(self, path="adv.txt", text="adv\n"):
+        """Move base on origin from a second clone, so the main repo's own refs stay stale."""
+        other = os.path.join(self.fleet.home, "other")
+        if not os.path.isdir(other):
+            subprocess.run(["git", "clone", "-q", self.g.origin, other], check=True, env=dict(os.environ),
+                           capture_output=True)
+            git(other, "checkout", "-q", "base")
+        commit_file(other, path, text, "base moves on")
+        git(other, "push", "-q", "origin", "base")
+
+    def main_repo_ref_state(self):
+        fh = os.path.join(self.repo, ".git", "FETCH_HEAD")
+        data = open(fh, "rb").read() if os.path.exists(fh) else None
+        return git(self.repo, "for-each-ref", "refs/remotes", "refs/heads").stdout, data
+
+    def test_main_repo_refs_and_fetch_head_untouched_while_base_moves(self):
+        p = self.project(checks='["test -f adv.txt"]')
         self.pr(7, "base-api", ("feature.txt", "x\n"))
-        before = git(self.repo, "rev-parse", "refs/remotes/origin/base").stdout
-        verify.verify(p, 7)
+        git(self.repo, "fetch", "origin")
+        self.advance_origin_base()
+        before = self.main_repo_ref_state()
+        self.assertIsNotNone(before[1])
+        steps = verify.verify(p, 7)
+        self.assertTrue(all(s.ok for s in steps), steps)  # merged onto the advanced base
+        self.assertEqual(self.main_repo_ref_state(), before)
         self.assertEqual(self.private_refs(), "")
-        self.assertEqual(git(self.repo, "rev-parse", "refs/remotes/origin/base").stdout, before)
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.main_repo_ref_state(), before)
 
     def test_head_moved_during_fetch_fails_fetch(self):
         p = self.project()
@@ -301,6 +364,8 @@ class VerifyTests(FleetTestCase):
         self.project(checks=json.dumps(['sleep 1; git ls-files > "$OUT"']))
         self.pr(7, "base-api", ("a.txt", "a\n"))
         self.pr(8, "feat/ui", ("b.txt", "b\n"))
+        self.advance_origin_base()
+        state = self.main_repo_ref_state()
         procs = {n: subprocess.Popen([os.path.join(REPO, "bin", "fleet-verify"), str(n), "--project", "myapp"],
                                      env=dict(self.fleet.env, OUT=out[n]), stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True) for n in (7, 8)}
@@ -311,6 +376,9 @@ class VerifyTests(FleetTestCase):
         self.assertNotIn("b.txt", open(out[7]).read())
         self.assertIn("b.txt", open(out[8]).read())
         self.assertNotIn("a.txt", open(out[8]).read())
+        self.assertIn("adv.txt", open(out[7]).read())
+        self.assertIn("adv.txt", open(out[8]).read())
+        self.assertEqual(self.main_repo_ref_state(), state)
         self.assertNoTempLeft()
         self.assertEqual(len(self.records()), 2)
 
