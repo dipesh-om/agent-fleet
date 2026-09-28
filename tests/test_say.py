@@ -1,9 +1,9 @@
 import json
 import os
-import stat
+import subprocess
 import time
 
-from tests.helpers import FleetTestCase
+from tests.helpers import REPO, FleetTestCase
 from tests.test_supervisor import wait_for
 
 PROJECT = """\
@@ -79,21 +79,88 @@ class SayTests(FleetTestCase):
         self.assertEqual(self.tmux.input_box(self.tmux.capture("myapp/api")), "")
 
     def test_draft_that_cannot_be_cleared_aborts_without_sending(self):
-        d = os.path.join(self.fleet.home, "stuckbin")
-        os.makedirs(d)
-        exe = os.path.join(d, "claude")
-        with open(exe, "w") as f:
-            f.write("#!/bin/bash\nprintf '❯ stuck\\n'\nsleep 60\n")
-        os.chmod(exe, os.stat(exe).st_mode | stat.S_IXUSR)
-        self.tmux.ensure_server()
-        self.tmux.new_window("myapp/ui", self.repo, exe)
-        self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/ui")))
-        self.assertTrue(wait_for(lambda: "stuck" in self.tmux.capture("myapp/ui")))
-        r = self.cli("myapp/ui", "hello")
+        os.environ["STUB_SLOWCLEAR"] = "1"  # C-u deletes one character only
+        self.start()
+        draft = "unsent-draft-text"
+        self.tmux.send_literal("myapp/api", draft)
+        self.assertTrue(wait_for(lambda: self.tmux.input_box(self.tmux.capture("myapp/api")) == draft))
+        r = self.cli("myapp/api", "hello")
         self.assertEqual(r.returncode, 1)
         self.assertIn("could not clear", r.stderr)
-        self.assertNotIn("hello", self.tmux.capture("myapp/ui"))
-        self.assertNotIn("myapp/ui", self.read_say())
+        # the draft is put back exactly as it was, and nothing was sent
+        self.assertTrue(wait_for(lambda: self.tmux.input_box(self.tmux.capture("myapp/api")) == draft),
+                        self.tmux.capture("myapp/api"))
+        self.assertEqual(self.lines(), [])
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_placeholder_without_draft_sends_the_message(self):
+        os.environ["STUB_PLACEHOLDER"] = "1"
+        self.start()
+        self.assertTrue(self.tmux.input_box(self.tmux.capture("myapp/api")).startswith("Try"))
+        r = self.cli("myapp/api", "do the thing")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.wait_lines(1), ["do the thing"])  # no bogus draft quoted
+
+    def test_placeholder_with_a_real_draft_quotes_the_draft(self):
+        os.environ["STUB_PLACEHOLDER"] = "1"
+        self.start()
+        self.tmux.send_literal("myapp/api", "half typed")
+        self.assertTrue(wait_for(lambda: self.tmux.input_box(self.tmux.capture("myapp/api")) == "half typed"))
+        self.assertEqual(self.cli("myapp/api", "go on").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ['(Your unsent draft was: "half typed") / go on'])
+
+    def test_leading_slash_bang_hash_are_neutralised(self):
+        self.start()
+        for i, m in enumerate(("/clear", "!rm x", "#note"), 1):
+            self.assertEqual(self.cli("myapp/api", m, "--no-cap").returncode, 0)
+            self.assertEqual(self.wait_lines(i)[-1], "Message from the governor: " + m)
+        self.assertEqual(self.cli("myapp/api", "see /clear and !x", "--no-cap").returncode, 0)
+        self.assertEqual(self.wait_lines(4)[-1], "see /clear and !x")
+
+    def test_tabs_and_control_characters_become_spaces(self):
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "a\tb\x1bc").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ["a b c"])
+
+    def test_failed_send_is_not_counted_against_the_cap(self):
+        from unittest import mock
+        with mock.patch.object(self.tmux, "windows", lambda: {"myapp/api": True}):  # window vanished
+            self.assertEqual(self.say.say("myapp/api", "hi", 1000.0), (False, "send to myapp/api failed"))
+            self.assertEqual(self.say.say_ex("myapp/api", "hi", 1000.0)[:2], (False, "failed"))
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_reason_codes(self):
+        self.start()
+        self.assertEqual(self.say.say_ex("myapp/ui", "x", 5.0)[:2], (False, "down"))
+        self.assertEqual(self.say.say_ex("myapp/api", "x", 5.0)[:2], (True, "sent"))
+        self.assertEqual(self.say.say_ex("myapp/api", "x", 6.0)[:2], (True, "sent"))
+        self.assertEqual(self.say.say_ex("myapp/api", "x", 7.0)[:2], (False, "cap"))
+
+    def test_concurrent_calls_cannot_both_take_the_last_slot(self):
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "one").returncode, 0)
+        ps = [subprocess.Popen([os.path.join(REPO, "bin", "fleet-say"), "myapp/api", f"racer {i}"],
+                               env=self.fleet.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              for i in (1, 2)]
+        codes = sorted(p.wait(timeout=30) for p in ps)
+        self.assertEqual(codes, [0, 3])
+        self.assertEqual(len(self.read_say()["myapp/api"]), 2)
+        self.assertEqual(len(self.wait_lines(2)), 2)
+
+    def test_flags_only_count_outside_the_message_position(self):
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "--help").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ["--help"])
+        self.assertEqual(self.cli("myapp/api", "--no-cap").returncode, 0)
+        self.assertEqual(self.wait_lines(2)[-1], "--no-cap")
+        self.assertEqual(len(self.read_say()["myapp/api"]), 2)
+        r = self.cli("--help")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("usage: fleet-say", r.stdout)
+        r = self.cli("myapp/api", "hi", "--help")
+        self.assertEqual((r.returncode, len(self.lines())), (0, 2))
+        r = self.cli("myapp/api", "--", "x")  # '--' is not a message and 'x' is a third word
+        self.assertEqual(r.returncode, 1)
 
     def test_third_nudge_in_an_hour_is_refused(self):
         self.start()

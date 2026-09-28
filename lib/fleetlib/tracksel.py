@@ -35,12 +35,27 @@ def resolve(arg, cfg, project_name=None, allow_governor=False):
     return hits[0]
 
 
-def parse_project_flag(args, usage):
-    """Split `--project P` from args; returns (project or None, positionals). ValueError on bad flags."""
-    proj, pos, i = None, [], 0
+def parse_project_flag(args, usage, flags=(), seen=None, literal_at=None):
+    """Split `--project P` from args; returns (project or None, positionals). ValueError on bad flags.
+
+    flags: extra boolean options to accept (each one found is added to the set `seen`).
+    literal_at: index of a positional taken verbatim even if it starts with '-'
+    (a message), so flags are only recognised outside that position.
+    `--` ends option parsing: everything after it is positional.
+    """
+    proj, pos, i, rest = None, [], 0, False
     while i < len(args):
         a = args[i]
-        if a == "--project":
+        if rest or len(pos) == literal_at:
+            pos.append(a)
+            i += 1
+        elif a == "--":
+            rest, i = True, i + 1
+        elif a in flags:
+            if seen is not None:
+                seen.add(a)
+            i += 1
+        elif a == "--project":
             if i + 1 >= len(args):
                 raise ValueError("--project needs a name")
             proj, i = args[i + 1], i + 2

@@ -112,8 +112,7 @@ def send_literal(name, text):
 
 
 def send_keys(name, *keys):
-    """True when tmux accepted the keys."""
-    return tmux("send-keys", "-t", _target(name), *keys).returncode == 0
+    return tmux("send-keys", "-t", _target(name), *keys)
 
 
 def kill_window(name):
