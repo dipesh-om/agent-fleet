@@ -45,7 +45,7 @@ not scripted), notifications outside Claude (email, chat apps).
 | Governor shape | A non-AI scheduler detects changes; one governor session thinks, only when woken. |
 | Style towards the human | Short, plain, one concrete example for anything technical. |
 | Name | `agent-fleet`, command `fleet`. |
-| Models | Always aliases (`sonnet`, `opus`, `fable`), never pinned ids, so sessions follow the newest model after a Claude Code update. Defaults: track controllers, subagents and the governor on `sonnet`; the planning session on `opus`. Overridable per project and per track. |
+| Models | Always aliases (`sonnet`, `opus`, `fable`), never pinned ids, so sessions follow the newest model after a Claude Code update. Defaults: track controllers, implementer subagents and the governor on `sonnet`; reviewer subagents and the planning session on `opus`. Overridable per project and per track. |
 | Language | Python 3 (stdlib + PyYAML) and bash. MIT license. |
 
 ## Repository layout
@@ -135,7 +135,7 @@ Checklist output (`fleet setup --check`):
 timezone: UTC            # used for digest times
 digest: ["10:00", "18:00"]
 usage: { warn: 80, pause: 95 }
-models: { controller: sonnet, subagents: sonnet, governor: sonnet, planner: opus }
+models: { controller: sonnet, subagents: sonnet, reviewer: opus, governor: sonnet, planner: opus }
 effort: { governor: medium }   # optional per role; unset = Claude Code's default
 compactAt: 50            # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every session
 projects: ~/fleet        # one folder per project, each with fleet.yaml
@@ -157,10 +157,15 @@ Setup does not create cloud machines or install a project's own stack; per-track
 
 ### Models
 
-Roles: `controller` (a track's main session), `subagents`, `governor`, `planner`. Resolution,
-most specific first: track `model` → project `defaults.models` → `~/.config/fleet/config.yaml`.
+Roles: `controller` (a track's main session), `subagents` (implementers), `reviewer` (the review
+subagents), `governor`, `planner`. Resolution, most specific first: the track's own key (`model`
+for the controller, `reviewer` for the reviewer) → project `defaults.models` →
+`~/.config/fleet/config.yaml`.
 fleet passes them as `--model <alias>` for a session, `CLAUDE_CODE_SUBAGENT_MODEL` for its
-subagents, and `--effort <level>` when `effort.<role>` is set. Aliases are never expanded to ids.
+subagents, and `--effort <level>` when `effort.<role>` is set. Aliases are never expanded to ids. The reviewer is
+not a session: the brief tells the track controller to dispatch implementer subagents with no
+model override (they take `CLAUDE_CODE_SUBAGENT_MODEL`) and reviewer subagents with
+`model: <reviewer>`.
 
 ### Where project files live
 
@@ -175,7 +180,7 @@ base: v3                              # branch tracks start from and merge into
 checks: [npm run typecheck, npm run lint, npm test]
 mergeOrder: [api, types, ui]
 forbidden: ["the production database", "apps/*/.env*"]
-defaults: { mode: auto, models: { controller: sonnet, subagents: sonnet }, compactAt: 50 }
+defaults: { mode: auto, models: { controller: sonnet, subagents: sonnet, reviewer: opus }, compactAt: 50 }
 tracks:
   api:
     branch: v3-api
@@ -192,7 +197,7 @@ tracks:
 - `setup` gets `FLEET_TRACK` and `FLEET_PORT_OFFSET` (0, 100, 200…) so each track can
   run its own database on its own ports.
 - `forbidden` is free text the briefs and governor treat as off limits.
-- `defaults.models` overrides the config's `controller` and `subagents` for this project; a track's `model` overrides its controller only. Values are aliases.
+- `defaults.models` overrides the config's `controller` and `subagents` for this project; a track's `model` overrides its controller and its `reviewer` its reviewer subagents. Values are aliases.
 
 ### `fleet plan <spec.md>`
 
@@ -210,7 +215,8 @@ Every brief covers:
 - what the track builds, the files it owns, what to read first;
 - scope and stop point;
 - how to work: test first per task, one implementer and one reviewer subagent per
-  task, one conventional commit per task, a ledger line in the plan;
+  task (implementers with no model override, reviewers with `model: <reviewer>`, filled in
+  from the resolved models), one conventional commit per task, a ledger line in the plan;
 - rules: never edit other tracks' files, the `forbidden` list or secrets; never merge;
 - on finishing: push and open a draft PR whose body lists tasks, commits and test
   results;
@@ -331,8 +337,10 @@ current step, what waits on the human, nudges used. Older history goes to
 - Governor on Sonnet, compacting at `compactAt`.
 - No governor turn without an event or a human message; events are one line per change.
 - `fleet-verify` runs checks as scripts, not agents.
-- Sonnet costs about half of Opus per token and is the everyday coding model, so tracks,
-  their subagents and the governor default to it. Planning a whole project is a one-off,
+- Sonnet costs about half of Opus per token and writes code as well as Opus, so tracks,
+  their implementer subagents and the governor default to it; judging whether a change is
+  merge-ready without revision is where Opus is clearly stronger, so the reviewer is the one
+  role worth the Opus price. Planning a whole project is a one-off,
   where Opus pays for itself. A project can move a hard track's controller to `opus`.
 - Expected governor load on a busy day: 20–40 short turns plus the digests.
 
