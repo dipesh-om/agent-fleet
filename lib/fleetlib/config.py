@@ -4,14 +4,15 @@ import os
 
 from . import paths
 
-ROLES = ("controller", "subagents", "governor", "planner")
+ROLES = ("controller", "subagents", "reviewer", "governor", "planner")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 DEFAULTS = {
     "timezone": "UTC",
     "digest": ["10:00", "18:00"],
     "usage": {"warn": 80, "pause": 95},
-    "models": {"controller": "sonnet", "subagents": "sonnet", "governor": "sonnet", "planner": "opus"},
+    "models": {"controller": "sonnet", "subagents": "sonnet", "reviewer": "opus", "governor": "sonnet",
+               "planner": "opus"},
     "effort": {"governor": "medium"},
     "compactAt": 50,
     "projects": "~/fleet",
@@ -24,7 +25,7 @@ digest: ["10:00", "18:00"]
 usage: { warn: 80, pause: 95 }
 # Models are aliases (sonnet, opus, ...), never pinned ids like claude-...:
 # an alias follows new releases, a pinned id silently goes stale.
-models: { controller: sonnet, subagents: sonnet, governor: sonnet, planner: opus }
+models: { controller: sonnet, subagents: sonnet, reviewer: opus, governor: sonnet, planner: opus }
 # Optional reasoning effort per role (low, medium, high, xhigh, max);
 # a role left out uses Claude Code's own default.
 effort: { governor: medium }
@@ -47,7 +48,9 @@ def _merge(base, over):
 
 
 def check_model(value, key):
-    if isinstance(value, str) and value.startswith("claude-"):
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{key}: expected a model alias such as sonnet, got {value!r}")
+    if value.startswith("claude-"):
         raise ConfigError(f"{key}: '{value}' is a pinned model id; use an alias such as sonnet")
     return value
 
@@ -91,18 +94,23 @@ def load_config() -> dict:
     return cfg
 
 
-def model_for(cfg, role, project_models=None, track_model=None) -> str:
-    """Most specific wins: track model (controller only) -> project defaults.models -> config."""
+def model_for(cfg, role, project_models=None, track_value=None) -> str:
+    """Most specific wins: track value -> project defaults.models -> config models."""
     if role not in ROLES:
         raise ConfigError(f"unknown role '{role}'")
-    if role == "controller" and track_model:
-        return check_model(track_model, "track model")
+    if track_value:
+        return check_model(track_value, f"track {role} model")
     if (project_models or {}).get(role):
         return check_model(project_models[role], f"defaults.models.{role}")
     return check_model(cfg["models"][role], f"models.{role}")
 
 
-def effort_for(cfg, role):
+def effort_for(cfg, role, project_effort=None, track_value=None):
+    """Same order as model_for; None when set nowhere (Claude Code's own default)."""
+    if track_value:
+        return check_effort(track_value, f"track {role} effort")
+    if (project_effort or {}).get(role):
+        return check_effort(project_effort[role], f"defaults.effort.{role}")
     e = (cfg.get("effort") or {}).get(role)
     return check_effort(e, f"effort.{role}") if e else None
 

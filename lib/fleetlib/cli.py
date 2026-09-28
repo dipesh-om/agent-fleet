@@ -13,10 +13,11 @@ COMMANDS = {
     "pause": "stop all track sessions (the governor keeps running)",
     "resume": "start the tracks again after a pause",
     "push": "push a track's branch",
+    "set-model": "change the model or effort of a role, track or project",
 }
 
 USAGE = "usage: fleet <command> [args]\n\ncommands:\n" + "".join(
-    f"  {n:<8} {d}\n" for n, d in COMMANDS.items())
+    f"  {n:<10} {d}\n" for n, d in COMMANDS.items())
 
 
 def main(argv) -> int:
@@ -28,7 +29,7 @@ def main(argv) -> int:
         print(f"fleet: unknown command '{name}'\n", file=sys.stderr)
         print(USAGE, end="", file=sys.stderr)
         return 1
-    mod = f"fleetlib.commands.{name}"
+    mod = "fleetlib.commands." + name.replace("-", "_")
     try:
         m = importlib.import_module(mod)
     except ModuleNotFoundError as e:

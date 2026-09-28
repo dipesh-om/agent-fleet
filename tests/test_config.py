@@ -34,6 +34,7 @@ class ConfigTests(FleetTestCase):
         for r in ("controller", "subagents", "governor"):
             self.assertEqual(self.config.model_for(c, r), "sonnet")
         self.assertEqual(self.config.model_for(c, "planner"), "opus")
+        self.assertEqual(self.config.model_for(c, "reviewer"), "opus")
         self.assertEqual(self.config.effort_for(c, "governor"), "medium")
         self.assertIsNone(self.config.effort_for(c, "controller"))
 
@@ -42,8 +43,38 @@ class ConfigTests(FleetTestCase):
         pm = {"controller": "haiku", "subagents": "haiku"}
         self.assertEqual(self.config.model_for(c, "controller", pm), "haiku")
         self.assertEqual(self.config.model_for(c, "controller", pm, "opus"), "opus")
-        self.assertEqual(self.config.model_for(c, "subagents", pm, "opus"), "haiku")
-        self.assertEqual(self.config.model_for(c, "governor", pm, "opus"), "sonnet")
+        self.assertEqual(self.config.model_for(c, "subagents", pm), "haiku")
+        self.assertEqual(self.config.model_for(c, "governor", pm), "sonnet")
+        pm["reviewer"] = "sonnet"
+        self.assertEqual(self.config.model_for(c, "reviewer"), "opus")
+        self.assertEqual(self.config.model_for(c, "reviewer", pm), "sonnet")
+        self.assertEqual(self.config.model_for(c, "reviewer", pm, "haiku"), "haiku")
+
+    def test_non_string_model_rejected(self):
+        for bad in (5, ["sonnet"], None):
+            with self.assertRaises(self.config.ConfigError):
+                self.config.check_model(bad, "models.controller")
+        self.write("models: {controller: 5}\n")
+        with self.assertRaises(self.config.ConfigError):
+            self.config.load_config()
+
+    def test_no_default_effort_is_max(self):
+        self.assertEqual(self.config.DEFAULTS["effort"], {"governor": "medium"})
+        self.assertNotIn("max", repr(self.config.DEFAULTS))
+        code = [ln for ln in self.config.DEFAULT_FILE.splitlines() if not ln.lstrip().startswith("#")]
+        self.assertNotIn("max", "\n".join(code).split("#")[0])
+        self.assertTrue(all("max" not in ln.split("#")[0] for ln in code))
+
+    def test_effort_resolution_order(self):
+        c = self.config.load_config()
+        self.assertIsNone(self.config.effort_for(c, "reviewer"))
+        self.assertEqual(self.config.effort_for(c, "reviewer", {"reviewer": "high"}), "high")
+        self.assertEqual(self.config.effort_for(c, "reviewer", {"reviewer": "high"}, "xhigh"), "xhigh")
+        self.assertEqual(self.config.effort_for(c, "governor", None, "low"), "low")
+        with self.assertRaises(self.config.ConfigError):
+            self.config.effort_for(c, "reviewer", {"reviewer": "turbo"})
+        with self.assertRaises(self.config.ConfigError):
+            self.config.effort_for(c, "reviewer", None, "turbo")
 
     def test_pinned_id_rejected(self):
         self.write("models: {controller: claude-sonnet-5-5}\n")

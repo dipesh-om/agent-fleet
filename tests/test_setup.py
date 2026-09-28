@@ -80,7 +80,11 @@ class SetupTests(FleetTestCase):
         for n in os.listdir(STUBS):
             if n != "claude":
                 os.symlink(os.path.join(STUBS, n), os.path.join(d, n))
-        return d + ":/usr/bin:/bin"
+        for n in ("python3", "bash", "env", "tmux", "git", "dirname"):
+            src = shutil.which(n, path="/usr/bin:/bin")
+            if src:
+                os.symlink(src, os.path.join(d, n))
+        return d
 
     def test_setup_asks_before_sudo(self):
         self.healthy()
@@ -149,11 +153,30 @@ class SetupTests(FleetTestCase):
         self.assertEqual(self.fleet.stub_log("sudo"), [], r.stdout)
         self.assertIn("gh", r.stdout)
         r = self.setup_cmd("--yes")
+        log = self.fleet.stub_log("sudo")
+        self.assertLess(log.index(["apt-get", "update"]),
+                        log.index(["apt-get", "install", "-y", "git", "tmux", "gh", "python3", "python3-yaml"]))
         self.assertIn(["apt-get", "install", "-y", "git", "tmux", "gh", "python3", "python3-yaml"],
                       self.fleet.stub_log("sudo"), r.stdout)
 
 
+    def test_setup_rejects_unknown_args(self):
+        self.healthy()
+        r = self.setup_cmd("--chek")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("usage: fleet setup", r.stdout + r.stderr)
+        self.assertEqual(self.files(), [])
+        self.assertEqual(self.fleet.stub_log("systemctl"), [])
+
+
 class CliTests(FleetTestCase):
+    def test_cli_lists_set_model(self):
+        r = self.fleet.run(["fleet", "--help"])
+        self.assertIn("set-model", r.stdout)
+        r = self.fleet.run(["fleet", "set-model"])
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("fleet set-model: not available yet", r.stdout)
+
     def test_cli_unknown_and_unavailable(self):
         r = self.fleet.run(["fleet", "frobnicate"])
         self.assertEqual(r.returncode, 1)

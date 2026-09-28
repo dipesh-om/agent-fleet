@@ -68,8 +68,9 @@ def check_packages(plat):
         why = "installs the missing tools with brew and pip3"
     else:
         def fix():
-            return run_visible(["sudo", "apt-get", "install", "-y", "git", "tmux", "gh", "python3", "python3-yaml"])
-        why = "installs the missing tools with apt (needs sudo)"
+            return (run_visible(["sudo", "apt-get", "update"])
+                    and run_visible(["sudo", "apt-get", "install", "-y", "git", "tmux", "gh", "python3", "python3-yaml"]))
+        why = "updates apt and installs the missing tools (needs sudo)"
     return Check("packages", not missing,
                  "tmux, git, python3, PyYAML" if not missing else "missing: " + ", ".join(missing),
                  fix, True, why)
@@ -189,7 +190,13 @@ def confirm(question, yes):
         return False
 
 
+USAGE = "usage: fleet setup [--check] [--yes]"
+
+
 def run(args) -> int:
+    if any(a not in ("--check", "--yes", "-y") for a in args):
+        print(USAGE, file=sys.stderr)
+        return 1
     check_only = "--check" in args
     yes = "--yes" in args or "-y" in args
     plat = platform()
