@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""fleet-verify <pr> [--project P] [--track T]: trial-merge a PR in a throwaway worktree and run the checks."""
+import os
+import sys
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import config, project, verify  # noqa: E402
+
+USAGE = "usage: fleet-verify <pr> [--project P] [--track T]"
+
+
+def parse(argv):
+    proj = track = None
+    pos, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        for flag in ("--project", "--track"):
+            if a == flag or a.startswith(flag + "="):
+                if a == flag:
+                    if i + 1 >= len(argv):
+                        raise ValueError(f"{flag} needs a value")
+                    val, i = argv[i + 1], i + 1
+                else:
+                    val = a.split("=", 1)[1]
+                if flag == "--project":
+                    proj = val
+                else:
+                    track = val
+                break
+        else:
+            if a.startswith("-"):
+                raise ValueError(f"unknown option {a}")
+            pos.append(a)
+        i += 1
+    if len(pos) != 1 or not pos[0].isdigit():
+        raise ValueError("expected one PR number")
+    return int(pos[0]), proj, track
+
+
+def main(argv):
+    try:
+        pr, pname, track = parse(argv)
+    except ValueError as e:
+        print(f"fleet-verify: {e}\n{USAGE}", file=sys.stderr)
+        return 1
+    try:
+        cfg = config.load_config()
+        if pname:
+            p = project.load_project(pname, cfg)
+        else:
+            p, inferred = verify.infer(project.list_projects(cfg), pr)
+            track = track or inferred
+        if track and track not in p.tracks:
+            print(f"fleet-verify: no track named '{track}' in {p.name}", file=sys.stderr)
+            return 1
+        steps = verify.verify(p, pr, track)
+    except verify.PRNotFound as e:
+        print(f"fleet-verify: {e}", file=sys.stderr)
+        return 1
+    except LookupError as e:
+        print(f"fleet-verify: {e}", file=sys.stderr)
+        return 1
+    except (project.ProjectError, config.ConfigError) as e:
+        print(f"fleet-verify: {e}", file=sys.stderr)
+        return 1
+    print("\n".join(verify.render(steps)))
+    return 0 if all(s.ok for s in steps) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
