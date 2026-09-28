@@ -1,0 +1,6 @@
+● All tasks are done. Draft PR #7 is open.
+
+╭──────────────────────────────╮
+│ ❯
+╰──────────────────────────────╯
+  ? for shortcuts
