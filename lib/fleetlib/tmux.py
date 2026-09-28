@@ -102,8 +102,9 @@ def windows():
     return out
 
 
-def capture(name, lines=200):
-    r = tmux("capture-pane", "-p", "-S", f"-{int(lines)}", "-t", _target(name))
+def capture(name, lines=200, escapes=False):
+    """Pane text; with escapes=True it keeps the SGR attributes (dim, colours)."""
+    r = tmux("capture-pane", "-p", *(["-e"] if escapes else []), "-S", f"-{int(lines)}", "-t", _target(name))
     return r.stdout if r.returncode == 0 else ""
 
 

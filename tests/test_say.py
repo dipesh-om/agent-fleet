@@ -36,6 +36,25 @@ class SayTests(FleetTestCase):
         self.assertTrue(wait_for(lambda: self.tmux.windows().get(name)))
         self.assertTrue(wait_for(lambda: "❯" in self.tmux.capture(name)))
 
+    def idle(self, name="myapp/api"):
+        """Wait until the stub has redrawn an empty prompt after a submit."""
+        self.assertTrue(wait_for(lambda: self.box(name) == "" and self.tmux.capture(name).rstrip().endswith("❯")))
+
+    def box(self, name="myapp/api"):
+        return self.tmux.input_box(self.tmux.capture(name))
+
+    def keys(self):
+        try:
+            with open(os.path.join(self.fleet.home, ".stub", "claude.keys")) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def draft(self, text, name="myapp/api"):
+        """Type an unsent draft into the box and wait until it shows."""
+        self.tmux.send_literal(name, text)
+        self.assertTrue(wait_for(lambda: self.box(name) == text.split("¶")[0]), self.tmux.capture(name))
+
     def lines(self):
         try:
             with open(self.inp) as f:
@@ -122,18 +141,13 @@ class SayTests(FleetTestCase):
         self.assertEqual(self.cli("myapp/api", "a\tb\x1bc").returncode, 0)
         self.assertEqual(self.wait_lines(1), ["a b c"])
 
-    def test_failed_send_is_not_counted_against_the_cap(self):
-        from unittest import mock
-        with mock.patch.object(self.tmux, "windows", lambda: {"myapp/api": True}):  # window vanished
-            self.assertEqual(self.say.say("myapp/api", "hi", 1000.0), (False, "send to myapp/api failed"))
-            self.assertEqual(self.say.say_ex("myapp/api", "hi", 1000.0)[:2], (False, "failed"))
-        self.assertNotIn("myapp/api", self.read_say())
-
     def test_reason_codes(self):
         self.start()
         self.assertEqual(self.say.say_ex("myapp/ui", "x", 5.0)[:2], (False, "down"))
         self.assertEqual(self.say.say_ex("myapp/api", "x", 5.0)[:2], (True, "sent"))
+        self.idle()
         self.assertEqual(self.say.say_ex("myapp/api", "x", 6.0)[:2], (True, "sent"))
+        self.idle()
         self.assertEqual(self.say.say_ex("myapp/api", "x", 7.0)[:2], (False, "cap"))
 
     def test_concurrent_calls_cannot_both_take_the_last_slot(self):
@@ -178,12 +192,16 @@ class SayTests(FleetTestCase):
         self.start("myapp/ui")
         t = 1_000_000.0
         self.assertEqual(self.say.say("myapp/api", "a", t), (True, ""))
+        self.idle()
         self.assertEqual(self.say.say("myapp/api", "b", t + 600), (True, ""))
+        self.idle()
         ok, note = self.say.say("myapp/api", "c", t + 3599)
         self.assertFalse(ok)
         self.assertEqual(note, CAP_MSG)
         self.assertEqual(self.say.say("myapp/ui", "other session", t + 3599), (True, ""))
+        self.idle("myapp/ui")
         self.assertEqual(self.say.say("myapp/api", "d", t + 3601), (True, ""))  # the first one aged out
+        self.idle()
         self.assertEqual(self.say.say("myapp/api", "e", t + 3602), (False, CAP_MSG))
 
     def test_no_cap_neither_checks_nor_records(self):
@@ -239,3 +257,162 @@ class SayTests(FleetTestCase):
         self.assertEqual(self.lines(), [])
         self.assertFalse(self.say.say("myapp/api", "hi", time.time())[0])
         self.assertEqual(self.lines(), [])
+
+    # ---- fix round 2: refuse unless the box is provably empty or a placeholder ----
+
+    def failing(self, marker, which):
+        """Patch tmux.send_literal / send_keys to fail for `marker`, passing everything else through."""
+        from unittest import mock
+        import subprocess as sp
+        real = getattr(self.tmux, which)
+
+        def fake(name, *a):
+            if a and marker in a[0]:
+                return sp.CompletedProcess([], 1, "", "boom")
+            return real(name, *a)
+        return mock.patch.object(self.tmux, which, fake)
+
+    def test_dim_placeholder_without_draft_sends(self):
+        os.environ["STUB_PLACEHOLDER"] = "dim"
+        self.start()
+        self.assertEqual(self.box(), "ask me anything")
+        r = self.cli("myapp/api", "do the thing")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.wait_lines(1), ["do the thing"])
+        self.assertNotIn("\x15", self.keys())  # a placeholder needs no C-u
+
+    def test_dim_placeholder_with_a_real_draft(self):
+        os.environ["STUB_PLACEHOLDER"] = "dim"
+        self.start()
+        self.draft("half typed")
+        self.assertEqual(self.cli("myapp/api", "go on").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ['(Your unsent draft was: "half typed") / go on'])
+
+    def test_a_draft_that_only_looks_like_a_placeholder_word_is_real(self):
+        self.start()
+        self.draft("Try harder")  # normal rendering, no Try "..." form
+        self.assertEqual(self.cli("myapp/api", "hi").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ['(Your unsent draft was: "Try harder") / hi'])
+
+    def test_dialog_is_never_typed_into(self):
+        os.environ["STUB_DIALOG"] = "1"
+        self.start()
+        self.assertTrue(wait_for(lambda: "1. Yes" in self.tmux.capture("myapp/api")))
+        r = self.cli("myapp/api", "hello")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("myapp/api is busy / showing a dialog — not sending", r.stderr)
+        self.assertEqual((self.keys(), self.lines()), ("", []))
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_busy_pane_is_left_alone(self):
+        os.environ["STUB_BUSY"] = "1"
+        self.start()
+        self.draft("half typed")
+        keys_before = self.keys()
+        r = self.cli("myapp/api", "hello")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("busy / showing a dialog", r.stderr)
+        self.assertEqual((self.keys(), self.box(), self.lines()), (keys_before, "half typed", []))
+
+    def test_no_prompt_line_is_refused(self):
+        from unittest import mock
+        self.start()
+        with mock.patch.object(self.tmux, "capture", lambda *a, **k: "just some output\n"):
+            ok, code, note = self.say.say_ex("myapp/api", "hi", 1.0)
+        self.assertEqual((ok, code), (False, "busy"))
+        self.assertEqual(self.keys(), "")
+
+    def test_selection_menu_variants_are_recognised(self):
+        from fleetlib import say
+        for pane in ("❯ 1. Yes\n  2. No\n", "Pick one\n  1) a\n❯ 2) b\n", "❯ 3.  Yes, and don't ask again\n",
+                     "Choose\n❯ Yes\n  2. No\n"):
+            lines = pane.splitlines()
+            idx = max(i for i, l in enumerate(lines) if l.startswith("❯"))
+            self.assertTrue(say._is_menu(lines, idx), pane)
+        for pane in ("❯ fix 2. the thing\n", "❯ \n", "❯ Try \"x\"\n────\n"):
+            self.assertFalse(say._is_menu(pane.splitlines(), 0), pane)
+
+    def test_slow_redraw_within_the_wait_keeps_the_draft(self):
+        os.environ["STUB_SLOWREDRAW"] = "1.2"
+        self.start()
+        self.draft("half typed")
+        r = self.cli("myapp/api", "later")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.wait_lines(1), ['(Your unsent draft was: "half typed") / later'])
+
+    def test_c_u_ignored_refuses_with_the_draft_intact(self):
+        from unittest import mock
+        os.environ["STUB_IGNORE_CU"] = "1"
+        self.start()
+        self.draft("half typed")
+        with mock.patch.object(self.say, "CHANGE_WAIT", 0.3):
+            self.assertEqual(self.say.say_ex("myapp/api", "hello", 9.0)[:2], (False, "draft"))
+        self.assertEqual((self.box(), self.lines()), ("half typed", []))
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_multiline_draft_is_refused_untouched(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("line one¶line two")
+        keys_before = self.keys()
+        r = self.cli("myapp/api", "hello")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("multi-line", r.stderr)
+        self.assertEqual(self.keys(), keys_before)
+        self.assertIn("line two", self.tmux.capture("myapp/api"))
+        self.assertEqual(self.lines(), [])
+
+    def test_long_message_is_refused_before_clearing(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half typed")
+        keys_before = self.keys()
+        r = self.cli("myapp/api", "x" * 4000)  # the draft prefix pushes it over 4000
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("message too long", r.stderr)
+        self.assertEqual((self.keys(), self.box()), (keys_before, "half typed"))
+        self.assertNotIn("myapp/api", self.read_say())
+        self.assertEqual(self.cli("myapp/api", "x" * 3000).returncode, 0)
+
+    def test_failed_send_restores_the_draft(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half typed")
+        with self.failing("go on", "send_literal"):
+            self.assertEqual(self.say.say("myapp/api", "go on", 1000.0), (False, "send to myapp/api failed"))
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+        self.assertEqual(self.lines(), [])
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_failed_enter_clears_the_message_and_restores_the_draft(self):
+        from unittest import mock
+        import subprocess as sp
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half typed")
+        real = self.tmux.send_keys
+
+        def fake(name, *keys):
+            if keys == ("Enter",):
+                return sp.CompletedProcess([], 1, "", "boom")
+            return real(name, *keys)
+        with mock.patch.object(self.tmux, "send_keys", fake):
+            self.assertEqual(self.say.say_ex("myapp/api", "go on", 1000.0)[:2], (False, "failed"))
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+        self.assertEqual(self.lines(), [])
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_leading_specials_are_neutralised_even_after_whitespace(self):
+        self.start()
+        for i, m in enumerate(("  /clear", "\n!rm x", "?", "@file.txt", "\t#note"), 1):
+            self.assertEqual(self.cli("myapp/api", m, "--no-cap").returncode, 0)
+            self.idle()
+            self.assertEqual(self.wait_lines(i)[-1], "Message from the governor: " + m.strip().replace("\n", " / "))
+
+    def test_empty_message_is_refused_without_a_cap_slot(self):
+        self.start()
+        for m in ("", "   ", "\n\t "):
+            r = self.cli("myapp/api", m)
+            self.assertEqual(r.returncode, 1, m)
+            self.assertIn("empty message", r.stderr)
+        self.assertEqual((self.lines(), self.read_say()), ([], {}))

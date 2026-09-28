@@ -1,26 +1,40 @@
 """fleet-say: type a message into a running session.
 
-Rules:
-- The message is sent as ONE line. The Claude TUI submits on Enter, so a real
-  newline would send the message in pieces; newlines in the message (and
-  between a quoted draft and the message) become " / ", tabs and other control
-  characters become spaces. The text goes through `tmux send-keys -l` as a
-  single argument, never through a shell, so quotes, `$HOME` and backticks
-  arrive as typed.
-- A message that would start with `/` (TUI command), `!` (bash mode) or `#`
-  (memory note) is prefixed with "Message from the governor: " so it is never
-  interpreted by the TUI.
-- An unsent draft in the input box is never lost: it is cleared with C-u
-  (up to 5 tries) and quoted at the start of the message as
-  `(Your unsent draft was: "<draft>")`. If it will not clear, nothing is sent
-  and the draft is typed back. A box whose text does not change after a C-u
-  holds a placeholder (an empty box), not a draft. Limit: only the last
-  prompt line is read (`tmux.input_box`), so of a multi-line draft only that
-  line is quoted.
-- Nudges are capped at 2 per session per rolling hour (state `say.json`,
-  guarded by a lock so concurrent calls cannot both take the last slot).
-  `--no-cap` (answers to questions) neither checks nor records. A send whose
-  tmux call fails is not recorded.
+Safe by default: when the state of the input box is not provable, nothing is
+sent and any draft is left (or put back) exactly as it was.
+
+Refused before anything is touched (exit 1, `<target> is busy / showing a
+dialog — not sending`): the pane shows "esc to interrupt", has no `❯` prompt
+line, or the prompt line looks like a selection option (`❯ 1. Yes`, or numbered
+option lines around it). Also refused before touching: an empty message; a
+message that, flattened and with the draft prefix, exceeds 4000 characters
+(`send-keys -l` fails on very long text); a multi-line unsent draft (lines
+under the prompt line, above the box border; C-u clears only one line and a
+multi-line draft cannot be typed back faithfully, since Enter submits).
+
+The box: an unsent draft is real text after `❯` that is not a placeholder. A
+placeholder is text matching PLACEHOLDERS (`Try "..."`) or rendered dim/grey
+(`capture-pane -e`: SGR faint, bright black, grey 256-colour or grey truecolor).
+A placeholder needs no clearing and is not quoted. A real draft is cleared with
+C-u (up to 5 tries, each waiting up to CHANGE_WAIT seconds for the redraw);
+success only when the box is then empty or a placeholder. "Unchanged" is never
+taken as "cleared". Otherwise the draft is typed back (a partial remainder is
+cleared first) and nothing is sent. The draft is also restored when the send or
+Enter fails. Limit: a pane that redraws later than CHANGE_WAIT can make the
+restore misjudge; a draft that literally reads `Try "..."` is taken as a
+placeholder.
+
+The message goes out as ONE line (the TUI submits on Enter): newlines become
+" / ", tabs and other control characters become spaces, and a quoted draft is
+prefixed as `(Your unsent draft was: "<draft>")`. The text goes through
+`tmux send-keys -l` as one argument, never through a shell. Text starting (after
+leading whitespace) with `/`, `!`, `#`, `?` or `@` gets "Message from the
+governor: " in front so the TUI never sees a command, bash mode, memory note,
+help or file mention.
+
+Nudges are capped at 2 per session per rolling hour (`say.json`, guarded by a
+lock so concurrent calls cannot both take the last slot). `--no-cap` neither
+checks nor records. Only a successful send is recorded.
 """
 import contextlib
 import fcntl
@@ -36,9 +50,18 @@ from . import config, paths, tmux, tracksel
 CAP = 2
 WINDOW = 3600
 CLEAR_TRIES = 5
-CHANGE_WAIT = 0.5
+RESTORE_TRIES = 30
+CHANGE_WAIT = 2.0
+MAX_TEXT = 4000
 PREFIX = "Message from the governor: "
+SPECIAL = ("/", "!", "#", "?", "@")
+PLACEHOLDERS = (re.compile(r'^Try ".*"$'),)
 USAGE = "usage: fleet-say [--project <project>] <track | project/track | governor> \"<message>\" [--no-cap]"
+
+_ANSI = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+_TOKEN = re.compile(r"\x1b\[([0-9;:]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.|(.)", re.S)
+_BORDER = re.compile(r"^[─━═╭╮╰╯│┌┐└┘\-_=\s]+$")
+_OPTION = re.compile(r"^(?:❯\s*)?\d+[.)]\s")
 
 
 def _path():
@@ -84,77 +107,183 @@ def one_line(text):
     return re.sub(r"[\x00-\x1f\x7f]", " ", text)
 
 
-def _box_now(name):
-    return tmux.input_box(tmux.capture(name))
+# ---- reading the pane ----
+
+def _grey(params, i):
+    """(is_grey, next index) for an extended colour at params[i] == 38."""
+    kind = params[i + 1] if i + 1 < len(params) else None
+    if kind == 5 and i + 2 < len(params):
+        n = params[i + 2]
+        return (n == 8 or 238 <= n <= 250), i + 2
+    if kind == 2 and i + 4 < len(params):
+        r, g, b = params[i + 2:i + 5]
+        return (max(r, g, b) - min(r, g, b) <= 10 and max(r, g, b) < 200), i + 4
+    return False, i
 
 
-def _wait_change(name, before, timeout=CHANGE_WAIT):
-    """Poll the input box until it differs from `before` (or timeout); returns it."""
-    end = time.time() + timeout
+def _dim_text(raw_line):
+    """True when everything typed after the `❯` is faint or grey (a placeholder look)."""
+    faint = grey = seen = False
+    chars = []
+    for m in _TOKEN.finditer(raw_line):
+        if m.group(2) == "m":
+            try:
+                p = [int(x) for x in re.split(r"[;:]", m.group(1)) if x != ""] or [0]
+            except ValueError:
+                continue
+            i = 0
+            while i < len(p):
+                c = p[i]
+                if c == 0:
+                    faint = grey = False
+                elif c == 2:
+                    faint = True
+                elif c == 22:
+                    faint = False
+                elif c == 90:
+                    grey = True
+                elif c == 39 or 30 <= c <= 37:
+                    grey = False
+                elif c == 38:
+                    grey, i = _grey(p, i)
+                elif c == 48:
+                    _, i = _grey(p, i)
+                i += 1
+        elif m.group(3) is not None:
+            ch = m.group(3)
+            if not seen:
+                seen = ch == "❯"
+            elif not ch.isspace():
+                chars.append(faint or grey)
+    return bool(chars) and all(chars)
+
+
+def _is_menu(lines, idx):
+    """Does the prompt line at lines[idx] look like a selection option?"""
+    after = lines[idx].strip()[1:].strip()
+    if re.match(r"^\d+[.)]\s", after):
+        return True
+    near = [lines[j].strip() for j in (idx - 1, idx + 1) if 0 <= j < len(lines)]
+    return any(_OPTION.match(n) for n in near)
+
+
+class Pane:
+    """What the input area looks like right now."""
+
+    def __init__(self, name):
+        raw = tmux.capture(name, escapes=True)
+        self.plain = _ANSI.sub("", raw)
+        self.lines = self.plain.splitlines()
+        raws = raw.splitlines()
+        idx = [i for i, l in enumerate(self.lines) if l.strip().startswith("❯")]
+        self.idx = idx[-1] if idx else None
+        self.box = tmux.input_box(self.plain) if self.idx is not None else ""
+        self.dim = self.idx is not None and self.idx < len(raws) and _dim_text(raws[self.idx])
+        self.cont = []
+        if self.idx is not None:
+            for l in self.lines[self.idx + 1:]:
+                s = l.strip()
+                if s and _BORDER.match(s):
+                    break
+                if s:
+                    self.cont.append(s)
+
+    @property
+    def placeholder(self):
+        return bool(self.box) and (self.dim or any(p.match(self.box) for p in PLACEHOLDERS))
+
+    @property
+    def empty(self):
+        return self.box == "" or self.placeholder
+
+    @property
+    def unsafe(self):
+        return (self.idx is None or tmux.is_busy(self.plain.rstrip()) or _is_menu(self.lines, self.idx))
+
+
+def _wait_change(name, before):
+    """Poll the pane until the input box differs from `before` (or CHANGE_WAIT); returns the Pane."""
+    end = time.time() + CHANGE_WAIT
     while True:
-        box = _box_now(name)
-        if box != before or time.time() >= end:
-            return box
+        p = Pane(name)
+        if p.box != before or time.time() >= end:
+            return p
         time.sleep(0.05)
 
 
-def _restore(name, draft):
-    """Type the draft back as far as the box lacks it."""
-    box = _box_now(name)
-    if box == "":
-        tmux.send_literal(name, draft)
-    elif box != draft and draft.startswith(box):
-        tmux.send_literal(name, draft[len(box):])
-
-
-def _clear(name, box):
-    """Clear the input box. Returns (cleared, was_placeholder)."""
+def _clear(name, box, tries):
+    """C-u until the box is empty or a placeholder. True on success; never assumes from 'unchanged'."""
     prev = box
-    for n in range(CLEAR_TRIES):
+    for _ in range(tries):
         if tmux.send_keys(name, "C-u").returncode != 0:
-            return False, False
-        cur = _wait_change(name, prev)
-        if cur == "":
-            return True, False
-        if cur == prev:  # C-u changed nothing: an empty box showing a placeholder
-            return True, n == 0
-        prev = cur
-    return False, False
+            return False
+        p = _wait_change(name, prev)
+        if p.idx is not None and p.empty and not p.cont:
+            return True
+        prev = p.box
+    return False
 
+
+def _restore(name, draft):
+    """Put the draft back exactly (clearing any partial remainder first)."""
+    p = Pane(name)
+    if p.idx is None or (p.box == draft and not p.placeholder):
+        return
+    if not p.empty and not _clear(name, p.box, RESTORE_TRIES):
+        return
+    tmux.send_literal(name, draft)
+
+
+# ---- sending ----
 
 def say_ex(name, msg, now, cap=True):
     """Type `msg` into session `name`. Returns (ok, code, note).
 
-    code: "sent", "down", "cap", "draft" (could not clear) or "failed" (tmux error).
+    code: "sent", "empty", "down", "cap", "busy", "draft" (multi-line, or could
+    not clear), "toolong" or "failed" (tmux error).
     """
     with _locked():
         return _say(name, msg, now, cap)
 
 
 def _say(name, msg, now, cap):
+    if not msg.strip():
+        return False, "empty", "empty message"
     if not tmux.windows().get(name):
         return False, "down", f"{name} is not running"
     if cap and len(_recent(_load(), name, now)) >= CAP:
         return False, "cap", (f"cap reached: {CAP} nudges to {name} in the last hour "
                               "— tell the human instead")
-    failed = (False, "failed", f"send to {name} failed")
-    text = msg
-    draft = _box_now(name)
-    if draft:
-        cleared, placeholder = _clear(name, draft)
-        if not cleared:
-            _restore(name, draft)
-            return False, "draft", f"could not clear the unsent draft in {name}; nothing sent"
-        if not placeholder:
-            text = f'(Your unsent draft was: "{draft}")\n{msg}'
-    text = one_line(text)
-    if text.startswith(("/", "!", "#")):
+    pane = Pane(name)
+    if pane.unsafe:
+        return False, "busy", f"{name} is busy / showing a dialog — not sending"
+    if pane.cont:
+        return False, "draft", f"{name} has a multi-line unsent draft; not touching it, nothing sent"
+    draft = "" if pane.empty else pane.box
+    text = msg if not draft else f'(Your unsent draft was: "{draft}")\n{msg}'
+    text = one_line(text).strip()
+    if text.startswith(SPECIAL):
         text = PREFIX + text
+    if len(text) > MAX_TEXT:
+        return False, "toolong", f"message too long ({len(text)} characters, the limit is {MAX_TEXT}); nothing sent"
+    if draft and not _clear(name, draft, CLEAR_TRIES):
+        _restore(name, draft)
+        return False, "draft", f"could not clear the unsent draft in {name}; draft restored, nothing sent"
     if tmux.send_literal(name, text).returncode != 0 or tmux.send_keys(name, "Enter").returncode != 0:
-        return failed
+        _undo(name, draft)
+        return False, "failed", f"send to {name} failed"
     if cap:
         _record(name, now)
     return True, "sent", ""
+
+
+def _undo(name, draft):
+    """After a failed send: remove what was typed and put the draft back."""
+    p = Pane(name)
+    if p.idx is not None and not p.empty and p.box != draft:
+        _clear(name, p.box, RESTORE_TRIES)
+    if draft:
+        _restore(name, draft)
 
 
 def say(name, msg, now, cap=True):
