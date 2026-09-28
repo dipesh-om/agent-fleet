@@ -320,6 +320,7 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
   4. unless `paused_events`: `take_batch` → `format_batch` → `governor.deliver`; on `False` the lines return to the front of `pending`.
   - `--dry-run`: steps 1–2 skipped entirely (print what they would check), detectors run, the batch is printed to stdout instead of delivered, and state is not saved.
 - `status.STATE_HOOK` → `coding` (busy), `asking`, `stalled`, `hung`, `finished`, `limit`, else `idle`.
+- `tests/test_setup.py`'s "not available yet" test currently uses `fleet govern` as the missing command: when `govern` lands, change that test to inject a fake command name (monkeypatch `cli.COMMANDS`/an import stub) so it no longer depends on any real command being unimplemented.
 - `fleet govern` → `ensure_governor`; `--pause` sets `paused_events` true; `--resume` false. `commands/launch.py` already calls `ensure_governor` when importable.
 
 - [ ] **Step 1: Failing tests** — end to end on the test tmux socket with stub claude and gh and fixture transcripts:
