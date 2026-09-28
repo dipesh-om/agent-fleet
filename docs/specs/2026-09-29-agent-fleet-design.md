@@ -303,7 +303,7 @@ Rules:
 | Helper | Does |
 |---|---|
 | `fleet status [track]` | state, trimmed last message, ledger progress, PR |
-| `fleet-say <track> "<msg>"` | type a message into a session; an unsent draft in its input box is cleared and quoted in the message so it is not lost |
+| `fleet-say <track> "<msg>"` | type a message into a session; an unsent draft in its input box is cleared and quoted in the message so it is not lost. Delivery is confirmed: the message text must appear in the target session's transcript within about 30 seconds; if not, it retries once (sending Escape first only when the pane shows a known dialog), and if it still has not arrived it exits non-zero with `not delivered` so the caller (the governor) reports failure instead of assuming success |
 | `fleet-verify <pr>` | throwaway worktree off `base`; merge the PR; run `checks`; list changed files; secret-pattern scan; remove the worktree; pass/fail per step |
 | `fleet-rebase <branch>` | only branches with no running session; rebase onto `base`; resolve conflicts that are only in a shared notes file by keeping both sides; any other conflict aborts and names the owning track; runs `checks` before `push --force-with-lease` |
 
@@ -329,6 +329,7 @@ Rules:
 - deleting branches or worktrees it did not create;
 - writing a track's code (it steers; tracks build);
 - changing any model or effort setting without the human's yes in chat (it may only suggest);
+- accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only Escape on a known dialog inside fleet-say's single retry is allowed);
 - working around an action Claude's safety checks refused: it tells the human.
 
 ### Style towards the human
