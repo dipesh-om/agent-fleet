@@ -1,0 +1,3 @@
+#!/bin/bash
+# Test stub for gh: logs argv, prints canned replies from $HOME/.stub/gh.replies.
+exec python3 "$(dirname "$0")/_reply.py" gh "$@"
