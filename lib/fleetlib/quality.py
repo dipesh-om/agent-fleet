@@ -2,6 +2,7 @@
 
 The governor only suggests a model change; nothing here edits fleet.yaml.
 """
+import fcntl
 import json
 import os
 import re
@@ -29,22 +30,24 @@ def record_verify(project_name, pr, track, ok, ts=None) -> None:
     rec = {"ts": time.time() if ts is None else ts, "project": project_name, "pr": pr,
            "track": track, "ok": bool(ok)}
     path = _verify_path()
-    kept = []
-    try:
-        with open(path) as f:
-            for line in f.read().splitlines():
-                try:
-                    if rec["ts"] - json.loads(line)["ts"] <= KEEP_VERIFY_DAYS * DAY:
-                        kept.append(line)
-                except (ValueError, KeyError, TypeError):
-                    continue
-    except OSError:
-        pass
-    kept.append(json.dumps(rec))
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        f.write("\n".join(kept) + "\n")
-    os.replace(tmp, path)
+    with open(path + ".lock", "a") as lock:  # concurrent verify runs must not lose each other's record
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        kept = []
+        try:
+            with open(path) as f:
+                for line in f.read().splitlines():
+                    try:
+                        if rec["ts"] - json.loads(line)["ts"] <= KEEP_VERIFY_DAYS * DAY:
+                            kept.append(line)
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            pass
+        kept.append(json.dumps(rec))
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join(kept) + "\n")
+        os.replace(tmp, path)
 
 
 def _commit_time(cwd, sha):

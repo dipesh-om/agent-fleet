@@ -50,8 +50,8 @@ def main(argv):
         if pname:
             p = project.load_project(pname, cfg)
         else:
-            p, inferred = verify.infer(project.list_projects(cfg), pr)
-            track = track or inferred
+            p, inferred = verify.infer(project.list_projects(cfg), pr, track)
+            track = inferred
         if track and track not in p.tracks:
             print(f"fleet-verify: no track named '{track}' in {p.name}", file=sys.stderr)
             return 1

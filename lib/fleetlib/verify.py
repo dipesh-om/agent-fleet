@@ -1,10 +1,13 @@
 """fleet-verify: trial-merge a PR into a throwaway worktree off base and run the project's checks.
 
 Nothing is ever pushed. The worktree lives under the state dir and is removed in a finally block;
-no other worktree is touched. Findings from the secret scan name the file and the rule, never the text.
+no other worktree is touched. The PR and base are fetched into private refs (refs/fleet-verify/...),
+also removed at the end, so concurrent runs never share FETCH_HEAD or origin/<base>.
+The gate must never pass falsely: a git failure while scanning, an empty `checks` list and a check
+that cannot run all fail the run. Findings from the secret scan name the file and the rule, never the text.
+An unknown PR exits 1 with `PR not found` and records nothing (there is no track to blame).
 """
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -13,6 +16,7 @@ from dataclasses import dataclass
 from . import paths, quality, secrets
 
 CHECK_TIMEOUT = 20 * 60
+KILL_GRACE = 5
 
 
 class PRNotFound(Exception):
@@ -35,8 +39,24 @@ def _err(r):
     return (r.stderr or r.stdout).strip()
 
 
+def _redact(text):
+    for _, rx in secrets.KEY_PATTERNS + [("password", secrets.PASSWORD_RE)]:
+        text = rx.sub("[redacted]", text)
+    return text
+
+
 def _tail(text, n=20):
-    return "\n".join(text.strip().splitlines()[-n:])
+    return _redact("\n".join(text.strip().splitlines()[-n:]))
+
+
+def _killpg(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 def _run_check(cmd, cwd):
@@ -46,34 +66,46 @@ def _run_check(cmd, cwd):
     try:
         out, _ = proc.communicate(timeout=CHECK_TIMEOUT)
     except subprocess.TimeoutExpired:
+        _killpg(proc)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        out, _ = proc.communicate()
+            out, _ = proc.communicate(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:  # a daemonised grandchild still holds the pipe: abandon it
+            out = ""
+            proc.stdout.close()
+            proc.wait()
         return False, f"timed out after {CHECK_TIMEOUT}s\n" + _tail(out or "")
     except BaseException:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        _killpg(proc)
         raise
     return proc.returncode == 0, _tail(out or "")
 
 
-def _scan(wt, base, rev):
-    """Failure text for secret-looking files and added lines; file and rule only."""
-    r = _git(wt, "diff", "--no-color", f"origin/{base}...{rev}")
-    hits, path, chunks = [], None, {}
-    for line in (r.stdout if r.returncode == 0 else "").splitlines():
-        if line.startswith("+++ "):
-            path = line[4:][2:] if line.startswith("+++ b/") else None
-        elif path is not None:
-            chunks.setdefault(path, []).append(line)
-    for path, lines in chunks.items():
-        rules = sorted({f.split(":", 1)[0] for f in secrets.scan_added_lines("\n".join(lines))})
-        hits += [f"{path}: {rule}" for rule in rules]
-    return hits
+def _diff(wt, *args):
+    """git diff that ignores user diff config; None on any failure."""
+    r = _git(wt, "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false", "-c", "diff.external=",
+             "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
+             "--src-prefix=a/", "--dst-prefix=b/", *args)
+    return r.stdout if r.returncode == 0 else None
+
+
+def _names(wt, span, *flags):
+    out = _diff(wt, "--name-only", "-z", *flags, span)
+    return None if out is None else [f for f in out.split("\0") if f]
+
+
+def _scan(wt, span):
+    """(hits, error). hits are 'path: rule' (or 'path: secret-looking file'); never the matched text."""
+    paths_ = _names(wt, span, "--diff-filter=d")
+    if paths_ is None:
+        return [], "could not scan (git diff failed)"
+    hits = [f"{f}: secret-looking file" for f in paths_ if secrets.is_secret_path(f)]
+    for f in paths_:
+        text = _diff(wt, span, "--", f":(literal){f}")
+        if text is None:
+            return [], "could not scan (git diff failed)"
+        rules = sorted({x.split(":", 1)[0] for x in secrets.scan_added_lines(text)})
+        hits += [f"{f}: {rule}" for rule in rules]
+    return hits, None
 
 
 def pr_head(p, pr):
@@ -93,8 +125,13 @@ def branch_heads(p):
     return heads
 
 
-def infer(projects, pr):
-    """(Project, track name) when exactly one project has a track on the PR's head branch.
+def matching_tracks(p, sha):
+    heads = branch_heads(p)
+    return [t.name for t in p.tracks.values() if sha and heads.get(t.branch) == sha]
+
+
+def infer(projects, pr, track=None):
+    """(Project, track name) when exactly one track (of one project) has the PR's head sha.
 
     Raises PRNotFound when no project's origin has the PR, LookupError with a message otherwise.
     """
@@ -107,32 +144,42 @@ def infer(projects, pr):
         if not sha:
             continue
         found = True
-        heads = branch_heads(q)
-        for t in q.tracks.values():
-            if heads.get(t.branch) == sha:
-                hits.append((q, t.name))
-                break
+        hits += [(q, t) for t in matching_tracks(q, sha) if track in (None, t)]
     if not found:
         raise PRNotFound(f"PR not found: #{pr}")
-    if len(hits) != 1:
-        raise LookupError(f"{'several projects have' if hits else 'no project has a track on'} "
-                          f"the head branch of #{pr}; pass --project P")
-    return hits[0]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise LookupError(f"no project has a track on the head branch of #{pr}; pass --project P")
+    if len({q.name for q, _ in hits}) > 1:
+        raise LookupError(f"several projects have a track on the head of #{pr}; pass --project P")
+    raise LookupError(f"several tracks ({', '.join(t for _, t in hits)}) have the head of #{pr}; "
+                      "pass --track T")
 
 
 def track_of(p, pr):
-    """Track name whose branch head equals the PR head, else None."""
+    """The one track whose branch head equals the PR head, else None."""
     try:
-        sha = pr_head(p, pr)
+        names = matching_tracks(p, pr_head(p, pr))
     except RuntimeError:
         return None
-    heads = branch_heads(p)
-    return next((t.name for t in p.tracks.values() if sha and heads.get(t.branch) == sha), None)
+    return names[0] if len(names) == 1 else None
 
 
-def _steps(p, pr, steps):
-    repo, base = p.repo, p.base
-    r = _git(repo, "fetch", "origin", f"pull/{pr}/head", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+def _drop_refs(repo, refs):
+    for ref in refs:
+        _git(repo, "update-ref", "-d", ref)
+
+
+def _refs_left(repo, refs):
+    return [r for r in refs if _git(repo, "rev-parse", "--verify", "--quiet", r).returncode == 0]
+
+
+def _fetch(p, pr, pr_ref, base_ref, steps):
+    """True when both refs are in place and the PR head is the one origin advertises."""
+    repo = p.repo
+    r = _git(repo, "fetch", "--no-tags", "origin", f"+refs/pull/{pr}/head:{pr_ref}",
+             f"+refs/heads/{p.base}:{base_ref}")
     if r.returncode != 0:
         try:
             if pr_head(p, pr) is None:
@@ -140,45 +187,71 @@ def _steps(p, pr, steps):
         except RuntimeError:
             pass
         steps.append(Step("fetch", False, _err(r)))
-        return
-    sha = _git(repo, "rev-parse", "FETCH_HEAD").stdout.strip()
-    steps.append(Step("fetch", True, sha[:12]))
-
-    tmp = os.path.join(paths.state_dir(), "verify", f"{pr}-{os.getpid()}")
-    wt = os.path.join(tmp, "wt")
+        return None
+    sha = _git(repo, "rev-parse", "--verify", pr_ref).stdout.strip()
     try:
-        os.makedirs(tmp, exist_ok=True)
-        r = _git(repo, "worktree", "add", "--detach", wt, f"origin/{base}")
-        if r.returncode != 0:
-            steps.append(Step("worktree", False, _err(r)))
+        advertised = pr_head(p, pr)
+    except RuntimeError as e:
+        steps.append(Step("fetch", False, str(e)))
+        return None
+    if not sha or sha != advertised:
+        steps.append(Step("fetch", False, f"PR #{pr} head changed while fetching; run again"))
+        return None
+    steps.append(Step("fetch", True, sha[:12]))
+    return sha
+
+
+def _steps(p, pr, steps):
+    repo = p.repo
+    tag = f"{pr}-{os.getpid()}"
+    pr_ref, base_ref = f"refs/fleet-verify/{tag}", f"refs/fleet-verify/{tag}-base"
+    try:
+        sha = _fetch(p, pr, pr_ref, base_ref, steps)
+        if sha is None:
             return
-        steps.append(Step("worktree", True, wt))
-        r = _git(wt, "merge", "--no-edit", sha)
-        merged = r.returncode == 0
-        if merged:
-            steps.append(Step("merge", True))
-        else:
-            files = _git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
-            _git(wt, "merge", "--abort")
-            steps.append(Step("merge", False, "conflict in " + ", ".join(files) if files else _err(r)))
-        if merged:
-            for cmd in p.checks:
-                ok, detail = _run_check(cmd, wt)
+        tmp = os.path.join(paths.state_dir(), "verify", tag)
+        wt = os.path.join(tmp, "wt")
+        try:
+            os.makedirs(tmp, exist_ok=True)
+            r = _git(repo, "worktree", "add", "--detach", wt, base_ref)
+            if r.returncode != 0:
+                steps.append(Step("worktree", False, _err(r)))
+                return
+            steps.append(Step("worktree", True, wt))
+            r = _git(wt, "merge", "--no-edit", sha)
+            merged = r.returncode == 0
+            if merged:
+                steps.append(Step("merge", True))
+            else:
+                files = _git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+                _git(wt, "merge", "--abort")
+                steps.append(Step("merge", False, "conflict in " + ", ".join(files) if files else _err(r)))
+            if merged and not p.checks:
+                steps.append(Step("checks", False, "none configured"))
+            for cmd in (p.checks if merged else []):
+                try:
+                    ok, detail = _run_check(cmd, wt)
+                except Exception as e:  # the check could not run at all: a failure, not a crash
+                    ok, detail = False, f"error: {_redact(repr(e))}"
                 steps.append(Step(cmd, ok, detail))
-        rev = "HEAD" if merged else sha
-        changed = _git(wt, "diff", "--name-only", f"origin/{base}...{rev}").stdout.split("\n")
-        changed = [f for f in changed if f]
-        steps.append(Step("files", True, "\n".join(changed)))
-        if merged:
-            bad = [f"{f}: secret-looking file" for f in changed if secrets.is_secret_path(f)]
-            bad += _scan(wt, base, rev)
-            steps.append(Step("secrets", not bad, "\n".join(bad)))
+            rev = "HEAD" if merged else sha
+            span = f"{base_ref}...{rev}"
+            changed = _names(wt, span)
+            steps.append(Step("files", changed is not None,
+                              "\n".join(changed) if changed is not None else "git diff failed"))
+            if merged:
+                hits, err = _scan(wt, span)
+                steps.append(Step("secrets", not hits and not err, err or "\n".join(hits)))
+        finally:
+            _git(repo, "worktree", "remove", "--force", wt)
+            shutil.rmtree(tmp, ignore_errors=True)
+            _git(repo, "worktree", "prune")
+            _drop_refs(repo, [pr_ref, base_ref])
+            left = [tmp] if os.path.exists(tmp) else []
+            left += _refs_left(repo, [pr_ref, base_ref])
+            steps.append(Step("cleanup", not left, f"could not remove {', '.join(left)}" if left else ""))
     finally:
-        _git(repo, "worktree", "remove", "--force", wt)
-        shutil.rmtree(tmp, ignore_errors=True)
-        _git(repo, "worktree", "prune")
-        gone = not os.path.exists(tmp)
-        steps.append(Step("cleanup", gone, "" if gone else f"could not remove {tmp}"))
+        _drop_refs(repo, [pr_ref, base_ref])
 
 
 def verify(p, pr, track=None) -> list:
@@ -192,15 +265,17 @@ def verify(p, pr, track=None) -> list:
 
 
 def render(steps) -> list:
-    lines = []
+    """One line per step, then the changed-file list last."""
+    lines, files = [], []
     for s in steps:
         if s.name == "files":
-            files = s.detail.splitlines()
-            lines.append(f"✓ files ({len(files)})")
-            lines += ["  " + f for f in files]
+            files = [f"{'✓' if s.ok else '✗'} files ({len(s.detail.splitlines())})" if s.ok
+                     else f"✗ files — {s.detail}"]
+            if s.ok:
+                files += ["  " + f for f in s.detail.splitlines()]
             continue
         lines.append(f"{'✓' if s.ok else '✗'} {s.name}")
         if not s.ok and s.detail:
             lines[-1] += " — " + s.detail.splitlines()[0]
             lines += ["    " + d for d in s.detail.splitlines()[1:]]
-    return lines
+    return lines + files

@@ -1,10 +1,15 @@
 import json
 import os
+import subprocess
+import sys
 import time
 from unittest import mock
 
 from tests.gitrepo import IDENT, GitRepo, commit_file, git
-from tests.helpers import FleetTestCase
+from tests.helpers import REPO, FleetTestCase
+
+sys.path[:0] = [os.path.join(REPO, "lib")]
+from fleetlib import config, paths, project, verify  # noqa: E402
 
 YAML = """\
 repo: {repo}
@@ -18,13 +23,12 @@ TOY = "def add(a, b):\n    return a + b\n"
 TOY_TEST = ("import unittest\nfrom toy import add\n\n\nclass T(unittest.TestCase):\n"
             "    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n\n\n"
             "if __name__ == '__main__':\n    unittest.main()\n")
+KEY = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
 
 
 class VerifyTests(FleetTestCase):
     def setUp(self):
         super().setUp()
-        global config, paths, project, verify, quality  # importable once the harness patched sys.path
-        from fleetlib import config, paths, project, quality, verify  # noqa: F811
         os.environ.update(IDENT)
         self.fleet.env.update(IDENT)
         self.g = GitRepo(os.path.join(self.fleet.home, "src"))
@@ -41,9 +45,14 @@ class VerifyTests(FleetTestCase):
         return project.load_project(name, config.load_config())
 
     def pr(self, n, branch, *edits):
+        """Branch off base with (path, text) commits (text None deletes); pushed, with refs/pull/<n>/head."""
         git(self.repo, "checkout", "-q", "-B", branch, "base")
         for path, text in edits:
-            commit_file(self.repo, path, text, f"{branch}: {path}")
+            if text is None:
+                git(self.repo, "rm", "-q", path)
+                git(self.repo, "commit", "-q", "-m", f"{branch}: rm {path}")
+            else:
+                commit_file(self.repo, path, text, f"{branch}: {path}")
         git(self.repo, "push", "-q", "origin", branch)
         git(self.repo, "checkout", "-q", "base")
         git(self.repo, "branch", "-q", "-D", branch)
@@ -56,6 +65,9 @@ class VerifyTests(FleetTestCase):
     def origin_refs(self):
         return git(self.g.origin, "for-each-ref").stdout
 
+    def private_refs(self):
+        return git(self.repo, "for-each-ref", "refs/fleet-verify").stdout
+
     def records(self):
         try:
             with open(os.path.join(paths.state_dir(), "verify.jsonl")) as f:
@@ -67,6 +79,7 @@ class VerifyTests(FleetTestCase):
         self.assertEqual(len(self.g.worktrees()), 1)
         d = os.path.join(paths.state_dir(), "verify")
         self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+        self.assertEqual(self.private_refs(), "")
 
     def run_bin(self, *args):
         before = self.origin_refs()
@@ -83,9 +96,10 @@ class VerifyTests(FleetTestCase):
         for name in ("fetch", "worktree", "merge", "python3 -m unittest -q", "files", "secrets", "cleanup"):
             self.assertIn(f"✓ {name}", r.stdout)
         self.assertNotIn("✗", r.stdout)
-        self.assertIn("feature.txt", r.stdout)
-        rec = self.records()
-        self.assertEqual([(x["project"], x["pr"], x["track"], x["ok"]) for x in rec],
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[-1].strip(), "feature.txt", "the file list comes last")
+        self.assertLess(lines.index("✓ cleanup"), len(lines) - 2)
+        self.assertEqual([(x["project"], x["pr"], x["track"], x["ok"]) for x in self.records()],
                          [("myapp", 7, "api", True)])
 
     def test_check_runs_in_worktree_not_main_repo(self):
@@ -127,16 +141,78 @@ class VerifyTests(FleetTestCase):
 
     def test_key_in_added_line_fails_and_is_not_echoed(self):
         p = self.project()
-        key = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
-        self.pr(7, "base-api", ("conf.txt", f"token = {key}\n"))
+        self.pr(7, "base-api", ("conf.txt", f"token = {KEY}\n"))
         r = self.run_bin("7", "--project", "myapp")
         self.assertEqual(r.returncode, 1)
         self.assertIn("✗ secrets", r.stdout)
         self.assertIn("conf.txt", r.stdout)
         self.assertIn("aws-key", r.stdout)
-        self.assertNotIn(key, r.stdout + r.stderr)
-        self.assertNotIn(key[4:], r.stdout + r.stderr)
-        self.assertNotIn(key, repr(verify.verify(p, 7)))
+        self.assertNotIn(KEY, r.stdout + r.stderr)
+        self.assertNotIn(KEY[4:], r.stdout + r.stderr)
+        self.assertNotIn(KEY, repr(verify.verify(p, 7)))
+
+    def test_secret_scan_survives_hostile_diff_config(self):
+        self.project()
+        for k, v in (("diff.noprefix", "true"), ("diff.external", "/bin/true"),
+                     ("diff.mnemonicPrefix", "true"), ("core.quotePath", "true")):
+            git(self.repo, "config", k, v)
+        self.pr(7, "base-api", ("c.txt", f"token = {KEY}\n"))
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("✗ secrets", r.stdout)
+        self.assertIn("c.txt: aws-key", r.stdout)
+        self.assertNotIn(KEY, r.stdout + r.stderr)
+
+    def test_secret_scan_sees_quoted_and_hidden_paths(self):
+        self.project()
+        self.pr(7, "base-api", ('q"a.txt', f"token = {KEY}\n"), ("café x.txt", f"{KEY}\n"),
+                (".gitattributes", "hidden.dat -diff\n"), ("hidden.dat", f"{KEY}\n"))
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('q"a.txt: aws-key', r.stdout)
+        self.assertIn("café x.txt: aws-key", r.stdout)
+        self.assertIn("hidden.dat: aws-key", r.stdout)
+        self.assertNotIn(KEY, r.stdout + r.stderr)
+
+    def test_failing_git_diff_is_not_a_pass(self):
+        p = self.project()
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        real = verify._git
+
+        def flaky(cwd, *args):
+            if "--no-ext-diff" in args:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: boom")
+            return real(cwd, *args)
+        with mock.patch.object(verify, "_git", flaky):
+            steps = verify.verify(p, 7)
+        sec = [s for s in steps if s.name == "secrets"][0]
+        self.assertFalse(sec.ok)
+        self.assertIn("could not scan", sec.detail)
+        self.assertEqual([x["ok"] for x in self.records()], [False])
+
+    def test_deleting_a_committed_secret_file_is_fine(self):
+        self.advance_base(".env", "A=1\n")
+        self.project()
+        self.pr(7, "base-api", (".env", None), ("feature.txt", "x\n"))
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_no_checks_configured_fails(self):
+        self.project(checks="[]")
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("✗ checks — none configured", r.stdout)
+        self.assertEqual([x["ok"] for x in self.records()], [False])
+
+    def test_failing_check_output_is_redacted(self):
+        cmd = "printf '%s%s\\n' AK" + "IA ABCDEFGHIJKLMNOP; exit 1"
+        self.project(checks=json.dumps([cmd]))
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        r = self.run_bin("7", "--project", "myapp")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("[redacted]", r.stdout)
+        self.assertNotIn(KEY, r.stdout + r.stderr)
 
     def test_conflict_fails_merge_and_skips_checks(self):
         self.pr(7, "base-api", ("toy.py", "def add(a, b):\n    return b + a\n"))
@@ -164,12 +240,25 @@ class VerifyTests(FleetTestCase):
         self.assertIn("timed out", step.detail)
         self.assertNoTempLeft()
 
-    def test_cleanup_runs_when_a_check_raises(self):
+    def test_grandchild_holding_the_pipe_does_not_hang(self):
+        p = self.project(checks='["setsid sleep 9 & sleep 30"]')
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        with mock.patch.object(verify, "CHECK_TIMEOUT", 1):
+            t = time.time()
+            steps = verify.verify(p, 7)
+        self.assertLess(time.time() - t, 8)
+        self.assertIn("timed out", [s for s in steps if s.name.startswith("setsid")][0].detail)
+
+    def test_check_error_becomes_failed_step_and_is_recorded(self):
         p = self.project()
         self.pr(7, "base-api", ("feature.txt", "x\n"))
-        with mock.patch.object(verify, "_run_check", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
-                verify.verify(p, 7)
+        with mock.patch.object(verify, "_run_check", side_effect=OSError("no bash")):
+            steps = verify.verify(p, 7)
+        step = [s for s in steps if s.name == "python3 -m unittest -q"][0]
+        self.assertFalse(step.ok)
+        self.assertIn("error: ", step.detail)
+        self.assertIn("no bash", step.detail)
+        self.assertEqual([x["ok"] for x in self.records()], [False])
         self.assertNoTempLeft()
 
     def test_cleanup_runs_on_keyboard_interrupt(self):
@@ -179,6 +268,7 @@ class VerifyTests(FleetTestCase):
             with self.assertRaises(KeyboardInterrupt):
                 verify.verify(p, 7)
         self.assertNoTempLeft()
+        self.assertEqual(self.records(), [])
 
     def test_other_worktrees_untouched(self):
         p = self.project()
@@ -188,6 +278,41 @@ class VerifyTests(FleetTestCase):
         verify.verify(p, 7)
         self.assertTrue(os.path.isdir(other))
         self.assertEqual(len(self.g.worktrees()), 2)
+
+    def test_private_refs_used_and_origin_base_untouched(self):
+        p = self.project()
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        before = git(self.repo, "rev-parse", "refs/remotes/origin/base").stdout
+        verify.verify(p, 7)
+        self.assertEqual(self.private_refs(), "")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/remotes/origin/base").stdout, before)
+
+    def test_head_moved_during_fetch_fails_fetch(self):
+        p = self.project()
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        with mock.patch.object(verify, "pr_head", return_value="0" * 40):
+            steps = verify.verify(p, 7)
+        self.assertEqual([(s.name, s.ok) for s in steps], [("fetch", False)])
+        self.assertEqual(self.private_refs(), "")
+        self.assertEqual([x["ok"] for x in self.records()], [False])
+
+    def test_concurrent_runs_merge_their_own_pr(self):
+        out = {n: os.path.join(self.fleet.home, f"out{n}") for n in (7, 8)}
+        self.project(checks=json.dumps(['sleep 1; git ls-files > "$OUT"']))
+        self.pr(7, "base-api", ("a.txt", "a\n"))
+        self.pr(8, "feat/ui", ("b.txt", "b\n"))
+        procs = {n: subprocess.Popen([os.path.join(REPO, "bin", "fleet-verify"), str(n), "--project", "myapp"],
+                                     env=dict(self.fleet.env, OUT=out[n]), stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True) for n in (7, 8)}
+        res = {n: pr.communicate()[0] for n, pr in procs.items()}
+        for n in (7, 8):
+            self.assertEqual(procs[n].returncode, 0, res[n])
+        self.assertIn("a.txt", open(out[7]).read())
+        self.assertNotIn("b.txt", open(out[7]).read())
+        self.assertIn("b.txt", open(out[8]).read())
+        self.assertNotIn("a.txt", open(out[8]).read())
+        self.assertNoTempLeft()
+        self.assertEqual(len(self.records()), 2)
 
     def test_unknown_pr(self):
         self.project()
@@ -219,6 +344,19 @@ class VerifyTests(FleetTestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("--project", r.stderr)
         self.assertEqual(self.records(), [])
+
+    def test_same_head_on_two_tracks_is_refused(self):
+        self.project()
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        sha = git(self.g.origin, "rev-parse", "base-api").stdout.strip()
+        git(self.g.origin, "update-ref", "refs/heads/feat/ui", sha)
+        r = self.run_bin("7")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--track", r.stderr)
+        self.assertEqual(self.records(), [])
+        r = self.run_bin("7", "--track", "ui")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([x["track"] for x in self.records()], ["ui"])
 
     def test_fetch_failure_is_recorded_as_failure(self):
         p = self.project()
