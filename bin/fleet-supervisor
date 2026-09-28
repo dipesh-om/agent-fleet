@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""fleet-supervisor: debug entry point for the session supervisor."""
+import os
+import sys
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import supervisor  # noqa: E402
+
+USAGE = """usage:
+  fleet-supervisor ls
+  fleet-supervisor sync
+  fleet-supervisor stop <name>
+  fleet-supervisor start <name>
+"""
+
+
+def main(argv):
+    if not argv:
+        sys.exit(USAGE)
+    c, rest = argv[0], argv[1:]
+    if c == "ls":
+        print(f"  {'session':<26} {'state':<10} where")
+        for s in supervisor.all_sessions():
+            print(f"  {s['name']:<26} {supervisor.state(s['name']):<10} {s['cwd']}")
+    elif c == "sync":
+        acted = supervisor.sync()
+        print("\n".join(f"  {a}" for a in acted) if acted else "  all sessions healthy")
+    elif c in ("stop", "start") and rest:
+        if supervisor.get(rest[0]) is None:
+            sys.exit(f"no session named '{rest[0]}'")
+        supervisor.set_enabled(rest[0], c == "start")
+        if c == "start":
+            print("\n".join(f"  {a}" for a in supervisor.sync()))
+        else:
+            supervisor.stop(rest[0])
+            print(f"stopped '{rest[0]}'")
+    else:
+        sys.exit(USAGE)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

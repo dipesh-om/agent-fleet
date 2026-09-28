@@ -1,0 +1,144 @@
+"""Declarative registry of sessions -> tmux windows running Claude Code.
+
+`sync` makes reality match the registry and is safe to run on a timer: it
+recreates missing windows and restarts sessions that have dropped back to a
+bare shell.
+"""
+import json
+import os
+import uuid
+
+from . import paths, tmux
+from .tmux import sq
+
+DEFAULTS = {"enabled": True, "rc": None, "model": None, "mode": None, "env": {},
+            "prompt": None, "kind": "track", "project": None, "track": None}
+
+
+def _load():
+    try:
+        with open(paths.sessions_path()) as f:
+            d = json.load(f)
+        if isinstance(d.get("sessions"), list):
+            return d
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"sessions": []}
+
+
+def _save(d):
+    p = paths.sessions_path()
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, p)
+
+
+def all_sessions():
+    return _load()["sessions"]
+
+
+def get(name):
+    return next((s for s in all_sessions() if s["name"] == name), None)
+
+
+def register(rec):
+    d = _load()
+    old = next((s for s in d["sessions"] if s["name"] == rec["name"]), None)
+    new = dict(DEFAULTS, **rec)
+    new["env"] = dict(new["env"] or {})
+    new["session_id"] = (old or {}).get("session_id") or rec.get("session_id") or str(uuid.uuid4())
+    d["sessions"] = [s for s in d["sessions"] if s["name"] != rec["name"]] + [new]
+    _save(d)
+    return new
+
+
+def unregister(name):
+    d = _load()
+    d["sessions"] = [s for s in d["sessions"] if s["name"] != name]
+    _save(d)
+
+
+def set_enabled(name, on):
+    d = _load()
+    for s in d["sessions"]:
+        if s["name"] == name:
+            s["enabled"] = bool(on)
+    _save(d)
+
+
+def has_transcript(rec):
+    return os.path.exists(os.path.join(paths.claude_project_dir(rec["cwd"]),
+                                       rec["session_id"] + ".jsonl"))
+
+
+def launch_cmd(rec):
+    """Command to run in the window.
+
+    --resume is only safe when the pinned session's transcript exists;
+    otherwise the session is created with --session-id and the first prompt.
+    """
+    parts = [f"cd {sq(rec['cwd'])} &&"]
+    env = rec.get("env") or {}
+    if env:
+        parts.append("env " + " ".join(sq(f"{k}={v}") for k, v in env.items()))
+    parts.append("claude")
+    if rec.get("model"):
+        parts.append("--model " + sq(rec["model"]))
+    if rec.get("mode"):
+        parts.append("--permission-mode " + sq(rec["mode"]))
+    if rec.get("rc"):
+        parts.append("--remote-control " + sq(rec["rc"]))
+    if has_transcript(rec):
+        parts.append("--resume " + sq(rec["session_id"]))
+    else:
+        parts.append("--session-id " + sq(rec["session_id"]))
+        if rec.get("prompt"):
+            parts.append(sq(rec["prompt"]))
+    return " ".join(parts)
+
+
+def start_window(rec):
+    """Create the window with the command as its process.
+
+    send-keys into a freshly created window races the shell's startup: the
+    text lands in the input buffer and can be replayed, running it twice.
+    Trailing `exec bash -l` keeps the window alive after Claude exits so the
+    supervisor can see a bare shell and restart it.
+    """
+    tmux.new_window(rec["name"], rec["cwd"], launch_cmd(rec) + "; exec bash -l")
+
+
+def sync():
+    recs = [s for s in all_sessions() if s.get("enabled", True)]
+    tmux.ensure_server()
+    existing = tmux.windows()
+    acted = []
+    for rec in recs:
+        name = rec["name"]
+        if not os.path.isdir(rec["cwd"]):
+            acted.append(f"{name}: SKIP (missing dir)")
+        elif name not in existing:
+            start_window(rec)
+            acted.append(f"{name}: created")
+        elif not existing[name]:
+            tmux.send_keys(name, launch_cmd(rec), "Enter")
+            acted.append(f"{name}: restarted")
+    return acted
+
+
+def stop(name):
+    import time
+    tmux.send_keys(name, "C-c")
+    time.sleep(1)
+    tmux.kill_window(name)
+
+
+def state(name):
+    rec = get(name)
+    if rec is not None and not rec.get("enabled", True):
+        return "disabled"
+    live = tmux.windows()
+    if name not in live:
+        return "down"
+    return "running" if live[name] else "exited"

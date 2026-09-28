@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# trust <dir> — mark a directory as trusted for Claude Code, so --worktree works
+# fleet-trust <dir> — mark a directory as trusted for Claude Code, so --worktree works
 # without running `claude` interactively there first. Only do this for repos you
 # put there deliberately; the trust prompt exists to stop Claude running in code
 # you did not vet.
 set -euo pipefail
-[ $# -eq 1 ] || { echo "usage: trust <dir>"; exit 1; }
+[ $# -eq 1 ] || { echo "usage: fleet-trust <dir>"; exit 1; }
 D=$(cd "$1" && pwd)
 python3 - "$D" <<'PY'
 import json, sys, os
