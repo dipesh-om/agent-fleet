@@ -39,7 +39,8 @@ def governor_dir() -> str:
 def share_dir() -> str:
     """Installed share/agent-fleet folder, or the repo root in a checkout."""
     here = os.path.dirname(os.path.abspath(__file__))
-    installed = os.path.abspath(os.path.join(here, "..", "..", "share", "agent-fleet"))
+    # installed: PREFIX/lib/agent-fleet/fleetlib -> PREFIX/share/agent-fleet
+    installed = os.path.abspath(os.path.join(here, "..", "..", "..", "share", "agent-fleet"))
     if os.path.isdir(installed):
         return installed
     return os.path.abspath(os.path.join(here, "..", ".."))

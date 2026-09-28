@@ -37,8 +37,15 @@ class FleetEnv:
 
     def close(self):
         if self.env:
-            subprocess.run(["tmux", "-L", self.env["FLEET_TMUX_SOCKET"], "kill-server"],
-                           capture_output=True)
+            sock = self.env["FLEET_TMUX_SOCKET"]
+            try:
+                subprocess.run(["tmux", "-L", sock, "kill-server"], capture_output=True)
+            except OSError:
+                pass  # tmux not installed
+            try:
+                os.unlink(os.path.join(os.environ.get("TMUX_TMPDIR", "/tmp"), "tmux-%d" % os.getuid(), sock))
+            except OSError:
+                pass
         if self._tmp:
             shutil.rmtree(self._tmp, ignore_errors=True)
             self._tmp = None

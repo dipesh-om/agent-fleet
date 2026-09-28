@@ -1,0 +1,12 @@
+[Unit]
+Description=Fleet tick: keep sessions alive and watch tracks
+
+[Timer]
+# Wall-clock schedule: always has a NEXT, unlike OnUnitActiveSec on a oneshot.
+OnCalendar=*:0/2
+OnBootSec=60s
+AccuracySec=15s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

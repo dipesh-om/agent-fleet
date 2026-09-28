@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""fleet: set up, plan, launch and watch a fleet of Claude Code sessions."""
+import os
+import sys
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import cli  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main(sys.argv[1:]))

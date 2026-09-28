@@ -11,7 +11,7 @@ import uuid
 from . import paths, tmux
 from .tmux import sq
 
-DEFAULTS = {"enabled": True, "rc": None, "model": None, "mode": None, "env": {},
+DEFAULTS = {"enabled": True, "rc": None, "model": None, "effort": None, "mode": None, "env": {},
             "prompt": None, "kind": "track", "project": None, "track": None}
 
 
@@ -85,6 +85,8 @@ def launch_cmd(rec):
     parts.append("claude")
     if rec.get("model"):
         parts.append("--model " + sq(rec["model"]))
+    if rec.get("effort"):
+        parts.append("--effort " + sq(rec["effort"]))
     if rec.get("mode"):
         parts.append("--permission-mode " + sq(rec["mode"]))
     if rec.get("rc"):

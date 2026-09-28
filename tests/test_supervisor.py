@@ -95,6 +95,13 @@ class SupervisorTests(FleetTestCase):
         self.tmux.kill_window("myapp/api")
         self.assertNotIn("myapp/api", self.tmux.windows())
 
+    def test_launch_cmd_effort_only_when_set(self):
+        w = self.words(self.sup.launch_cmd(self.rec(model="sonnet", effort="medium")))
+        self.assertEqual(w[w.index("--effort") + 1], "medium")
+        self.assertEqual(w.index("--effort"), w.index("--model") + 2)
+        self.assertNotIn("--effort", self.sup.launch_cmd(self.rec(effort=None)))
+        self.assertNotIn("--effort", self.sup.launch_cmd(self.rec()))
+
     def test_launch_cmd_env_and_flags(self):
         r = self.rec(env={"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}, rc="api",
                      mode="auto", model="sonnet")

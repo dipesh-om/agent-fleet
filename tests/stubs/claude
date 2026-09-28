@@ -4,7 +4,7 @@
 here="$(dirname "$0")"
 mkdir -p "$HOME/.stub"
 interactive=1
-for a in "$@"; do [ "$a" = "-p" ] || [ "$a" = "--print" ] && interactive=0; done
+for a in "$@"; do case "$a" in -p|--print|--version|auth) interactive=0;; esac; done
 python3 "$here/_reply.py" claude "$@"
 code=$?
 if [ "$interactive" = 0 ] || [ "$code" != 0 ]; then exit "$code"; fi
