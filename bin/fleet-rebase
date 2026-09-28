@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""fleet-rebase <branch> [--project P]: rebase a branch that has no running session onto base."""
+import os
+import sys
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import config, project, rebase, tracksel  # noqa: E402
+
+USAGE = "usage: fleet-rebase <branch> [--project P]"
+
+
+def main(argv):
+    try:
+        pname, pos = tracksel.parse_project_flag(argv, USAGE)
+    except ValueError as e:
+        print(f"fleet-rebase: {e}\n{USAGE}", file=sys.stderr)
+        return 1
+    if len(pos) != 1:
+        print(USAGE, file=sys.stderr)
+        return 1
+    branch = pos[0]
+    try:
+        cfg = config.load_config()
+        if pname:
+            p = project.load_project(pname, cfg)
+        else:
+            hits = [q for q in project.list_projects(cfg) if any(t.branch == branch for t in q.tracks.values())]
+            if len(hits) != 1:
+                print(f"fleet-rebase: {'several projects use' if hits else 'no project has a track on'} "
+                      f"'{branch}'; pass --project P", file=sys.stderr)
+                return 1
+            p = hits[0]
+    except (project.ProjectError, config.ConfigError) as e:
+        print(f"fleet-rebase: {e}", file=sys.stderr)
+        return 1
+    ok, lines = rebase.rebase(p, branch)
+    for line in lines:
+        print(line, file=None if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
