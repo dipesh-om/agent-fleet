@@ -139,7 +139,7 @@ Domains rule: a hostname-looking token `[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|io|net|o
 - Timer: `OnBootSec=60s`, `OnCalendar=*:0/2`, `AccuracySec=15s`, service `Type=oneshot`, `ExecStart=%h/.local/bin/fleet-tick` (keep the claude-tasks comments). Plist: `StartInterval` 120, `RunAtLoad` true.
 - `install.sh`: copy `bin/*` → `$PREFIX/bin` (default `~/.local`), `lib/fleetlib` → `$PREFIX/lib/agent-fleet/fleetlib`, `systemd/`, `launchd/`, `templates/` → `$PREFIX/share/agent-fleet/` (where `fleet setup` and `fleet plan` find them; `paths.share_dir()` = that folder, or the repo root when run from a checkout), `skills/*` → `$SKILLS_DIR` (default `~/.claude/skills`). Starts nothing. Prints `next: fleet setup`.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
   - `test_config_defaults` / `test_config_merge` (file sets `usage: {warn: 70}` → pause still 95); `test_models_defaults` (`controller/subagents/governor` → `sonnet`, `reviewer/planner` → `opus`, `effort_for(cfg,"governor") == "medium"`, `effort_for(cfg,"controller") is None`); `test_model_resolution_order` (track `opus` beats project `defaults.models.controller: haiku` beats config; the same order for `reviewer`); `test_pinned_id_rejected` (`claude-sonnet-5-5` → `ConfigError` naming the key; `sonnet` and `opus[1m]` accepted); `test_bad_effort_rejected`; `test_no_default_effort_is_max` (`DEFAULTS["effort"] == {"governor": "medium"}` and `max` appears in no default); `test_effort_resolution_order`; `test_cli_lists_set_model` (`fleet --help` lists `set-model`; without its module → exit 2).
   - `test_check_all_ok` — stubs: `claude --version` → `2.1.0 (Claude Code)`, `claude auth status` 0, `gh auth status` 0, stub `systemctl`/`loginctl` report active/`Linger=yes`; output contains `✓ claude 2.1.0, logged in`, `✓ gh logged in`, `✓ fleet-tick.timer active, lingering on`, the Remote Control line; exit 0; no files written.
   - `test_check_logged_out` — `claude auth status` exit 1 → `! claude: logged out — run: claude  then /login`; exit 1.
@@ -148,8 +148,8 @@ Domains rule: a hostname-looking token `[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|io|net|o
   - `test_cli_unknown_and_unavailable` — `fleet frobnicate` → usage, exit 1.
   - `test_install_into_prefix` — `PREFIX=<tmp> SKILLS_DIR=<tmp>/skills ./install.sh` → `<tmp>/bin/fleet` runs `fleet --help` from outside the repo; nothing under the temp HOME's `.config`.
   Add `sudo`, `systemctl`, `loginctl`, `launchctl`, `apt-get`, `brew` recording stubs to `tests/stubs/`.
-- [ ] **Step 2: Verify fail.** **Step 3: Implement.** **Step 4: Verify pass** + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet setup, config, tick timer and installer`
+- [x] **Step 2: Verify fail.** **Step 3: Implement.** **Step 4: Verify pass** + leak check.
+- [x] **Step 5: Commit** — `feat: fleet setup, config, tick timer and installer`
 
 **Stage 1 gate:** full suite + leak check green, push, stage report.
 
@@ -423,3 +423,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 <!-- Task N - <sha> - review: passed|fixes - notes -->
 - Task 1 - f49981c, c633d42 - review: fixes - LICENSE holder restored (deny list was over-broad); 5 minors deferred
 - Task 2 - 68cc0d8, 4197e79 - review: fixes - exact tmux targets, full non-alnum transcript-dir mangling, real quoting round-trip
+- Task 3 - 2106f49, 3ae88ca - review: fixes - reviewer role, effort resolution, set-model slot, strict setup args, safer test PATH; minors deferred (see workspace ledger)
