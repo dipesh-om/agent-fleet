@@ -225,6 +225,20 @@ class VerifyTests(FleetTestCase):
             self.assertNotIn(leak, out, text)
             self.assertIn("[redacted]", out)
         self.assertIn("before", verify._tail("before\npassword: x\nafter"))
+        for text, leak in (("GITHUB_TOKEN=ghx_notreal123", "ghx_notreal123"), ("client_secret: abc", "abc"),
+                           ("AWS_SECRET_ACCESS_KEY=abcd", "abcd"), ("secret-key=foo", "foo"),
+                           ("db_password=abc", "abc"), ("api-key = 'two words'", "words")):
+            out = verify._tail("before\n" + text + "\nafter")
+            self.assertNotIn(leak, out, text)
+            self.assertIn("[redacted]", out)
+        self.assertIn("token counted: 5 tokens", verify._tail("token counted: 5 tokens"))
+        # the value stays on its own line
+        self.assertIn("next line", verify._tail("password:\nnext line"))
+        pgp = DASH + "BEGIN PGP PRIVATE KEY BLOCK" + DASH
+        out = verify._tail(pgp + "\nTOPSECRETBODY\n" + DASH + "END PGP PRIVATE KEY BLOCK" + DASH + "\nafter")
+        self.assertNotIn("TOPSECRETBODY", out)
+        self.assertIn("after", out)
+        self.assertTrue(any(rx.search(pgp) for _, rx in verify.secrets.KEY_PATTERNS))
         # a PEM body whose header fell outside the last 20 lines is still redacted
         long_out = pem.splitlines()[0] + "\n" + "\n".join(f"TOPSECRETBODY{i}" for i in range(30))
         self.assertNotIn("TOPSECRETBODY", verify._tail(long_out))

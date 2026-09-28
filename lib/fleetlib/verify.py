@@ -41,8 +41,8 @@ def _err(r):
     return (r.stderr or r.stdout).strip()
 
 
-PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
-ASSIGN_RE = re.compile(r"""\b(?:password|passwd|pwd|secret|token|api[_-]?key)\b["']?\s*[:=]\s*"""
+PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z ]*PRIVATE KEY[A-Z ]*-----|\Z)", re.S)
+ASSIGN_RE = re.compile(r"""(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|token|api[_-]?key)[\w-]*["']?[ \t]*[:=][ \t]*"""
                        r"""(?:"[^"\n]*"|'[^'\n]*'|\S+)""", re.I)
 
 
