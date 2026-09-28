@@ -43,6 +43,25 @@ class HarnessTest(unittest.TestCase):
         r = subprocess.run(["tmux", "-L", sock, "has-session", "-t", "fleet"], capture_output=True)
         self.assertNotEqual(r.returncode, 0)
 
+    def test_close_waits_for_stubborn_pane_processes_before_removing_home(self):
+        import time
+        env = FleetEnv().__enter__()
+        home = env.home
+        loop = "trap '' HUP TERM; while :; do mkdir -p \"$HOME/late\"; sleep 0.05; done"
+        subprocess.run(["tmux", "-L", env.env["FLEET_TMUX_SOCKET"], "new-session", "-d", "-s", "fleet",
+                        "bash", "-c", loop], env=env.env, check=True)
+        time.sleep(0.5)
+        env.close()
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(home))
+
+    def test_stub_does_not_recreate_a_removed_home(self):
+        with FleetEnv() as e:
+            home = os.path.join(e.home, "gone")
+        r = subprocess.run([os.path.join(REPO, "tests", "stubs", "claude"), "-p", "x"],
+                           env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        self.assertFalse(os.path.exists(home))
+
     def test_patch_sets_os_environ(self):
         with FleetEnv() as env:
             with env.patch():

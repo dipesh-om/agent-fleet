@@ -170,7 +170,7 @@ class ProjectTests(FleetTestCase):
     def test_render_brief(self):
         p = self.load()
         out = self.project.render_brief(p, p.tracks["api"])
-        self.assertIn("model: opus", out)
+        self.assertIn("model: <!-- fleet:reviewer -->opus<!-- /fleet:reviewer -->", out)
         self.assertIn("no model override", out.lower())
         self.assertIn("Task 6", out)
         self.assertIn("- npm run lint", out)
@@ -184,7 +184,10 @@ class ProjectTests(FleetTestCase):
         t = self.project.render_brief(p, p.tracks["types"])
         self.assertIn("(none — build the whole plan)", t)
         p = self.edit("brief: briefs/types.md }", "brief: briefs/types.md, reviewer: sonnet }")
-        self.assertIn("model: sonnet", self.project.render_brief(p, p.tracks["types"]))
+        out = self.project.render_brief(p, p.tracks["types"])
+        self.assertIn("model: <!-- fleet:reviewer -->sonnet<!-- /fleet:reviewer -->", out)
+        self.assertEqual(out.count("<!-- fleet:reviewer -->"), 1)
+        self.assertEqual(out.count("<!-- /fleet:reviewer -->"), 1)
 
     def test_fleet_brief_command(self):
         r = self.fleet.run(["fleet-brief", "myapp", "api"])

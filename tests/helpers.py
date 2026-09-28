@@ -3,9 +3,11 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import sys
 import subprocess
 import tempfile
+import time
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,9 +37,46 @@ class FleetEnv:
         self.close()
         return False
 
+    def _pane_pids(self):
+        """Pane processes of the private tmux server and all their descendants."""
+        sock = self.env["FLEET_TMUX_SOCKET"]
+        try:
+            out = subprocess.run(["tmux", "-L", sock, "list-panes", "-a", "-F", "#{pane_pid}"],
+                                 capture_output=True, text=True).stdout.split()
+            ps = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True).stdout
+        except OSError:
+            return []
+        kids = {}
+        for line in ps.splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+        found, stack = [], [int(x) for x in out if x.isdigit()]
+        while stack:
+            pid = stack.pop()
+            if pid not in found:
+                found.append(pid)
+                stack.extend(kids.get(pid, []))
+        return found
+
+    @staticmethod
+    def _alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        try:  # a zombie is as good as gone
+            with open("/proc/%d/stat" % pid) as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except (OSError, IndexError):
+            return True
+
     def close(self):
         if self.env:
             sock = self.env["FLEET_TMUX_SOCKET"]
+            pids = self._pane_pids()
             try:
                 subprocess.run(["tmux", "-L", sock, "kill-server"], capture_output=True)
             except OSError:
@@ -46,6 +85,21 @@ class FleetEnv:
                 os.unlink(os.path.join(os.environ.get("TMUX_TMPDIR", "/tmp"), "tmux-%d" % os.getuid(), sock))
             except OSError:
                 pass
+            end = time.time() + 3
+            while time.time() < end and any(self._alive(p) for p in pids):
+                time.sleep(0.05)
+            for pid in pids:
+                if self._alive(pid):
+                    for kill in (lambda: os.getpgid(pid) != os.getpgrp() and os.killpg(os.getpgid(pid), signal.SIGKILL),
+                                 lambda: os.kill(pid, signal.SIGKILL)):
+                        try:
+                            kill()
+                            break
+                        except OSError:
+                            continue
+            end = time.time() + 2
+            while time.time() < end and any(self._alive(p) for p in pids):
+                time.sleep(0.05)
         if self._tmp:
             shutil.rmtree(self._tmp, ignore_errors=True)
             self._tmp = None

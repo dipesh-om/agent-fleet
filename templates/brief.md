@@ -26,7 +26,7 @@ For each task, in order:
 1. Write the failing test first, and see it fail.
 2. Dispatch one implementer subagent with NO model override (it takes the fleet's
    configured subagent model from the environment).
-3. Dispatch one reviewer subagent with `model: {{reviewer_model}}`. Fix what it finds.
+3. Dispatch one reviewer subagent with `model: <!-- fleet:reviewer -->{{reviewer_model}}<!-- /fleet:reviewer -->`. Fix what it finds.
 4. Run the checks below until they pass.
 5. Make one conventional commit for the task.
 6. Add a ledger line to the plan: task, commit sha, `review: clean` or `review: fixes`.

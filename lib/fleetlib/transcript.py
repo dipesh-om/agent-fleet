@@ -74,6 +74,9 @@ def _summarise(path):
     """(last_text, last_is_final) over the tail of one transcript."""
     last_text, final, seen = None, False, False
     for rec in _tail_records(path):
+        if rec.get("type") == "user":
+            final = False  # new input (a prompt or a tool result) after the last answer
+            continue
         a = _assistant(rec)
         if a is None:
             continue
@@ -81,7 +84,7 @@ def _summarise(path):
         final = a[1] == "end_turn"
         if a[0] is not None:
             last_text = a[0]
-    return last_text, (final if seen else False)
+    return last_text, (final and seen)
 
 
 def read(cwd, sid) -> Info:

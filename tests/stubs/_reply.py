@@ -7,6 +7,8 @@ import os
 import sys
 
 name, argv = sys.argv[1], sys.argv[2:]
+if not os.path.isdir(os.environ["HOME"]):
+    sys.exit(0)
 d = os.path.join(os.environ["HOME"], ".stub")
 os.makedirs(d, exist_ok=True)
 with open(os.path.join(d, name + ".log"), "a") as f:

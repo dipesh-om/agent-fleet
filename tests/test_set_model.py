@@ -95,6 +95,23 @@ class SetTrackKeyTests(FleetTestCase):
         new = self.edit(text, "api", "model", "opus")
         self.assertEqual(new, text + "    model: opus\r\n")
 
+    def test_quoted_keys_are_replaced_not_duplicated(self):
+        import yaml
+        for q in ('"', "'"):
+            flow = f"repo: /r\nbase: b\ntracks:\n  ui: {{ branch: x, brief: y, {q}model{q}: sonnet }}\n"
+            new = self.edit(flow, "ui", "model", "opus")
+            self.assertEqual(new, flow.replace("sonnet", "opus"))
+            block = f"repo: /r\nbase: b\ntracks:\n  ui:\n    branch: x\n    {q}model{q}: sonnet  # c\n    brief: y\n"
+            new = self.edit(block, "ui", "model", "opus")
+            self.assertEqual(new, block.replace("sonnet", "opus"))
+            self.assertEqual(yaml.safe_load(new)["tracks"]["ui"]["model"], "opus")
+
+    def test_ui_and_ui2_are_different_tracks(self):
+        text = ("repo: /r\nbase: b\ntracks:\n  ui2: { branch: a, brief: y }\n  ui: { branch: x, brief: y }\n"
+                "  ui22:\n    branch: z\n    brief: y\n")
+        new = self.edit(text, "ui", "model", "opus")
+        self.assertEqual(new, text.replace("ui: { branch: x, brief: y }", "ui: { branch: x, brief: y, model: opus }"))
+
     def test_unknown_track_and_tracks_outside_the_tracks_block(self):
         text = "repo: /r\nbase: b\ndefaults:\n  ui:\n    x: 1\ntracks:\n  api: { branch: x, brief: y }\n"
         with self.assertRaises(ValueError):
@@ -185,13 +202,54 @@ class SetModelTests(FleetTestCase):
         self.assertEqual(self.fleet.tmux("list-windows", "-t", "=fleet").returncode != 0 or
                          "myapp/ui" not in self.fleet.tmux("list-windows", "-t", "=fleet").stdout, True)
 
-    def test_block_track_reviewer(self):
+    def brief_path(self, t):
+        return os.path.join(self.pdir, "briefs", t + ".md")
+
+    def marked_brief(self, t, alias="opus"):
+        with open(self.brief_path(t), "w") as f:
+            f.write(f"# {t}\nDispatch `model: <!-- fleet:reviewer -->{alias}<!-- /fleet:reviewer -->` now.\nTail.\n")
+
+    def test_block_track_reviewer_edits_yaml_and_brief_without_restart(self):
+        import yaml
+        self.marked_brief("api")
         before = self.text()
+        rec = self.register("api")
         r = self.sm("api", "reviewer", "sonnet")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("api: reviewer opus \u2192 sonnet", r.stdout)
+        self.assertEqual(r.stdout.strip(), 'api: reviewer opus \u2192 sonnet (brief updated; tell the track: '
+                         'fleet-say myapp/api "reviewer model is now sonnet, re-read your brief")')
         self.assertEqual(self.text(), before.replace("      npm run build\n", "      npm run build\n    reviewer: sonnet\n", 1))
         self.assertIn("# keep me", self.text())
+        with open(self.brief_path("api")) as f:
+            self.assertEqual(f.read(), "# api\nDispatch `model: <!-- fleet:reviewer -->sonnet<!-- /fleet:reviewer -->` now.\nTail.\n")
+        self.assertFalse(os.path.exists(self.brief_path("api") + ".tmp"))
+        self.assertEqual(self.sessions()["myapp/api"], rec)  # record untouched
+        self.assertEqual(self.fleet.tmux("list-windows", "-t", "=fleet").returncode != 0 or
+                         "myapp/api" not in self.fleet.tmux("list-windows", "-t", "=fleet", "-F", "#{window_name}").stdout, True)
+        self.assertEqual(yaml.safe_load(self.text())["tracks"]["api"]["reviewer"], "sonnet")
+
+    def test_reviewer_without_marker_warns_but_edits_yaml(self):
+        before_brief = open(self.brief_path("ui")).read()
+        r = self.sm("ui", "reviewer", "sonnet")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("brief not updated: no reviewer marker", r.stderr + r.stdout)
+        self.assertIn("reviewer: sonnet", self.text())
+        self.assertEqual(open(self.brief_path("ui")).read(), before_brief)
+
+    def test_reviewer_missing_brief_file_warns_too(self):
+        os.unlink(self.brief_path("ui"))
+        r = self.sm("ui", "reviewer", "sonnet")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("brief not updated", r.stderr + r.stdout)
+
+    def test_write_failure_removes_the_tmp_file(self):
+        from fleetlib.commands import set_model
+        import unittest.mock as mock
+        before = self.text()
+        with mock.patch("os.replace", side_effect=OSError("boom")):
+            self.assertEqual(set_model.run(["ui", "controller", "opus"]), 1)
+        self.assertEqual(self.text(), before)
+        self.assertFalse(os.path.exists(self.fpath + ".tmp"))
 
     def test_role_to_key_mapping(self):
         self.assertEqual(self.sm("web", "subagents", "haiku").returncode, 0)
@@ -208,12 +266,13 @@ class SetModelTests(FleetTestCase):
 
     def test_bad_aliases_leave_the_file_byte_identical(self):
         before = self.text()
-        for bad in ("claude-opus-5-5", "Opus", "o pus", "", "1x", "opus]", "claude-x[1m]"):
+        for bad in ("claude-opus-5-5", "Opus", "o pus", "", "1x", "opus]", "claude-x[1m]",
+                    "yes", "no", "on", "off", "true", "false", "null", "y", "n", "~", "Yes", "NO", "On", "OFF", "NULL"):
             r = self.sm("ui", "controller", bad)
             self.assertEqual(r.returncode, 1, bad)
             self.assertEqual(self.text(), before, bad)
             self.assertFalse(os.path.exists(self.fpath + ".tmp"))
-            if bad.startswith("claude-"):
+            if bad.startswith("claude-") or bad.lower() in ("yes", "no", "on", "off", "true", "false", "null", "y", "n", "~"):
                 self.assertIn("use an alias such as sonnet", r.stderr)
 
     def test_unknown_track_role_and_usage_leave_the_file_alone(self):

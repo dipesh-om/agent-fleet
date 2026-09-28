@@ -8,6 +8,8 @@ from . import launch
 
 USAGE = "usage: fleet set-model <track> <controller|reviewer|subagents> <alias> [--project <project>]"
 ROLE_KEY = {"controller": "model", "reviewer": "reviewer", "subagents": "subagents"}
+YAML_NON_STRINGS = {"yes", "no", "on", "off", "true", "false", "null", "y", "n", "~"}
+MARK_RE = re.compile(r"(<!-- fleet:reviewer -->).*?(<!-- /fleet:reviewer -->)", re.S)
 ALIAS_RE = re.compile(r"^[a-z][a-z0-9]*(\[[0-9a-z]+\])?$")
 
 
@@ -17,9 +19,30 @@ def _current(t, role):
 
 def _write_atomic(path, text):
     tmp = path + ".tmp"
-    with open(tmp, "w", newline="") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", newline="") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _update_brief(path, alias):
+    """Rewrite the reviewer alias between the markers; False when there is nothing to update."""
+    try:
+        with open(path, newline="") as f:
+            text = f.read()
+        new, n = MARK_RE.subn(lambda m: m.group(1) + alias + m.group(2), text)
+        if n == 0:
+            return False
+        _write_atomic(path, new)
+    except OSError:
+        return False
+    return True
 
 
 def run(args) -> int:
@@ -44,6 +67,10 @@ def run(args) -> int:
     except config.ConfigError:
         print(f"fleet set-model: '{alias}' is a pinned model id; use an alias such as sonnet", file=sys.stderr)
         return 1
+    if alias.lower() in YAML_NON_STRINGS:
+        print(f"fleet set-model: '{alias}' would be read as a YAML value, not a name; "
+              "use an alias such as sonnet", file=sys.stderr)
+        return 1
     if not ALIAS_RE.match(alias):
         print(f"fleet set-model: '{alias}' is not a model alias; use an alias such as sonnet or opus",
               file=sys.stderr)
@@ -67,6 +94,15 @@ def run(args) -> int:
         print(f"fleet set-model: {e}", file=sys.stderr)
         return 1
     reg = f"{p.name}/{t.name}"
+    if role == "reviewer":
+        # The reviewer model lives in the brief text, not in the session: no restart.
+        if _update_brief(p.tracks[t.name].brief, alias):
+            print(f'{t.name}: reviewer {old} \u2192 {alias} (brief updated; tell the track: '
+                  f'fleet-say {reg} "reviewer model is now {alias}, re-read your brief")')
+        else:
+            print("fleet set-model: brief not updated: no reviewer marker", file=sys.stderr)
+            print(f"{t.name}: reviewer {old} \u2192 {alias} (file only \u2014 brief not updated)")
+        return 0
     rec = supervisor.get(reg)
     restarted = False
     if rec is not None:

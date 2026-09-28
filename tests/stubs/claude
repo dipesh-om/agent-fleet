@@ -2,6 +2,7 @@
 # Test stub for claude. With -p: canned reply. Otherwise an interactive session
 # that records each stdin line in $HOME/.stub/claude.input.
 here="$(dirname "$0")"
+[ -d "$HOME" ] || exit 0
 mkdir -p "$HOME/.stub"
 interactive=1
 for a in "$@"; do case "$a" in -p|--print|--version|auth) interactive=0;; esac; done

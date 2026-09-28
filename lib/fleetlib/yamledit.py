@@ -87,11 +87,11 @@ def _edit_flow(line, key, val):
         raise ValueError("unsupported flow track (no closing brace on the line)")
     inner = body[open_i + 1:close_i]
     items = _split_flow(inner)
-    pat = re.compile(r"^(\s*)" + re.escape(key) + r"(\s*):(\s*)(.*?)(\s*)$", re.S)
+    pat = re.compile(r"""^(\s*)(["']?)""" + re.escape(key) + r"""\2(\s*):(\s*)(.*?)(\s*)$""", re.S)
     for n, item in enumerate(items):
         m = pat.match(item)
         if m:
-            items[n] = f"{m.group(1)}{key}{m.group(2)}:{m.group(3) or ' '}{val}{m.group(5)}"
+            items[n] = f"{m.group(1)}{m.group(2)}{key}{m.group(2)}{m.group(3)}:{m.group(4) or ' '}{val}{m.group(6)}"
             return body[:open_i + 1] + ",".join(items) + body[close_i:] + eol
     if not inner.strip():
         new_inner = f" {key}: {val} "
@@ -125,7 +125,7 @@ def _edit_block(lines, i, key, val):
         j += 1
     if child_ind is None:
         raise ValueError("track has no properties")
-    pat = re.compile(r"^(" + " " * child_ind + re.escape(key) + r"\s*:[ \t]*)(.*?)(\s+#.*)?$")
+    pat = re.compile(r"""^(""" + " " * child_ind + r"""["']?""" + re.escape(key) + r"""["']?\s*:[ \t]*)(.*?)(\s+#.*)?$""")
     for n in range(i + 1, last + 1):
         body, eol = _split_eol(lines[n])
         if _indent(body) != child_ind:

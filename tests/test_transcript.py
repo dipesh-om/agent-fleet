@@ -64,6 +64,18 @@ class TranscriptTests(FleetTestCase):
         self.assertEqual(i.last_text, "Running the tests now.")
         self.assertFalse(i.last_is_final)
 
+    def test_user_input_after_a_final_answer_resets_final(self):
+        self.put("user_after_final.jsonl")
+        i = self.read()
+        self.assertEqual(i.last_text, "Opened draft PR #13.")
+        self.assertFalse(i.last_is_final)
+
+    def test_tool_result_after_tool_use_is_not_final(self):
+        self.put("tool_result.jsonl")
+        i = self.read()
+        self.assertEqual(i.last_text, "Running the tests now.")
+        self.assertFalse(i.last_is_final)
+
     def test_truncated_last_line_is_tolerated(self):
         self.put("truncated.jsonl")
         i = self.read()
