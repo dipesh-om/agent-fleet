@@ -281,9 +281,9 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
   - `suggestions(cfg, p: Project, st: dict, now: float) -> list[str]` — for each track with `ledger_fixes + verify_failures ≥ 3` and no entry in `st["quality_sent"]` newer than 7 days: sets that entry and returns `myapp/ui: quality: 3 reviews needed fixes and 1 PR check failed this week; suggest tracks.ui.model: opus (controller) or tracks.ui.reviewer: opus`. The suggested alias is `opus` unless the track's controller (resp. reviewer) is already `opus`, in which case that half is omitted; both already `opus` → `…; already on opus for both, look at the brief instead`. Counts read `1 review needed fixes` / `2 PR checks failed` with correct plurals.
 - Produces `fleetlib.clock`: `due_digests(cfg, now: datetime(aware UTC), fired: list[str]) -> list[str]` — times in `cfg.timezone` (zoneinfo) whose time passed today less than 60 min ago and not in `fired`.
 
-- [ ] **Step 1: Failing tests** — `fresh` fires once, silent next tick, fires again after clearing; 35 lines → 30 taken, 5 remain; after 1 hour the rest go; `format_batch` matches the spec's example text exactly for the three example lines at 23:42; gh diff cases for each transition; `diff(None, …) == []`; `snapshot` with gh exit 1 or non-JSON → `None` (Review Focus 3); quality: fixture ledger `tests/fixtures/ledger.md` (lines dated by real commits in a temp repo, some older than 7 days, one `review: passed`, one unknown sha) → `ledger_fixes` counts only in-window `fixes`; `verify_failures` counts only failures of that track in the window; 2 + 0 → no suggestion, 2 + 1 → one suggestion with the exact text above; a second call → none (once per 7 days), 8 days later → again; a suggestion never edits `fleet.yaml`; digest at 10:05 local in `Europe/Berlin` fires `10:00` once, not at 11:30, not twice.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: tick state, event batching, GitHub diff and digest clock`
+- [x] **Step 1: Failing tests** — `fresh` fires once, silent next tick, fires again after clearing; 35 lines → 30 taken, 5 remain; after 1 hour the rest go; `format_batch` matches the spec's example text exactly for the three example lines at 23:42; gh diff cases for each transition; `diff(None, …) == []`; `snapshot` with gh exit 1 or non-JSON → `None` (Review Focus 3); quality: fixture ledger `tests/fixtures/ledger.md` (lines dated by real commits in a temp repo, some older than 7 days, one `review: passed`, one unknown sha) → `ledger_fixes` counts only in-window `fixes`; `verify_failures` counts only failures of that track in the window; 2 + 0 → no suggestion, 2 + 1 → one suggestion with the exact text above; a second call → none (once per 7 days), 8 days later → again; a suggestion never edits `fleet.yaml`; digest at 10:05 local in `Europe/Berlin` fires `10:00` once, not at 11:30, not twice.
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: tick state, event batching, GitHub diff and digest clock`
 
 ### Task 10: Push, pause/resume, usage guard
 
@@ -365,9 +365,9 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 **Interfaces:**
 - `fleet-rebase <branch> [--project P]` → `rebase.rebase(p, branch) -> (ok, lines)`: refuse if a registered, enabled session's track uses that branch (`"api is running — tell it to rebase instead"`); work in the track's worktree if it exists, else a temp worktree; `git fetch origin`, `git rebase origin/<base>`; on each stop: conflicted files ⊆ `p.notes` → for each, `git merge-file --union` over stages 1/2/3 (via `git show :1:path` etc.), `add`, `rebase --continue` (with `GIT_EDITOR=true`); any other file → `rebase --abort`, fail with `"conflict in <file> (owned by <track>)"` where owner = the track whose branch commits since `base` touch that file (`git log origin/<base>..origin/<branch> --name-only`), else `unknown`; then run `checks` (fail → no push); then `git push --force-with-lease origin <branch>`. Refuses `branch` equal to `base` or `main`.
 
-- [ ] **Step 1: Failing tests** — clean rebase → pushed, origin branch contains base; conflict only in `docs/NOTES.md` (listed in `notes`) → both sides' lines present, pushed; conflict in `src/a.py` → aborted, message names the owning track, origin unchanged; running session → refused; `base` → refused; failing check → not pushed.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet-rebase for branches without a running session`
+- [x] **Step 1: Failing tests** — clean rebase → pushed, origin branch contains base; conflict only in `docs/NOTES.md` (listed in `notes`) → both sides' lines present, pushed; conflict in `src/a.py` → aborted, message names the owning track, origin unchanged; running session → refused; `base` → refused; failing check → not pushed.
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet-rebase for branches without a running session`
 
 ### Task 15: The fleet-governor skill
 
@@ -430,3 +430,5 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 6 - 62d33d6, 9ef3592 - review: fixes - last_is_final on user input, harness temp-HOME cleanup, quoted yaml keys, reviewer set-model rewrites brief markers (ruling)
 - Task 7 - a4011e5, cdd56f7 - review: fixes - project-name validation, briefs saved in the project folder, claude-missing check; NAME_RE trailing-newline minor deferred
 - Task 8 - a609267, 90ba85c - review: fixes - finished no longer co-fires with asking, WAITING_RE tightened (ruling), TZ-safe tests; merged from worktree by cherry-pick
+- Task 9 - 49ddac1, 6fbd673 - review: fixes - two-sha ledger regex (plan defect), digest keys API, quality_sent checked first, verify log pruning; merged by cherry-pick
+- Task 14 - bf18634, 7dd269b - review: fixes - bytes-safe notes merge, abort on any error, restore local branch on failure, not-a-track/not-on-origin refusals; reset-guard minor deferred
