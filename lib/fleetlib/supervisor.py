@@ -67,6 +67,17 @@ def set_enabled(name, on):
     _save(d)
 
 
+def update(name, set=None, remove=()):
+    """Set or remove fields of one record (e.g. `paused_by`)."""
+    d = _load()
+    for s in d["sessions"]:
+        if s["name"] == name:
+            s.update(set or {})
+            for key in remove:
+                s.pop(key, None)
+    _save(d)
+
+
 def has_transcript(rec):
     return os.path.exists(os.path.join(paths.claude_project_dir(rec["cwd"]),
                                        rec["session_id"] + ".jsonl"))

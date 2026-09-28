@@ -11,6 +11,9 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "lib"))
+
+from fleetlib.secrets import KEY_PATTERNS  # noqa: E402  (one definition of the key patterns)
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 ALLOWED_EMAILS = {"noreply@anthropic.com"}
@@ -22,12 +25,6 @@ DOMAIN = re.compile(r"(?<![A-Za-z0-9-])((?:[A-Za-z0-9-]+\.)+(?:%s))(?![A-Za-z0-9
 ALLOWED_DOMAINS = {"github.com", "claude.ai", "code.claude.com", "anthropic.com",
                    "claude.com", "example.com",
                    "fonts.googleapis.com", "fonts.gstatic.com"}
-KEY_PATTERNS = [
-    ("aws-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
-    ("anthropic-key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}")),
-    ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-]
 LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 HEX = re.compile(r"^[0-9a-fA-F]+$")
 UUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")

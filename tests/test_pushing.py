@@ -1,0 +1,367 @@
+import os
+import subprocess
+import unittest
+from unittest import mock
+
+from tests.gitrepo import IDENT, GitRepo, commit_file, git as tgit
+from tests.helpers import FleetTestCase
+
+YAML = """\
+repo: {repo}
+base: base
+tracks:
+  api: {{ branch: base-api, brief: briefs/api.md }}
+  types: {{ branch: base-types, brief: briefs/types.md }}
+"""
+
+USAGE_OUT = "Current session\n  {s}% used\n  Resets 3pm\n\nCurrent week (all models)\n  {w}% used\n"
+
+
+def k(*parts):
+    return "".join(parts)
+
+
+class PushBase(FleetTestCase):
+    def setUp(self):
+        super().setUp()
+        for key, val in IDENT.items():
+            os.environ[key] = val
+        self.g = GitRepo(os.path.join(self.fleet.home, "src"))
+        self.repo = self.g.clone
+        d = os.path.join(self.fleet.home, "fleet", "myapp")
+        os.makedirs(os.path.join(d, "briefs"))
+        for t in ("api", "types"):
+            open(os.path.join(d, "briefs", t + ".md"), "w").close()
+        with open(os.path.join(d, "fleet.yaml"), "w") as f:
+            f.write(YAML.format(repo=self.repo))
+        from fleetlib import gitops, project, pushing, supervisor
+        self.gitops, self.project, self.pushing, self.sup = gitops, project, pushing, supervisor
+        self.p = project.load_project("myapp")
+        self.t = self.p.tracks["api"]
+        self.wt, _ = gitops.ensure_worktree(self.p, self.t)
+
+    def origin(self, *args):
+        return tgit(self.g.origin, *args, check=False)
+
+    def origin_sha(self, ref):
+        r = self.origin("rev-parse", "--verify", "-q", ref)
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    def wtgit(self, *args):
+        return tgit(self.wt, *args)
+
+    def commit(self, path="work.txt", text="x\n"):
+        return commit_file(self.wt, path, text, "work")
+
+    def write(self, path, text):
+        full = os.path.join(self.wt, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(os.path.join(self.wt, path)) as f:
+            return f.read()
+
+    def rewrite_origin_branch(self):
+        other = os.path.join(self.fleet.home, "other")
+        tgit(self.fleet.home, "clone", "-q", self.g.origin, other)
+        tgit(other, "checkout", "-q", "-B", "base-api", "origin/base")
+        commit_file(other, "theirs.txt", "t\n", "theirs")
+        tgit(other, "push", "-q", "-f", "origin", "base-api")
+        return self.origin_sha("refs/heads/base-api")
+
+
+class PushTrackTests(PushBase):
+    def test_clean_branch_ahead_is_pushed(self):
+        sha = self.commit()
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertEqual(self.origin_sha("refs/heads/base-api"), sha)
+        self.assertEqual(lines, ["myapp/api: pushed base-api"])
+        self.assertIsNone(self.origin_sha("refs/heads/base-api-wip-snap"))
+
+    def test_second_push_says_up_to_date(self):
+        self.commit()
+        self.pushing.push_track(self.p, self.t)
+        self.assertEqual(self.pushing.push_track(self.p, self.t), ["myapp/api: base-api up to date"])
+
+    def test_diverged_origin_is_rejected_and_never_forced(self):
+        self.commit("a.txt")
+        self.pushing.push_track(self.p, self.t)
+        theirs = self.rewrite_origin_branch()
+        self.commit("b.txt")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertEqual(lines, ["myapp/api: rejected (not fast-forward)"])
+        self.assertEqual(self.origin_sha("refs/heads/base-api"), theirs)
+
+    def test_dirty_worktree_gets_a_wip_snapshot_without_secrets(self):
+        head = self.commit()
+        self.write("notes.md", "ideas\n")
+        self.write(".env", "TOKEN=abc\n")
+        self.write("keys/server.pem", "pem\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertIn("myapp/api: left out: .env", lines)
+        self.assertIn("myapp/api: left out: keys/server.pem", lines)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        self.assertIsNotNone(snap)
+        files = self.origin("ls-tree", "-r", "--name-only", snap).stdout.split()
+        self.assertIn("notes.md", files)
+        self.assertIn("work.txt", files)
+        self.assertNotIn(".env", files)
+        self.assertNotIn("keys/server.pem", files)
+        self.assertEqual(self.origin("rev-parse", snap + "^").stdout.strip(), head)
+        self.assertTrue(self.origin("log", "-1", "--format=%s", snap).stdout.startswith("wip snapshot"))
+        self.assertTrue(any(l.startswith("myapp/api: wip snapshot -> base-api-wip-snap") for l in lines), lines)
+
+    def test_snapshot_leaves_index_and_worktree_untouched(self):
+        self.commit()
+        self.write("notes.md", "ideas\n")
+        self.write(".env", "TOKEN=abc\n")
+        self.write("work.txt", "changed\n")
+        self.wtgit("add", "notes.md")  # one staged file, others not
+        idx = self.wtgit("rev-parse", "--git-path", "index").stdout.strip()
+        idx = idx if os.path.isabs(idx) else os.path.join(self.wt, idx)
+
+        def snapshot():
+            with open(idx, "rb") as f:
+                raw = f.read()
+            return (self.wtgit("status", "--porcelain").stdout, self.wtgit("diff", "--stat").stdout,
+                    self.wtgit("diff", "--cached", "--stat").stdout, raw,
+                    self.read(".env"), self.read("work.txt"))
+        snapshot()  # let git settle any stat refresh first
+        before = snapshot()
+        self.pushing.push_track(self.p, self.t)
+        self.assertEqual(snapshot(), before)
+
+    def test_only_secret_changes_make_no_snapshot(self):
+        self.commit()
+        self.write(".env", "TOKEN=abc\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertIn("myapp/api: left out: .env", lines)
+        self.assertIsNone(self.origin_sha("refs/heads/base-api-wip-snap"))
+
+    def test_snapshot_replaces_the_previous_snapshot(self):
+        self.commit()
+        self.write("notes.md", "one\n")
+        self.pushing.push_track(self.p, self.t)
+        first = self.origin_sha("refs/heads/base-api-wip-snap")
+        self.write("notes.md", "two\n")
+        self.pushing.push_track(self.p, self.t)
+        self.assertNotEqual(first, self.origin_sha("refs/heads/base-api-wip-snap"))
+
+    def test_force_push_refuses_non_snap_refs(self):
+        head = self.wtgit("rev-parse", "HEAD").stdout.strip()
+        before = self.origin_sha("refs/heads/base")
+        for ref in ("refs/heads/base", "refs/heads/main", "refs/heads/base-api", "refs/heads/x-wip-snap/y",
+                    "refs/tags/x-wip-snap", "base-wip-snap", "refs/heads/base-wip-snap-not"):
+            with self.assertRaises(ValueError, msg=ref):
+                self.pushing._force_push_snap(self.wt, head, ref)
+        self.assertEqual(self.origin_sha("refs/heads/base"), before)
+        self.pushing._force_push_snap(self.wt, head, "refs/heads/ok-wip-snap")  # the one allowed shape
+        self.assertEqual(self.origin_sha("refs/heads/ok-wip-snap"), head)
+
+    def test_missing_branch_is_skipped(self):
+        tgit(self.repo, "worktree", "remove", "--force", self.wt)
+        tgit(self.repo, "branch", "-D", "base-api")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("nothing to push", lines[0])
+
+    def test_push_all_covers_registered_tracks_only(self):
+        self.commit()
+        self.sup.register({"name": "myapp/api", "cwd": self.wt, "kind": "track", "project": "myapp", "track": "api"})
+        self.assertEqual(self.pushing.push_all(), ["myapp/api: pushed base-api"])
+
+
+class PushCommandTests(PushBase):
+    def test_command_prints_and_exits_0_or_1(self):
+        self.commit()
+        self.sup.register({"name": "myapp/api", "cwd": self.wt, "kind": "track", "project": "myapp", "track": "api"})
+        r = self.fleet.run(["fleet", "push"])
+        self.assertEqual((r.returncode, r.stdout), (0, "myapp/api: pushed base-api\n"), r.stderr)
+        self.rewrite_origin_branch()
+        self.commit("more.txt")
+        r = self.fleet.run(["fleet", "push"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("rejected (not fast-forward)", r.stdout)
+
+    def test_push_one_track_by_name(self):
+        self.commit()
+        r = self.fleet.run(["fleet", "push", "api"])
+        self.assertEqual((r.returncode, r.stdout), (0, "myapp/api: pushed base-api\n"), r.stderr)
+
+
+class PauseResumeTests(PushBase):
+    def setUp(self):
+        super().setUp()
+        from fleetlib import tmux
+        from fleetlib.commands import launch
+        self.tmux = tmux
+        self.gitops.ensure_worktree(self.p, self.p.tracks["types"])
+        for t in self.p.tracks.values():
+            self.sup.register(launch.track_record(self.p, t, {}))
+        gov = os.path.join(self.fleet.home, "gov")
+        os.makedirs(gov)
+        self.sup.register({"name": "governor", "cwd": gov, "kind": "governor"})
+        self.sup.sync()
+
+    def test_pause_stops_tracks_marks_and_pushes_not_governor(self):
+        self.commit()
+        lines = self.pushing.pause_all("usage")
+        live = self.tmux.windows()
+        self.assertNotIn("myapp/api", live)
+        self.assertNotIn("myapp/types", live)
+        self.assertIn("governor", live)
+        for n in ("myapp/api", "myapp/types"):
+            rec = self.sup.get(n)
+            self.assertEqual((rec["enabled"], rec["paused_by"]), (False, "usage"))
+        gov = self.sup.get("governor")
+        self.assertTrue(gov["enabled"])
+        self.assertNotIn("paused_by", gov)
+        self.assertIn("myapp/api: paused", lines)
+        self.assertIn("myapp/api: pushed base-api", lines)
+        self.assertIsNotNone(self.origin_sha("refs/heads/base-api"))
+
+    def test_resume_restarts_only_paused(self):
+        self.sup.set_enabled("myapp/types", False)  # stopped by the human, not by a pause
+        self.sup.stop("myapp/types")
+        self.pushing.pause_all("usage")
+        lines = self.pushing.resume_all()
+        live = self.tmux.windows()
+        self.assertIn("myapp/api", live)
+        self.assertNotIn("myapp/types", live)
+        self.assertNotIn("paused_by", self.sup.get("myapp/api"))
+        self.assertTrue(self.sup.get("myapp/api")["enabled"])
+        self.assertFalse(self.sup.get("myapp/types")["enabled"])
+        self.assertIn("myapp/api: resumed", lines)
+        self.assertFalse(any("types" in l for l in lines), lines)
+
+    def test_resume_with_nothing_paused(self):
+        self.assertEqual(self.pushing.resume_all(), ["nothing to resume"])
+
+    def test_commands(self):
+        r = self.fleet.run(["fleet", "pause"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("myapp/api: paused", r.stdout)
+        self.assertNotIn("myapp/api", self.tmux.windows())
+        r = self.fleet.run(["fleet", "resume"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("myapp/api: resumed", r.stdout)
+        self.assertIn("myapp/api", self.tmux.windows())
+
+
+class UsageGuardTests(PauseResumeTests):
+    CFG = {"usage": {"warn": 80, "pause": 95}}
+
+    def claude_calls(self):
+        return [c for c in self.fleet.stub_log("claude") if c[:2] == ["-p", "/usage"]]
+
+    def reply(self, out, code=0):
+        path = os.path.join(self.fleet._stub_dir(), "claude.replies")
+        if os.path.exists(path):
+            os.unlink(path)
+        self.fleet.set_stub("claude", out, code=code, when="/usage")
+
+    def usage(self, s, w=10):
+        self.reply(USAGE_OUT.format(s=s, w=w))
+
+    def test_parse_usage(self):
+        p = self.pushing._parse_usage
+        self.assertEqual(p(USAGE_OUT.format(s=41, w=83)), 83)
+        self.assertEqual(p("Current session: 7% used\nCurrent week: 12% used"), 12)
+        self.assertIsNone(p("nothing here"))
+        self.assertEqual(p("Extra usage\n99% used\nCurrent session\n5% used"), 5)
+
+    def test_warn_fires_once_per_crossing(self):
+        self.usage(83)
+        st = {}
+        self.assertEqual(self.pushing.usage_guard(self.CFG, st, 1000), ["usage: 83% (warn at 80)"])
+        self.assertEqual(self.pushing.usage_guard(self.CFG, st, 1700), [])
+        self.assertIn("usage:warn", st["active"])
+        self.usage(50)
+        self.assertEqual(self.pushing.usage_guard(self.CFG, st, 2400), [])
+        self.assertNotIn("usage:warn", st["active"])
+        self.usage(84)
+        self.assertEqual(self.pushing.usage_guard(self.CFG, st, 3100), ["usage: 84% (warn at 80)"])
+
+    def test_pause_threshold_pauses_and_pushes(self):
+        self.commit()
+        self.usage(96)
+        st = {}
+        lines = self.pushing.usage_guard(self.CFG, st, 1000)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("usage: 96% — paused 2 tracks, pushed "), lines)
+        self.assertTrue(lines[0].endswith("resume: fleet resume"), lines)
+        self.assertNotIn("myapp/api", self.tmux.windows())
+        self.assertIn("governor", self.tmux.windows())
+        self.assertEqual(self.sup.get("myapp/api")["paused_by"], "usage")
+        self.assertIn("usage:pause", st["active"])
+        self.assertIsNotNone(self.origin_sha("refs/heads/base-api"))
+
+    def test_throttled_to_every_600_seconds(self):
+        self.usage(10)
+        st = {}
+        self.pushing.usage_guard(self.CFG, st, 1000)
+        self.assertEqual(len(self.claude_calls()), 1)
+        self.assertEqual(st["last_usage_check"], 1000)
+        self.pushing.usage_guard(self.CFG, st, 1599)
+        self.assertEqual(len(self.claude_calls()), 1)
+        self.pushing.usage_guard(self.CFG, st, 1600)
+        self.assertEqual(len(self.claude_calls()), 2)
+
+    def test_force_ignores_the_throttle(self):
+        self.usage(10)
+        st = {"last_usage_check": 1000}
+        self.pushing.usage_guard(self.CFG, st, 1001, force=True)
+        self.assertEqual(len(self.claude_calls()), 1)
+
+    def test_claude_failure_or_garbage_invents_nothing(self):
+        for code, out in ((1, "boom"), (0, "garbage")):
+            self.reply(out, code)
+            st = {}
+            self.assertEqual(self.pushing.usage_guard(self.CFG, st, 1000), [])
+            self.assertEqual(set(st.get("active", [])), set())
+        self.assertIn("myapp/api", self.tmux.windows())
+
+    def test_claude_timeout_is_60s_and_harmless(self):
+        with mock.patch.object(self.pushing.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("claude", 60)) as m:
+            self.assertEqual(self.pushing.usage_guard(self.CFG, {}, 1000), [])
+        self.assertEqual(m.call_args.kwargs["timeout"], 60)
+        self.assertEqual(m.call_args.args[0], ["claude", "-p", "/usage"])
+
+
+class SecretsTests(unittest.TestCase):
+    def setUp(self):
+        import sys
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+
+    def test_secret_paths(self):
+        from fleetlib.secrets import is_secret_path
+        for p in (".env", ".env.local", "a/.env.production", "x.pem", "a/b/server.key", "id_rsa", "id_rsa.pub",
+                  "aws-credentials.json", "credentials", "cert.p12", "my_secret.txt", "secrets/db.txt"):
+            self.assertTrue(is_secret_path(p), p)
+        for p in ("notes.md", "src/environment.py", "keyboard.txt", "README.md", "monkey.py"):
+            self.assertFalse(is_secret_path(p), p)
+
+    def test_scan_added_lines(self):
+        from fleetlib.secrets import scan_added_lines
+        diff = "\n".join([
+            "+++ b/x", "+ok line", "-" + k("AKIA", "ABCDEFGHIJKLMNOP"),
+            "+aws=" + k("AKIA", "ABCDEFGHIJKLMNOP"), "+t=" + k("ghp_", "a" * 36),
+            "+k=" + k("sk-ant-", "x" * 30), "+" + k("-----BEGIN ", "RSA PRIVATE KEY-----"),
+            "+password = hunter22", "+password = abc", " context " + k("AKIA", "ABCDEFGHIJKLMNOP")])
+        found = scan_added_lines(diff)
+        self.assertEqual(len(found), 5, found)
+        self.assertEqual(scan_added_lines("+nothing\n+to see"), [])
+
+    def test_leak_check_uses_the_same_patterns(self):
+        from fleetlib import secrets
+        from tests import leak_check
+        self.assertIs(leak_check.KEY_PATTERNS, secrets.KEY_PATTERNS)
+
+
+if __name__ == "__main__":
+    unittest.main()
