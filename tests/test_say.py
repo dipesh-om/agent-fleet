@@ -53,7 +53,7 @@ class SayTests(FleetTestCase):
     def draft(self, text, name="myapp/api"):
         """Type an unsent draft into the box and wait until it shows."""
         self.tmux.send_literal(name, text)
-        self.assertTrue(wait_for(lambda: self.box(name) == text.split("¶")[0]), self.tmux.capture(name))
+        self.assertTrue(wait_for(lambda: self.box(name) == text.split("¶")[0].strip()), self.tmux.capture(name))
 
     def lines(self):
         try:
@@ -416,3 +416,95 @@ class SayTests(FleetTestCase):
             self.assertEqual(r.returncode, 1, m)
             self.assertIn("empty message", r.stderr)
         self.assertEqual((self.lines(), self.read_say()), ([], {}))
+
+    # ---- fix round 3 ----
+
+    def test_grey_detection_is_strict(self):
+        from fleetlib import say
+
+        def dim(sgr):
+            return say._dim_text("❯ " + sgr + "text\x1b[0m")
+        for sgr in ("\x1b[38;2;0;0;0m", "\x1b[38;2;30;30;30m", "\x1b[38;2;63;63;63m", "\x1b[38;2;200;200;200m",
+                    "\x1b[38;2;128;40;40m", "\x1b[38;5;16m", "\x1b[38;5;232m", "\x1b[38;5;237m",
+                    "\x1b[38;5;251m", "\x1b[30m", "\x1b[37m", "\x1b[m", "",
+                    "\x1b[90m\x1b[91m", "\x1b[90;95m", "\x1b[90m\x1b[97m", "\x1b[90m\x1b[39m"):
+            self.assertFalse(dim(sgr), repr(sgr))
+        for sgr in ("\x1b[38;2;128;128;128m", "\x1b[38;2;64;64;64m", "\x1b[38;5;244m", "\x1b[38;5;238m",
+                    "\x1b[38;5;250m", "\x1b[90m", "\x1b[2m", "\x1b[2;37m"):
+            self.assertTrue(dim(sgr), repr(sgr))
+
+    def test_only_control_characters_is_an_empty_message(self):
+        self.start()
+        for m in ("\x07", "\x1b\x1b", " ", "\u0085 \t"):
+            r = self.cli("myapp/api", m)
+            self.assertEqual(r.returncode, 1, repr(m))
+            self.assertIn("empty message", r.stderr)
+        self.assertEqual((self.lines(), self.read_say(), self.keys()), ([], {}, ""))
+
+    def test_unicode_line_separators_are_flattened(self):
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "a b\u0085c").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ["a / b / c"])
+
+    def test_restore_gives_up_within_its_budget_and_says_so(self):
+        from unittest import mock
+        os.environ["STUB_SLOWCLEAR"] = "1"
+        self.start()
+        draft = "d" * 60
+        self.draft(draft)
+        t0 = time.time()
+        with mock.patch.object(self.say, "RESTORE_BUDGET", 0.4), mock.patch.object(self.say, "CHANGE_WAIT", 0.3):
+            ok, code, note = self.say.say_ex("myapp/api", "hello", 9.0)
+        self.assertLess(time.time() - t0, 6)
+        self.assertEqual((ok, code), (False, "draft"))
+        self.assertIn("draft restore incomplete", note)
+        self.assertEqual(self.lines(), [])
+        self.assertNotIn("myapp/api", self.read_say())
+        r = self.fleet.run(["fleet-say", "myapp/api", "hello"])  # the CLI turns the same into exit 1
+        self.assertEqual(r.returncode, 1)
+
+    def test_failed_enter_waits_for_a_slow_redraw_before_undoing(self):
+        from unittest import mock
+        import subprocess as sp
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half typed")
+        real_lit, real_keys, real_cap = self.tmux.send_literal, self.tmux.send_keys, self.tmux.capture
+        frozen = {"until": 0.0, "text": None}
+
+        def lit(name, text):
+            if "go on" in text:
+                frozen["text"] = real_cap(name, escapes=True)  # what the pane showed before the typing
+            r = real_lit(name, text)
+            if "go on" in text:
+                frozen["until"] = time.time() + 1.0
+            return r
+
+        def cap(name, *a, **k):
+            if time.time() < frozen["until"]:
+                return frozen["text"]
+            return real_cap(name, *a, **k)
+
+        def keys(name, *k):
+            if k == ("Enter",):
+                return sp.CompletedProcess([], 1, "", "boom")
+            return real_keys(name, *k)
+        with mock.patch.object(self.tmux, "send_literal", lit), mock.patch.object(self.tmux, "capture", cap), \
+                mock.patch.object(self.tmux, "send_keys", keys):
+            self.assertEqual(self.say.say("myapp/api", "go on", 1000.0), (False, "send to myapp/api failed"))
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+        self.assertEqual(self.lines(), [])
+
+    def test_leading_spaces_of_a_draft_are_kept_exactly(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("   indented draft")
+        self.assertEqual(self.cli("myapp/api", "ok").returncode, 0)
+        self.assertEqual(self.wait_lines(1), ['(Your unsent draft was: "   indented draft") / ok'])
+
+    def test_leading_spaces_survive_a_refused_send(self):
+        os.environ["STUB_SLOWCLEAR"] = "1"
+        self.start()
+        self.draft("   indented draft")
+        self.assertEqual(self.say.say_ex("myapp/api", "ok", 9.0)[:2], (False, "draft"))
+        self.assertIn("❯    indented draft", self.tmux.capture("myapp/api"))
