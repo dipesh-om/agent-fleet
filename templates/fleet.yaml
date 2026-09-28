@@ -1,0 +1,22 @@
+# fleet.yaml: one per project, in ~/fleet/<project>/ (the folder name is the project name).
+repo: ~/work/myapp                    # the code repository (~ is expanded)
+base: v3                              # branch tracks start from and merge into
+checks: [npm run typecheck, npm run lint, npm test]   # commands a PR must pass
+mergeOrder: [api, types, ui]          # order the governor suggests merging
+forbidden: ["the production database", "apps/*/.env*"]  # free text: off limits
+# notes: [docs/STATUS.md]             # optional shared files fleet-rebase may union-merge
+defaults:
+  mode: auto
+  models: { controller: sonnet, subagents: sonnet, reviewer: opus }   # aliases only
+  # effort: { controller: high }      # optional: low, medium, high, xhigh, max
+  compactAt: 50
+tracks:
+  api:
+    branch: v3-api
+    brief: briefs/api.md              # relative to this folder
+    stopAfter: "Task 6"               # optional: stop after this point
+    setup: ./scripts/track-db.sh up   # optional; runs in the worktree, gets FLEET_TRACK and FLEET_PORT_OFFSET
+    # plan: docs/plans/api.md         # optional: checklist used for "tasks n/m"
+  types: { branch: v3-types, brief: briefs/types.md }
+  ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api], model: opus }  # after: merged first; a hard track's controller on opus
+  # per-track keys: model (controller), subagents, reviewer, effort, mode, compactAt
