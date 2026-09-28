@@ -108,8 +108,7 @@ def capture(name, lines=200):
 
 
 def send_literal(name, text):
-    """True when tmux accepted the keys."""
-    return tmux("send-keys", "-t", _target(name), "-l", text).returncode == 0
+    return tmux("send-keys", "-t", _target(name), "-l", "--", text)
 
 
 def send_keys(name, *keys):
