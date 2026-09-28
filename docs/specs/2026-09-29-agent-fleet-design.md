@@ -86,6 +86,7 @@ agent-fleet/
 | `fleet stop / start <track>` | 2–3 | Stop or start one track's session. |
 | `fleet pause / resume` | 3 | Stop all sessions and push, or bring them back. |
 | `fleet push` | 3 | Push every track's work to GitHub now, sessions keep running. |
+| `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | 3 | Edit that track's model in `fleet.yaml` and restart the track (same conversation). Aliases only. |
 
 ```console
 $ fleet setup                     # once per machine
@@ -136,7 +137,7 @@ timezone: UTC            # used for digest times
 digest: ["10:00", "18:00"]
 usage: { warn: 80, pause: 95 }
 models: { controller: sonnet, subagents: sonnet, reviewer: opus, governor: sonnet, planner: opus }
-effort: { governor: medium }   # optional per role; unset = Claude Code's default
+effort: { governor: medium }   # low|medium|high|xhigh|max; unset = Claude Code's default. Never max by default.
 compactAt: 50            # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every session
 projects: ~/fleet        # one folder per project, each with fleet.yaml
 ```
@@ -162,7 +163,12 @@ subagents), `governor`, `planner`. Resolution, most specific first: the track's 
 for the controller, `reviewer` for the reviewer) → project `defaults.models` →
 `~/.config/fleet/config.yaml`.
 fleet passes them as `--model <alias>` for a session, `CLAUDE_CODE_SUBAGENT_MODEL` for its
-subagents, and `--effort <level>` when `effort.<role>` is set. Aliases are never expanded to ids. The reviewer is
+subagents, and `--effort <level>` when `effort.<role>` is set. Aliases are never expanded to ids. Effort is never defaulted to `max`: the only default is
+`governor: medium`, everything else stays at Claude Code's default. Higher is not always better —
+on a merge-ready coding benchmark Sonnet 5.5 scored lower at `max` than one level below because
+it over-reviewed beyond the task — so raise effort per role only when there is evidence.
+Effort values are limited to `low|medium|high|xhigh|max`; config, `defaults.effort` and a
+track's `effort` may set them. The reviewer is
 not a session: the brief tells the track controller to dispatch implementer subagents with no
 model override (they take `CLAUDE_CODE_SUBAGENT_MODEL`) and reviewer subagents with
 `model: <reviewer>`.
@@ -197,6 +203,7 @@ tracks:
 - `setup` gets `FLEET_TRACK` and `FLEET_PORT_OFFSET` (0, 100, 200…) so each track can
   run its own database on its own ports.
 - `forbidden` is free text the briefs and governor treat as off limits.
+- `defaults.effort` (roles `controller`, `governor`, `planner`) and a track's `effort` (its controller) set effort levels; a track's `subagents` sets its implementer model.
 - `defaults.models` overrides the config's `controller` and `subagents` for this project; a track's `model` overrides its controller and its `reviewer` its reviewer subagents. Values are aliases.
 
 ### `fleet plan <spec.md>`
@@ -273,6 +280,7 @@ or the usage guard. Each check is wrapped separately.
 | Limit message | pane shows the CLI's "You've hit your … limit" | always (also triggers the usage guard) |
 | GitHub | one `gh pr list --json` per project per tick, diffed with the last snapshot | opened, draft→ready, new commits, mergeable↔conflicting, merged |
 | Clock | `timezone`, `digest` | digest times |
+| Quality | per track, last 7 days: plan-ledger lines marked `review: fixes` (dated by the commit they name) plus `fleet-verify` failures on its PR (`~/.local/state/fleet/verify.jsonl`) | count ≥ 3, at most once per track per 7 days: `quality: 3 reviews needed fixes and 1 PR check failed this week; suggest tracks.ui.model: opus (controller) or tracks.ui.reviewer: opus` |
 
 Rules:
 - **Once per condition** until it clears; remembered in
@@ -308,6 +316,7 @@ Rules:
 | PR ready / updated | `fleet-verify`. Green and next in `mergeOrder` → "#n ready to merge" with the `gh pr merge` command. Otherwise tell the track what failed. |
 | merged | Tell other live tracks `base` moved (rebase at the next safe point, keep every notes section); `fleet launch` any track whose `after` is now satisfied. |
 | usage warning / pause | Tell the human; after a pause, what was pushed and how to resume. |
+| quality | One message to the human with a small example ("Track ui: 3 reviews needed fixes and 1 PR check failed this week; suggest tracks.ui.model: opus (controller) or tracks.ui.reviewer: opus"). Only if the human says yes in chat: `fleet set-model <track> <role> <alias>`. Never changes a model on its own. |
 | digest | 5–10 lines: merged, in progress (task counts), stuck, waiting on the human. |
 | the human's message | Answer, act within authority, relay to tracks. |
 
@@ -318,6 +327,7 @@ Rules:
 - anything on a project's `forbidden` list; reading credential files;
 - deleting branches or worktrees it did not create;
 - writing a track's code (it steers; tracks build);
+- changing any model or effort setting without the human's yes in chat (it may only suggest);
 - working around an action Claude's safety checks refused: it tells the human.
 
 ### Style towards the human
@@ -365,6 +375,7 @@ current step, what waits on the human, nudges used. Older history goes to
 - `fleet-say` in a scratch tmux window, with and without an unsent draft.
 - A **leak check** in CI that fails on company names, domains, email addresses, IP
   addresses or key-like strings, so the public repo stays clean.
+- Quality signal: counting from a fixture ledger, the once-per-7-days rule; `fleet set-model` editing `fleet.yaml` and rejecting non-alias values; no default effort is `max`.
 - `fleet-tick --dry-run` prints events instead of sending them.
 - GitHub Actions runs the tests and the leak check on every push.
 
