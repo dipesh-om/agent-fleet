@@ -104,17 +104,17 @@ Domains rule: a hostname-looking token `[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|io|net|o
   - `state(name) -> "running"|"exited"|"down"|"disabled"`.
 - `bin/fleet-supervisor ls|sync|stop <name>|start <name>` (debug entry point); `bin/fleet-trust <dir>` (renamed `trust`).
 
-- [ ] **Step 1: Failing tests** (`FleetEnv`, real tmux on the test socket, stub claude):
+- [x] **Step 1: Failing tests** (`FleetEnv`, real tmux on the test socket, stub claude):
   - `test_register_keeps_session_id` — register twice, same `session_id`.
   - `test_launch_cmd_new_then_resume` — no transcript → contains `--session-id <sid>` and `'Read and follow your brief: /x/b.md'`; after creating `claude_project_dir(cwd)/<sid>.jsonl` → contains `--resume <sid>` and no prompt.
   - `test_launch_cmd_quotes_odd_paths` — cwd `/tmp/it's here` round-trips through `bash -c` (`shlex.split` of the command recovers the path).
   - `test_launch_cmd_env_and_flags` — env `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` present, `--remote-control api`, `--permission-mode auto`, `--model sonnet` only when set.
   - `test_sync_creates_and_restarts` — sync → `["myapp/api: created"]`; stub claude log shows the argv; kill the claude process in the pane → next sync → `restarted`; third sync → `[]`.
   - `test_disabled_not_started`, `test_stop_kills_window`.
-- [ ] **Step 2: Verify fail.** 
-- [ ] **Step 3: Implement** by moving code from `bin/claude-tasks` (keep its explanatory comments; drop `new`, `revive`, `reconnect`, `--worktree` launching — fleet creates worktrees itself).
-- [ ] **Step 4: Verify pass**, plus leak check.
-- [ ] **Step 5: Commit** — `refactor: turn claude-tasks into the fleet supervisor`
+- [x] **Step 2: Verify fail.** 
+- [x] **Step 3: Implement** by moving code from `bin/claude-tasks` (keep its explanatory comments; drop `new`, `revive`, `reconnect`, `--worktree` launching — fleet creates worktrees itself).
+- [x] **Step 4: Verify pass**, plus leak check.
+- [x] **Step 5: Commit** — `refactor: turn claude-tasks into the fleet supervisor`
 
 ### Task 3: `fleet` CLI, config, `fleet setup [--check]`, timer units, install.sh
 
@@ -408,3 +408,4 @@ Tasks 8, 9, 10, 12, 13, 14 touch disjoint files and may run in parallel (separat
 
 <!-- Task N - <sha> - review: passed|fixes - notes -->
 - Task 1 - f49981c, c633d42 - review: fixes - LICENSE holder restored (deny list was over-broad); 5 minors deferred
+- Task 2 - 68cc0d8, 4197e79 - review: fixes - exact tmux targets, full non-alnum transcript-dir mangling, real quoting round-trip
