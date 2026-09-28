@@ -46,4 +46,4 @@ def share_dir() -> str:
 
 
 def claude_project_dir(cwd: str) -> str:
-    return os.path.join(home(), ".claude", "projects", re.sub(r"[/_.]", "-", cwd.rstrip("/")))
+    return os.path.join(home(), ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd.rstrip("/")))

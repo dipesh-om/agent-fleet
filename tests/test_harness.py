@@ -64,6 +64,8 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(paths.projects_dir({"projects": "~/x"}), h + "/x")
             self.assertEqual(paths.governor_dir(), h + "/fleet/governor")
             self.assertEqual(paths.claude_project_dir("/a/b_c.d/"), h + "/.claude/projects/-a-b-c-d")
+            self.assertEqual(paths.claude_project_dir("/tmp/it's here/x@y"),
+                             h + "/.claude/projects/-tmp-it-s-here-x-y")
 
 
 if __name__ == "__main__":

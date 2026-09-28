@@ -22,11 +22,12 @@ def tmux(*args):
 
 
 def _target(name):
-    return f"{session()}:{name}"
+    # "=" forces exact matching; plain names match by prefix (myapp -> myapp/api)
+    return f"={session()}:={name}"
 
 
 def server_up():
-    return tmux("has-session", "-t", session()).returncode == 0
+    return tmux("has-session", "-t", "=" + session()).returncode == 0
 
 
 def ensure_server():
@@ -85,7 +86,7 @@ def has_claude(pane_pid, kids, comm):
 
 def windows():
     """window name -> True if Claude is alive in it."""
-    r = tmux("list-windows", "-t", session(), "-F", "#{window_name}\t#{pane_pid}")
+    r = tmux("list-windows", "-t", "=" + session(), "-F", "#{window_name}\t#{pane_pid}")
     if r.returncode != 0:
         return {}
     kids, comm = proc_tree()
@@ -119,7 +120,7 @@ def kill_window(name):
 
 
 def new_window(name, cwd, command):
-    tmux("new-window", "-d", "-t", session() + ":", "-n", name, "-c", cwd, "bash", "-lc", command)
+    tmux("new-window", "-d", "-t", "=" + session() + ":", "-n", name, "-c", cwd, "bash", "-lc", command)
 
 
 def input_box(pane):

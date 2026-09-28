@@ -58,10 +58,42 @@ class SupervisorTests(FleetTestCase):
         self.assertNotIn("--session-id", c)
 
     def test_launch_cmd_quotes_odd_paths(self):
-        cwd = "/tmp/it's here"
-        r = self.sup.register({"name": "odd", "cwd": cwd})
-        parts = shlex.split(self.sup.launch_cmd(r))
-        self.assertEqual(parts[:3], ["cd", cwd, "&&"])
+        odd = os.path.join(self.fleet.home, "it's here")
+        os.makedirs(odd)
+        prompt = "Read and follow your brief: %s/b.md" % odd
+        r = self.sup.register({"name": "odd", "cwd": odd, "prompt": prompt, "rc": "my track's",
+                               "env": {"FLEET_X": "a b'c"}})
+        out = os.path.join(self.fleet.home, "argv.txt")
+        cmd = self.sup.launch_cmd(r).replace("claude", 'sh -c \'printf "%s\\n" "$PWD" "$FLEET_X" "$@" > \'' + shlex.quote(out) + " sh", 1)
+        subprocess.run(["bash", "-c", cmd], env=self.fleet.env, check=True)
+        with open(out) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines[0], odd)
+        self.assertEqual(lines[1], "a b'c")
+        self.assertIn("my track's", lines)
+        self.assertEqual(lines[-1], prompt)
+
+    def test_resume_with_odd_cwd(self):
+        from fleetlib import paths
+        odd = os.path.join(self.fleet.home, "it's here")
+        os.makedirs(odd)
+        r = self.sup.register({"name": "odd", "cwd": odd, "prompt": "p"})
+        d = paths.claude_project_dir(odd)
+        os.makedirs(d)
+        open(os.path.join(d, r["session_id"] + ".jsonl"), "w").close()
+        w = self.words(self.sup.launch_cmd(r))
+        self.assertEqual(w[-2:], ["--resume", r["session_id"]])
+        self.assertNotIn("p", w[-1:])
+
+    def test_exact_window_targets(self):
+        self.rec()
+        self.sup.sync()
+        wait_for(lambda: self.tmux.windows().get("myapp/api"))
+        self.tmux.kill_window("myapp")
+        self.assertIn("myapp/api", self.tmux.windows())
+        self.assertEqual(self.tmux.capture("myapp"), "")
+        self.tmux.kill_window("myapp/api")
+        self.assertNotIn("myapp/api", self.tmux.windows())
 
     def test_launch_cmd_env_and_flags(self):
         r = self.rec(env={"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}, rc="api",
