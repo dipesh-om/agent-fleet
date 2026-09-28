@@ -2,7 +2,7 @@ import json
 import os
 import time
 
-from tests.gitrepo import GitRepo
+from tests.gitrepo import GitRepo, commit_file
 from tests.helpers import FleetTestCase
 
 
@@ -19,10 +19,10 @@ def wait_for(fn, timeout=8.0):
 YAML = """\
 repo: {repo}
 base: base
-tracks:
+{head}tracks:
   api:
     branch: base-api
-    brief: briefs/api.md
+    brief: {api_brief}
 {api_extra}  types:
     branch: base-types
     brief: briefs/types.md
@@ -41,14 +41,15 @@ class LaunchTests(FleetTestCase):
         with open(os.path.join(self.fleet.home, ".claude.json"), "w") as f:
             json.dump({"projects": {repo: {"hasTrustDialogAccepted": True}}}, f)
 
-    def project(self, api_extra="", types_extra="", name="myapp", repo=None):
+    def project(self, api_extra="", types_extra="", name="myapp", repo=None, head="", api_brief="briefs/api.md"):
         d = os.path.join(self.fleet.home, "fleet", name)
         os.makedirs(os.path.join(d, "briefs"), exist_ok=True)
-        for t in ("api", "types", "ui"):
+        for t in ("api", "types", "ui", "my api"):
             with open(os.path.join(d, "briefs", t + ".md"), "w") as f:
                 f.write("# " + t + "\n")
         with open(os.path.join(d, "fleet.yaml"), "w") as f:
-            f.write(YAML.format(repo=repo or self.repo, api_extra=api_extra, types_extra=types_extra))
+            f.write(YAML.format(repo=repo or self.repo, api_extra=api_extra, types_extra=types_extra,
+                                   head=head, api_brief=api_brief))
         return d
 
     def other(self):
@@ -98,25 +99,88 @@ class LaunchTests(FleetTestCase):
         self.assertEqual(wait_for(lambda: self.windows() >= {"myapp/api", "myapp/types"}), True)
         self.assertNotIn("myapp/ui", self.windows())
 
+    def argv_of(self, track):
+        path = os.path.join(self.fleet.home, ".stub", "claude.argv." + track)
+        self.assertTrue(wait_for(lambda: os.path.exists(path) and os.path.getsize(path) > 0), track)
+        with open(path) as f:
+            return f.read().splitlines()
+
     def test_models_reach_the_command_line(self):
         self.project()
         self.fleet.set_stub("gh", '[{"number": 1}]', when="pr list")  # api merged, ui may start
         r = self.fleet_run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        logs = wait_for(lambda: (lambda l: l if len(l) >= 3 else None)(self.fleet.stub_log("claude")))
-        self.assertTrue(logs)
-        by_cwd = {}
-        for argv in logs:
+        for track, model in (("api", "sonnet"), ("types", "sonnet"), ("ui", "opus")):
+            argv = self.argv_of(track)
+            self.assertEqual(argv[argv.index("--model") + 1], model, track)
             self.assertFalse(any("claude-" in a for a in argv), argv)
-            i = argv.index("--model")
-            by_cwd[argv[i + 1]] = argv
-        self.assertIn("opus", by_cwd)
-        self.assertIn("sonnet", by_cwd)
+        for argv in self.fleet.stub_log("claude"):
+            self.assertFalse(any("claude-" in a for a in argv), argv)
         probe = os.path.join(self.fleet.home, ".stub", "claude.env.api")
         self.assertTrue(wait_for(lambda: os.path.exists(probe)))
         with open(probe) as f:
             env = f.read()
         self.assertIn("CLAUDE_CODE_SUBAGENT_MODEL=sonnet", env)
+
+    def test_effort_reaches_the_command_line(self):
+        self.project(head="defaults: { effort: { controller: high } }\n")
+        self.nothing_merged()
+        self.assertEqual(self.fleet_run("api").returncode, 0)
+        argv = self.argv_of("api")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+
+    def test_no_effort_flag_when_unset(self):
+        self.project()
+        self.nothing_merged()
+        self.fleet_run("api")
+        self.assertNotIn("--effort", self.argv_of("api"))
+
+    def test_existing_local_branch_without_worktree(self):
+        self.project()
+        self.nothing_merged()
+        self.git.git("branch", "base-api", "base")
+        self.git.git("checkout", "-q", "base-api")
+        sha = commit_file(self.repo, "local.txt", "l\n", "local work")
+        self.git.git("checkout", "-q", "base")
+        r = self.fleet_run("api")
+        self.assertEqual(r.stdout.strip(), "api: started", r.stdout + r.stderr)
+        wt = os.path.join(self.repo, ".claude", "worktrees", "api")
+        self.assertEqual(self.git.git("-C", wt, "rev-parse", "HEAD").stdout.strip(), sha)
+
+    def test_brief_path_with_space(self):
+        self.project(api_brief="briefs/my api.md")
+        self.nothing_merged()
+        r = self.fleet_run("api")
+        self.assertEqual(r.stdout.strip(), "api: started", r.stdout + r.stderr)
+        argv = self.argv_of("api")
+        self.assertEqual(argv[-1], "Read and follow your brief: " + os.path.join(
+            self.fleet.home, "fleet", "myapp", "briefs", "my api.md"))
+
+    def test_gh_failure_means_unknown_merge_state(self):
+        self.project()
+        self.fleet.set_stub("gh", "", code=1, when="pr list")
+        r = self.fleet_run("ui")
+        self.assertEqual(r.stdout.strip(), "ui: waiting (after: api; merge state unknown \u2014 gh unavailable)")
+        self.assertNotIn("myapp/ui", self.sessions() if os.path.exists(
+            os.path.join(self.fleet.home, ".local/state/fleet/sessions.json")) else {})
+
+    def test_gh_garbage_means_unknown_merge_state(self):
+        self.project()
+        self.fleet.set_stub("gh", "not json", when="pr list")
+        r = self.fleet_run("ui")
+        self.assertIn("merge state unknown", r.stdout)
+        self.assertEqual(r.returncode, 0)
+
+    def test_prunable_worktree_says_prune(self):
+        self.project()
+        self.nothing_merged()
+        wt = os.path.join(self.repo, ".claude", "worktrees", "api")
+        self.git.git("worktree", "add", "-b", "base-api", wt, "base")
+        import shutil
+        shutil.rmtree(wt)
+        r = self.fleet_run("api")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("run: git worktree prune", r.stdout)
 
     def test_setup_gets_env(self):
         self.project(types_extra="    setup: echo $FLEET_TRACK $FLEET_PORT_OFFSET > .env-probe\n")
@@ -230,15 +294,30 @@ class LaunchTests(FleetTestCase):
         r = self.fleet_run("--project", "other", "api")
         self.assertEqual(r.stdout.strip(), "api: started", r.stdout + r.stderr)
 
-    def test_all_projects_when_none_given(self):
+    def test_several_projects_without_project_or_track_is_an_error(self):
         self.project()
         self.other()
         self.nothing_merged()
         r = self.fleet_run()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("several projects: use --project <name>", r.stderr)
+        self.assertIn("myapp", r.stderr)
+        self.assertIn("other", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, ".local/state/fleet/sessions.json")))
+
+    def test_unique_track_name_works_without_project(self):
+        self.project()
+        self.other()
+        self.nothing_merged()
+        with open(os.path.join(self.fleet.home, "fleet", "other", "fleet.yaml")) as f:
+            y = f.read().replace("  types:", "  extra:").replace("base-types", "base-extra")
+        with open(os.path.join(self.fleet.home, "fleet", "other", "fleet.yaml"), "w") as f:
+            f.write(y)
+        r = self.fleet_run("extra")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("myapp/api: started", r.stdout.splitlines())
-        self.assertIn("other/types: started", r.stdout.splitlines())
-        self.assertEqual(sorted(self.sessions()), ["myapp/api", "myapp/types", "other/api", "other/types"])
+        self.assertEqual(r.stdout.strip(), "extra: started")
+        self.assertEqual(list(self.sessions()), ["other/extra"])
 
     def test_track_record_is_pure(self):
         self.project()

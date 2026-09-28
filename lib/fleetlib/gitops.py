@@ -37,9 +37,16 @@ def ensure_worktree(p, t):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     remote, local = f"refs/remotes/origin/{t.branch}", f"refs/heads/{t.branch}"
     if _ref_exists(repo, local):
-        git(repo, "worktree", "add", path, t.branch, check=True)
+        cmd = ["worktree", "add", path, t.branch]
     elif _ref_exists(repo, remote):
-        git(repo, "worktree", "add", "--track", "-b", t.branch, path, "origin/" + t.branch, check=True)
+        cmd = ["worktree", "add", "--track", "-b", t.branch, path, "origin/" + t.branch]
     else:
-        git(repo, "worktree", "add", "--no-track", "-b", t.branch, path, "origin/" + p.base, check=True)
+        cmd = ["worktree", "add", "--no-track", "-b", t.branch, path, "origin/" + p.base]
+    try:
+        git(repo, *cmd, check=True)
+    except GitError as e:
+        if os.path.realpath(path) in worktrees(repo):
+            raise GitError(f"{path} is registered as a worktree but missing on disk; run: git worktree prune "
+                           f"(in {repo}), then launch again") from e
+        raise
     return path, True

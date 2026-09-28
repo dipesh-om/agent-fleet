@@ -15,7 +15,9 @@ tracks:
     branch: v3-api
     brief: briefs/api.md              # relative to this folder
     stopAfter: "Task 6"               # optional: stop after this point
-    setup: ./scripts/track-db.sh up   # optional; runs in the worktree, gets FLEET_TRACK and FLEET_PORT_OFFSET
+    # setup is optional: runs in the worktree with FLEET_TRACK and FLEET_PORT_OFFSET, on every launch
+    # of a track that is not running, so it must be safe to run again (idempotent).
+    setup: ./scripts/track-db.sh up
     # plan: docs/plans/api.md         # optional: checklist used for "tasks n/m"
   types: { branch: v3-types, brief: briefs/types.md }
   ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api], model: opus }  # after: merged first; a hard track's controller on opus

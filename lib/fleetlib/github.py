@@ -18,8 +18,10 @@ def gh_json(repo, *args):
 
 
 def is_merged(p, track):
-    """True when a merged PR exists with the track's branch as head."""
+    """True/False when a merged PR exists with the track's branch as head; None when gh failed."""
     name = track if isinstance(track, str) else track.name
     branch = p.tracks[name].branch
     prs = gh_json(p.repo, "pr", "list", "--state", "merged", "--head", branch, "--json", "number")
-    return isinstance(prs, list) and len(prs) > 0
+    if not isinstance(prs, list):
+        return None
+    return len(prs) > 0

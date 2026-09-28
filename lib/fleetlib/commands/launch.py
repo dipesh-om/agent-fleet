@@ -54,33 +54,46 @@ def _run_setup(t, cwd):
     return r.returncode, tail
 
 
-def launch_track(p, t, cfg=None, merged_cache=None) -> str:
-    """Start one track if it should run now; returns the output line (no side effect on failure paths
-    beyond the worktree). Does not call supervisor.sync()."""
-    if cfg is None:
-        cfg = config.load_config()
+OK, WAITING, RUNNING, FAILED = "ok", "waiting", "running", "failed"
+
+
+def _launch(p, t, cfg, merged_cache=None):
+    """(status, line). status: ok (started), running, waiting or failed."""
     name = f"{p.name}/{t.name}"
     rec = supervisor.get(name)
     if rec is not None and rec.get("enabled", True):
-        return f"{t.name}: already running"
-    pending = [a for a in t.after if not _merged(p, a, merged_cache)]
+        return RUNNING, f"{t.name}: already running"
+    pending, unknown = [], False
+    for a in t.after:
+        m = _merged(p, a, merged_cache)
+        if not m:
+            pending.append(a)
+            unknown = unknown or m is None
     if pending:
-        return f"{t.name}: waiting (after: {', '.join(pending)})"
+        note = "; merge state unknown \u2014 gh unavailable" if unknown else ""
+        return WAITING, f"{t.name}: waiting (after: {', '.join(pending)}{note})"
     if not is_trusted(p.repo):
-        return f"{t.name}: repo not trusted — run: fleet-trust {p.repo}"
+        return FAILED, f"{t.name}: repo not trusted \u2014 run: fleet-trust {p.repo}"
     try:
         path, _created = gitops.ensure_worktree(p, t)
     except gitops.GitError as e:
-        return f"{t.name}: worktree error: {e}"
+        return FAILED, f"{t.name}: worktree error: {e}"
     if t.setup:
         code, tail = _run_setup(t, path)
         if code != 0:
             if tail:
                 print(tail, file=sys.stderr)
-            return f"{t.name}: setup failed (" + (f"exit {code}" if code is not None else tail) + ")"
+            return FAILED, f"{t.name}: setup failed (" + (f"exit {code}" if code is not None else tail) + ")"
     supervisor.register(track_record(p, t, cfg))
     supervisor.set_enabled(name, True)
-    return f"{t.name}: started"
+    return OK, f"{t.name}: started"
+
+
+def launch_track(p, t, cfg=None, merged_cache=None) -> str:
+    """Start one track if it should run now; returns the output line. Does not call supervisor.sync()."""
+    if cfg is None:
+        cfg = config.load_config()
+    return _launch(p, t, cfg, merged_cache)[1]
 
 
 def _ensure_governor(cfg):
@@ -129,7 +142,6 @@ def run(args) -> int:
     if not projects:
         print(f"fleet launch: no projects found in {paths.projects_dir(cfg)}", file=sys.stderr)
         return 1
-    wanted = {p.name: None for p in projects}  # project -> list of track names (None = all)
     if names:
         wanted = {p.name: [] for p in projects}
         for n in names:
@@ -143,6 +155,13 @@ def run(args) -> int:
                       + ", ".join(f"{p.name}/{n}" for p in hits), file=sys.stderr)
                 return 1
             wanted[hits[0].name].append(n)
+        projects = [p for p in projects if wanted[p.name]]
+    else:
+        if len(projects) > 1:
+            print("fleet launch: several projects: use --project <name> (" +
+                  ", ".join(p.name for p in projects) + ")", file=sys.stderr)
+            return 1
+        wanted = {projects[0].name: None}
     prefix = len(projects) > 1
     failed, cache = False, {}
     for p in projects:
@@ -150,10 +169,9 @@ def run(args) -> int:
         for tn in project.launch_order(p):
             if sel is not None and tn not in sel:
                 continue
-            line = launch_track(p, p.tracks[tn], cfg, cache)
+            status, line = _launch(p, p.tracks[tn], cfg, cache)
             print(f"{p.name}/{line}" if prefix else line)
-            if any(k in line for k in ("setup failed", "not trusted", "worktree error")):
-                failed = True
+            failed = failed or status == FAILED
     supervisor.sync()
     _ensure_governor(cfg)
     return 1 if failed else 0
