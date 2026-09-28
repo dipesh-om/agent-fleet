@@ -354,9 +354,9 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 **Interfaces:**
 - `fleet-verify <pr> [--project P] [--track T]` → `verify.verify(p, pr: int) -> list[Step]`; after the steps it calls `quality.record_verify(project, pr, track, ok)` (a failed fetch also records a failure); `Step(name, ok: bool, detail: str)`; exit 0 only if all pass. Steps: `fetch` (`git fetch origin pull/<pr>/head base`), `worktree` (`git worktree add --detach <tmp> origin/<base>`, tmp under `state_dir()/verify/`), `merge` (`git merge --no-edit FETCH_HEAD`; conflict → fail with conflicted files, later steps skipped), one step per `checks` command (`bash -lc`, 20 min timeout, last 20 output lines in detail), `files` (changed file list, always ok), `secrets` (`secrets.scan_added_lines` over `git diff origin/<base>...HEAD` + `is_secret_path` over changed files), `cleanup` (`git worktree remove --force` + prune; runs in `finally`). Output: `✓ merge` / `✗ npm test — …` lines, then the file list.
 
-- [ ] **Step 1: Failing tests** (temp origin with `refs/pull/<n>/head` via `gitrepo.make_pr_ref`, checks `[python3 -m unittest -q]` over a toy module): clean PR → all ✓, exit 0, no worktree left; PR breaking the toy test → the check step ✗, exit 1, worktree removed; PR that adds `.env` or an `AKIA…` line → `secrets` ✗; conflicting PR → `merge` ✗ with file name.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet-verify trial-merges a PR and runs checks`
+- [x] **Step 1: Failing tests** (temp origin with `refs/pull/<n>/head` via `gitrepo.make_pr_ref`, checks `[python3 -m unittest -q]` over a toy module): clean PR → all ✓, exit 0, no worktree left; PR breaking the toy test → the check step ✗, exit 1, worktree removed; PR that adds `.env` or an `AKIA…` line → `secrets` ✗; conflicting PR → `merge` ✗ with file name.
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet-verify trial-merges a PR and runs checks`
 
 ### Task 14: `fleet-rebase`
 
@@ -435,3 +435,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 14 - bf18634, 7dd269b - review: fixes - bytes-safe notes merge, abort on any error, restore local branch on failure, not-a-track/not-on-origin refusals; reset-guard minor deferred
 - Task 10 - 90292ab, c73836b - review: fixes - slash branches (critical), secret exclusion only for uncommitted paths (ruling), checked snapshot steps, explicit refspec; tree-entry-type minor deferred
 - Task 11 - f837337 102ad0e - review: fixes - fleet-tick loop, governor delivery, fleet govern; pause flag race fixed (marker file re-checked before delivery); suite 415 OK
+- Task 13 - 14524a0 33b636b 23ad0a8 d5d0485 - review: fixes - fleet-verify: secret scan hardened (user git config, timeouts), no vacuous green, fetch leaves main repo refs alone, redaction of PEM/PGP/prefixed secrets; round 3 (mechanical regex) verified by controller, not re-reviewed
