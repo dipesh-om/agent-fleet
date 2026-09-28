@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Track Roles and Models</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column; the diagram and tables break out slightly wider; roles are color-coded (writer blue, judge amber, coordinator ink). */
+:root {
+  --bg: #f6f7f5;
+  --surface: #ffffff;
+  --fg: #1c2421;
+  --muted: #5b6661;
+  --line: #d9ded9;
+  --writer: #2f5bd3;
+  --writer-soft: #e7edfc;
+  --judge: #a85d07;
+  --judge-soft: #fbefdc;
+  --coord: #33413b;
+  --coord-soft: #e9ecea;
+  --good: #1f7a4a;
+  --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+  --font-body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --step-0: 1.0625rem;
+  --step-1: 1.25rem;
+  --step-2: 1.6rem;
+  --step-3: 2.3rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121614; --surface: #1a201d; --fg: #e6ebe8; --muted: #9aa6a0; --line: #2d3531;
+    --writer: #8aa8ff; --writer-soft: #1c2640; --judge: #f0a649; --judge-soft: #33250f;
+    --coord: #c9d2cd; --coord-soft: #242b28; --good: #5fcf8f; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121614; --surface: #1a201d; --fg: #e6ebe8; --muted: #9aa6a0; --line: #2d3531;
+  --writer: #8aa8ff; --writer-soft: #1c2640; --judge: #f0a649; --judge-soft: #33250f;
+  --coord: #c9d2cd; --coord-soft: #242b28; --good: #5fcf8f; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: var(--step-0); line-height: 1.6; }
+.page { max-width: 760px; margin: 0 auto; padding-inline: 16px; padding-block: 40px 72px; display: grid; gap: 44px; }
+header { display: grid; gap: 14px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: var(--step-3); letter-spacing: -0.01em; }
+h2 { font-size: var(--step-2); }
+h3 { font-size: var(--step-1); }
+p { margin: 0; max-width: 65ch; }
+section { display: grid; gap: 16px; min-width: 0; }
+.lede { font-size: var(--step-1); color: var(--muted); }
+.answer { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; display: grid; gap: 10px; }
+.answer strong { color: var(--fg); }
+.tag { font-family: var(--font-mono); font-size: 0.8rem; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.tag.writer { background: var(--writer-soft); color: var(--writer); }
+.tag.judge { background: var(--judge-soft); color: var(--judge); }
+.tag.coord { background: var(--coord-soft); color: var(--coord); }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--coord-soft); padding: 0.1em 0.35em; border-radius: 4px; }
+pre { font-family: var(--font-mono); font-size: 0.85rem; line-height: 1.55; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin: 0; overflow-x: auto; }
+pre code { background: none; padding: 0; }
+.figure { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; overflow-x: auto; }
+.figure svg { display: block; width: 100%; min-width: 560px; height: auto; }
+.figure figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 10px; }
+svg .box-coord { fill: var(--coord-soft); stroke: var(--coord); }
+svg .box-writer { fill: var(--writer-soft); stroke: var(--writer); }
+svg .box-judge { fill: var(--judge-soft); stroke: var(--judge); }
+svg .t-title { fill: var(--fg); font-family: var(--font-display); font-size: 17px; font-weight: 700; }
+svg .t-sub { fill: var(--muted); font-family: var(--font-body); font-size: 13px; }
+svg .t-model-w { fill: var(--writer); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+svg .t-model-j { fill: var(--judge); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+svg .t-model-c { fill: var(--coord); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+svg .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+svg .arrow-head { fill: var(--muted); }
+svg .t-edge { fill: var(--fg); font-family: var(--font-mono); font-size: 11.5px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 0.95rem; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; font-family: var(--font-mono); white-space: nowrap; }
+tr.pick td { background: var(--judge-soft); }
+.list { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: 65ch; }
+.note { font-size: 0.9rem; color: var(--muted); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+.role { background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 6px; align-content: start; }
+.role.coord { border-top-color: var(--coord); }
+.role.writer { border-top-color: var(--writer); }
+.role.judge { border-top-color: var(--judge); }
+.role p { font-size: 0.95rem; }
+a { color: var(--writer); }
+a:focus-visible { outline: 2px solid var(--writer); outline-offset: 2px; }
+footer { font-size: 0.85rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; display: grid; gap: 6px; }
+</style>
+</head>
+<body>
+
+<main class="page">
+  <header>
+    <span class="eyebrow">agent-fleet · learning notes</span>
+    <h1>Track Roles and Models</h1>
+    <p class="lede">A track is one piece of a plan, built by one Claude Code session. Inside it, three roles do different jobs, each on the model that suits the job. This page explains how that works, what it costs, and whether it is the best setup.</p>
+  </header>
+
+  <section aria-labelledby="short">
+    <h2 id="short">Is this the optimal way?</h2>
+    <div class="answer">
+      <p><strong>It is a strong default, not a proven optimum.</strong> The split below puts the cheaper model where it matches the stronger one (writing code) and the stronger model where it clearly leads (judging whether code is ready to merge).</p>
+      <p>"Optimal" can only be shown on your own work: compare the review-fix rate and the cost per finished task before and after a change. The last section lists what to measure, and agent-fleet's governor watches the first of those for you.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="roles">
+    <h2 id="roles">Three roles, three separate contexts</h2>
+    <div class="cols">
+      <div class="role coord">
+        <span class="tag coord">controller · sonnet</span>
+        <h3>Coordinates</h3>
+        <p>Holds the plan and the ledger. Hands out one task at a time and records the outcome. Never writes the code itself.</p>
+      </div>
+      <div class="role writer">
+        <span class="tag writer">implementer · sonnet</span>
+        <h3>Writes</h3>
+        <p>Gets one task, writes a failing test, writes the code, commits, and reports back in a few lines.</p>
+      </div>
+      <div class="role judge">
+        <span class="tag judge">reviewer · opus</span>
+        <h3>Judges</h3>
+        <p>Gets the commit and the exact spec lines. Checks the change against the spec, then for quality. Returns "passed" or a short list of issues.</p>
+      </div>
+    </div>
+
+    <figure class="figure">
+      <svg viewBox="0 0 640 300" role="img" aria-labelledby="flow-title flow-desc">
+        <title id="flow-title">How one task moves through a track</title>
+        <desc id="flow-desc">The controller sends a task brief to the implementer and gets a short summary back, then sends the commit and spec lines to the reviewer and gets a verdict back.</desc>
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path class="arrow-head" d="M0,0 L10,5 L0,10 z"/>
+          </marker>
+        </defs>
+        <rect class="box-coord" x="220" y="16" width="200" height="72" rx="10" stroke-width="1.5"/>
+        <text class="t-title" x="320" y="46" text-anchor="middle">Controller</text>
+        <text class="t-model-c" x="320" y="68" text-anchor="middle">sonnet · plan + ledger</text>
+
+        <rect class="box-writer" x="24" y="196" width="220" height="80" rx="10" stroke-width="1.5"/>
+        <text class="t-title" x="134" y="228" text-anchor="middle">Implementer</text>
+        <text class="t-model-w" x="134" y="250" text-anchor="middle">sonnet · fresh context</text>
+        <text class="t-sub" x="134" y="268" text-anchor="middle">reads files, test, code, commit</text>
+
+        <rect class="box-judge" x="396" y="196" width="220" height="80" rx="10" stroke-width="1.5"/>
+        <text class="t-title" x="506" y="228" text-anchor="middle">Reviewer</text>
+        <text class="t-model-j" x="506" y="250" text-anchor="middle">opus · fresh context</text>
+        <text class="t-sub" x="506" y="268" text-anchor="middle">reads diff + spec lines, runs tests</text>
+
+        <path class="arrow" d="M250,88 C210,130 170,150 150,194" marker-end="url(#ah)"/>
+        <path class="arrow" d="M178,194 C200,150 240,130 272,90" marker-end="url(#ah)"/>
+        <text class="t-edge" x="82" y="140">1 · task brief</text>
+        <text class="t-edge" x="222" y="176">2 · "done, a1b2c3"</text>
+
+        <path class="arrow" d="M390,88 C430,130 470,150 490,194" marker-end="url(#ah)"/>
+        <path class="arrow" d="M462,194 C440,150 400,130 368,90" marker-end="url(#ah)"/>
+        <text class="t-edge" x="470" y="140">3 · commit + spec</text>
+        <text class="t-edge" x="330" y="176">4 · "passed"</text>
+      </svg>
+      <figcaption>Only short notes cross between boxes. The controller never loads what the implementer or reviewer read.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="switch">
+    <h2 id="switch">Why changing models does not cost context</h2>
+    <ul class="list">
+      <li><strong>Each subagent is its own conversation.</strong> It starts empty, reads what it needs, and ends. Nothing it read stays behind.</li>
+      <li><strong>The controller only keeps summaries</strong>, such as "done, commit a1b2c3, 12/12 tests pass". Its context stays small across dozens of tasks, which is the reason to work this way.</li>
+      <li><strong>A fresh reviewer is a feature.</strong> It does not share the implementer's assumptions. On a different model it is even more independent, like a second pair of eyes.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="costs">
+    <h2 id="costs">What it does cost</h2>
+    <ul class="list">
+      <li><strong>Every subagent starts cold</strong> and has to read its inputs. This is the real cost, and it is the same whichever model reviews. Keep it low by giving the reviewer a tight package: the commit, the exact spec lines, and the test command, rather than letting it explore the repository.</li>
+      <li><strong>Caches do not cross models.</strong> Claude re-reads repeated text (system prompt, tool list) cheaply only within one model, so an Opus reviewer cannot reuse a Sonnet implementer's cache. That is a small fixed cost per review. The code under review was never shared between them anyway.</li>
+      <li><strong>Opus costs twice as much per token</strong>, but only on reviewer tokens, which are mostly reading a diff and writing a short verdict.</li>
+    </ul>
+
+    <h3>One task, three setups</h3>
+    <p class="note">Illustrative only. The token counts are an example (implementer 400k in / 40k out, reviewer 150k in / 8k out), priced at list rates per million tokens: Sonnet 5.5 $2 in / $10 out, Opus 5.5 $4 in / $20 out. Caching discounts, which lower both, are left out.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Setup</th><th>Implementer</th><th>Reviewer</th><th>Per task</th><th>vs all Sonnet</th></tr></thead>
+        <tbody>
+          <tr><td>All Sonnet 5.5</td><td class="num">$1.20</td><td class="num">$0.38</td><td class="num">$1.58</td><td class="num">baseline</td></tr>
+          <tr class="pick"><td><strong>Sonnet writes, Opus reviews</strong></td><td class="num">$1.20</td><td class="num">$0.76</td><td class="num">$1.96</td><td class="num">+24%</td></tr>
+          <tr><td>All Opus 5.5</td><td class="num">$2.40</td><td class="num">$0.76</td><td class="num">$3.16</td><td class="num">+100%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The middle row buys Opus-level judgment for about a quarter more, rather than double. It pays off if it saves even one rework cycle in four tasks.</p>
+  </section>
+
+  <section aria-labelledby="why">
+    <h2 id="why">Why this split: what the benchmarks show</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Benchmark</th><th>What it tests</th><th>Sonnet 5.5</th><th>Opus 5.5</th></tr></thead>
+        <tbody>
+          <tr><td>CursorBench 4.0</td><td>Ambiguous multi-file tasks from real editor sessions</td><td class="num">55.5%</td><td class="num">57.8%</td></tr>
+          <tr><td>Terminal-Bench 4.0</td><td>Multi-step professional work in a terminal</td><td class="num">70.6%</td><td class="num">66.4%</td></tr>
+          <tr><td>AA-Briefcase v1.1</td><td>Long knowledge work, Elo rating</td><td class="num">1811</td><td class="num">1822</td></tr>
+          <tr class="pick"><td>FrontierCode v1.1</td><td>Changes accepted <em>without</em> human revision</td><td class="num">46.2%</td><td class="num">54.4%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Sonnet 5.5 matches Opus 5.5 at doing the work. The clear gap is judging merge-readiness, which is the reviewer's job. One more lesson from the same table: Sonnet 5.5 scored lower at maximum effort than one level below on FrontierCode, because it over-reviewed beyond the task. More effort is not always better.</p>
+  </section>
+
+  <section aria-labelledby="options">
+    <h2 id="options">Other setups, and when they fit</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Setup</th><th>Fits when</th><th>Watch out for</th></tr></thead>
+        <tbody>
+          <tr><td>All Sonnet</td><td>Well-specified tasks, strong tests, tight budget</td><td>More review misses; rework shows up at merge time</td></tr>
+          <tr class="pick"><td><strong>Sonnet + Opus reviewer</strong> (default)</td><td>Most tracks: clear plan, many small tasks</td><td>Cold-start reading per review; keep review packages tight</td></tr>
+          <tr><td>Opus controller + Sonnet workers</td><td>A track whose plan keeps changing or needs cross-cutting decisions</td><td>Controller tokens accumulate over a long track; compact early</td></tr>
+          <tr><td>All Opus</td><td>Short, high-stakes work (security, data migrations)</td><td>Double the cost for gains mostly in review</td></tr>
+          <tr><td>Haiku for lookups</td><td>Mechanical subagents: searching the code, summarising logs</td><td>Not for writing or judging code</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="cheaper">
+    <h2 id="cheaper">Making it cheaper without losing quality</h2>
+    <ul class="list">
+      <li><strong>Tight review packages.</strong> Commit, spec lines, test command. The single biggest saving.</li>
+      <li><strong>One combined review for small tasks</strong> instead of separate spec and quality passes. Keep two passes for large or risky tasks.</li>
+      <li><strong>Leave effort at the default.</strong> Raise it per role only with evidence; never default to maximum.</li>
+      <li><strong>Keep the controller lean.</strong> Compact at half the context window, and keep its prompts stable so they stay cached.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="measure">
+    <h2 id="measure">How to know it is working</h2>
+    <ul class="list">
+      <li><strong>Review-fix rate per track</strong>: ledger lines marked <code>review: fixes</code>. Rising means the writer needs help (a better brief, or an Opus controller).</li>
+      <li><strong>PR check failures</strong> after a track says it is done. These mean the reviewer missed something.</li>
+      <li><strong>Cost per finished task</strong>, not per request. A cheaper request that needs another round is not cheaper.</li>
+      <li><strong>Rework after merge</strong>: fixes to code that already passed review.</li>
+    </ul>
+    <p>agent-fleet's governor counts the first two. At three or more in a week it suggests moving that track's controller or reviewer to Opus, and changes nothing until you agree.</p>
+  </section>
+
+  <section aria-labelledby="config">
+    <h2 id="config">In agent-fleet</h2>
+    <p>Models are always aliases, so sessions follow the newest model after an update. Defaults live in <code>~/.config/fleet/config.yaml</code>; a project or a single track can override them.</p>
+<pre><code># ~/.config/fleet/config.yaml
+models: { controller: sonnet, subagents: sonnet, reviewer: opus,
+          governor: sonnet, planner: opus }
+effort: { governor: medium }        # everything else: default
+
+# ~/fleet/myapp/fleet.yaml
+tracks:
+  api:   { branch: v3-api, brief: briefs/api.md }
+  ui:    { branch: v3-ui,  brief: briefs/ui.md, model: opus }   # hard track
+  types: { branch: v3-types, brief: briefs/types.md, reviewer: sonnet }</code></pre>
+    <p>To change one track later: <code>fleet set-model ui reviewer opus</code>.</p>
+  </section>
+
+  <footer>
+    <span>Benchmark figures from Anthropic's Claude Sonnet 5.5 page; prices are list rates at the time of writing. The per-task costs are an illustration, not a measurement.</span>
+    <span><a href="https://www.anthropic.com/claude-sonnet-5-5">anthropic.com/claude-sonnet-5-5</a></span>
+  </footer>
+</main>
+</body>
+</html>
