@@ -20,7 +20,8 @@ ALLOWED_IPS = {"127.0.0.1", "0.0.0.0", "35.235.240.0"}
 TLDS = "com|io|net|org|in|co|dev|ai|app|cloud|internal"
 DOMAIN = re.compile(r"(?<![A-Za-z0-9-])((?:[A-Za-z0-9-]+\.)+(?:%s))(?![A-Za-z0-9-])" % TLDS, re.I)
 ALLOWED_DOMAINS = {"github.com", "claude.ai", "code.claude.com", "anthropic.com",
-                   "claude.com", "example.com"}
+                   "claude.com", "example.com",
+                   "fonts.googleapis.com", "fonts.gstatic.com"}
 KEY_PATTERNS = [
     ("aws-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),

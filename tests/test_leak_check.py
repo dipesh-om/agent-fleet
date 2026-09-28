@@ -14,6 +14,8 @@ class LeakCheckTest(unittest.TestCase):
     def test_flags_unknown_domain(self): self.assertTrue(scan_text("see https://intranet." + "acme-corp" + ".io/x", []))
     def test_allows_known_domains(self):
         self.assertEqual(scan_text("https://github.com/<owner>/agent-fleet claude.ai/admin-settings", []), [])
+    def test_allows_google_fonts_for_the_learning_doc(self):
+        self.assertEqual(scan_text("https://fonts.googleapis.com/css2 https://fonts.gstatic.com", []), [])
     def test_allows_filenames(self):
         self.assertEqual(scan_text("README.md fleet.yaml x.py", []), [])
 
