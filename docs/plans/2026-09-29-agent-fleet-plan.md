@@ -300,9 +300,9 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
   - `usage_guard(cfg, st, now) -> list[str]` — at most every 600 s (`st["last_usage_check"]`): `claude -p /usage` (timeout 60 s) → `parse_usage`; ≥ warn → line `usage: 83% (warn at 80)` once per crossing (condition key `usage:warn`); ≥ pause → `pause_all("usage")` and line `usage: 96% — paused N tracks, pushed …; resume: fleet resume`. Also called with `force=True` when a `limit` condition was seen.
 - `fleet push`, `fleet pause`, `fleet resume` print the report lines.
 
-- [ ] **Step 1: Failing tests** (temp origin repo): clean branch ahead → pushed, origin has the commit; diverged origin → `rejected (not fast-forward)`, origin unchanged; dirty worktree with `notes.md` and `.env` → `<branch>-wip-snap` on origin contains `notes.md`, not `.env`, and `git status` in the worktree is identical before/after; `pause_all` stops sessions and sets `paused_by`, `resume_all` restarts only those; usage guard: stub `/usage` 83% → warn line once across two calls; 96% → paused; called again within 600 s → no `claude -p` call.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet push, pause/resume and the usage guard`
+- [x] **Step 1: Failing tests** (temp origin repo): clean branch ahead → pushed, origin has the commit; diverged origin → `rejected (not fast-forward)`, origin unchanged; dirty worktree with `notes.md` and `.env` → `<branch>-wip-snap` on origin contains `notes.md`, not `.env`, and `git status` in the worktree is identical before/after; `pause_all` stops sessions and sets `paused_by`, `resume_all` restarts only those; usage guard: stub `/usage` 83% → warn line once across two calls; 96% → paused; called again within 600 s → no `claude -p` call.
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet push, pause/resume and the usage guard`
 
 ### Task 11: `fleet-tick` orchestration, delivery, `fleet govern`
 
@@ -432,3 +432,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 8 - a609267, 90ba85c - review: fixes - finished no longer co-fires with asking, WAITING_RE tightened (ruling), TZ-safe tests; merged from worktree by cherry-pick
 - Task 9 - 49ddac1, 6fbd673 - review: fixes - two-sha ledger regex (plan defect), digest keys API, quality_sent checked first, verify log pruning; merged by cherry-pick
 - Task 14 - bf18634, 7dd269b - review: fixes - bytes-safe notes merge, abort on any error, restore local branch on failure, not-a-track/not-on-origin refusals; reset-guard minor deferred
+- Task 10 - 90292ab, c73836b - review: fixes - slash branches (critical), secret exclusion only for uncommitted paths (ruling), checked snapshot steps, explicit refspec; tree-entry-type minor deferred
