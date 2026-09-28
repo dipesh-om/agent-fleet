@@ -292,10 +292,11 @@ Rules:
   - myapp/api: stalled 45m ("waiting on Task 5 agent"; agent log silent since 21:55)
   - myapp/ui: asking: "api is merged but its client isn't exported — stub it or wait?"
   ```
+- **One line**: the terminal UI submits on Enter, so the batch is typed as ONE line, the header followed by the entries joined with ` / ` (the multi-line layout above is how it reads, not how it is typed).
 - **Never typed over the governor**: if its pane is busy, events wait (pending in
   `tick.json`). The human's own messages are unaffected.
 - **Caps**: ≤ 30 events per hour; ≤ 2 nudges per session per hour.
-- **Quiet**: `fleet govern --pause` stops step 4 only; steps 1–2 keep running. `fleet govern --resume` undoes it.
+- **Quiet**: `fleet govern --pause` stops step 4 only; steps 1–2 keep running; events keep accumulating (capped). `fleet govern --resume` undoes it. The flag is a marker file the tick re-checks right before delivering, so it cannot be lost to a running tick.
 
 ### Governor helpers
 
