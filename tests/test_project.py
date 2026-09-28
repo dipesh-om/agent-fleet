@@ -129,6 +129,7 @@ class ProjectTests(FleetTestCase):
 
     def test_list_projects_skips_broken_and_governor(self):
         os.makedirs(os.path.join(self.fleet.home, "fleet", "governor"))
+        shutil.copy(FIXTURE, os.path.join(self.fleet.home, "fleet", "governor", "fleet.yaml"))
         os.makedirs(os.path.join(self.fleet.home, "fleet", "broken"))
         with open(os.path.join(self.fleet.home, "fleet", "broken", "fleet.yaml"), "w") as f:
             f.write("repo: x\n")
@@ -137,6 +138,16 @@ class ProjectTests(FleetTestCase):
             names = [p.name for p in self.project.list_projects()]
         self.assertEqual(names, ["myapp"])
         self.assertIn("broken", buf.getvalue())
+
+    def test_mode_compact_plan_notes(self):
+        p = self.edit("mode: auto, models", "mode: review, models").tracks
+        self.assertEqual(p["api"].mode, "review")
+        p = self.edit("compactAt: 50 }", "compactAt: 40 }").tracks
+        self.assertEqual(p["api"].compact_at, 40)
+        p = self.edit("model: opus }", "model: opus, compactAt: 30, mode: manual, plan: docs/plans/ui.md }").tracks
+        self.assertEqual((p["ui"].compact_at, p["ui"].mode, p["ui"].plan), (30, "manual", "docs/plans/ui.md"))
+        self.assertIsNone(p["api"].plan)
+        self.assertEqual(self.edit("base: v3", "base: v3\nnotes: [docs/STATUS.md]").notes, ["docs/STATUS.md"])
 
     def test_template_fleet_yaml_parses(self):
         tmp = tempfile.mkdtemp(prefix="fleet-tpl-")
