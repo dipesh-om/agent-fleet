@@ -30,4 +30,5 @@ def run(args) -> int:
         print("nothing to push (no launched tracks)")
     for line in lines:
         print(line)
-    return 1 if any("rejected (not fast-forward)" in l for l in lines) else 0
+    bad = ("rejected (not fast-forward)", "push failed", "wip snapshot failed")
+    return 1 if any(b in l for l in lines for b in bad) else 0

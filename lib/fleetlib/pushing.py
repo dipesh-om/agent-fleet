@@ -18,7 +18,7 @@ USAGE_TIMEOUT = 60
 GIT_TIMEOUT = 120
 _FALLBACK_IDENT = {"GIT_AUTHOR_NAME": "fleet", "GIT_AUTHOR_EMAIL": "noreply@example.com",
                    "GIT_COMMITTER_NAME": "fleet", "GIT_COMMITTER_EMAIL": "noreply@example.com"}
-_SNAP_REF = re.compile(r"refs/heads/[^\s/][^\s/]*" + re.escape(SNAP_SUFFIX))
+_BAD_REF_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 
 
 def _git(cwd, *args, env=None, timeout=GIT_TIMEOUT):
@@ -30,9 +30,19 @@ def _git(cwd, *args, env=None, timeout=GIT_TIMEOUT):
         return subprocess.CompletedProcess(args, 124, "", "timed out")
 
 
+def _valid_snap_ref(ref) -> bool:
+    """refs/heads/<branch>-wip-snap, branch may contain slashes; nothing git would find odd."""
+    if not (isinstance(ref, str) and ref.startswith("refs/heads/") and ref.endswith(SNAP_SUFFIX)):
+        return False
+    if _BAD_REF_CHARS.search(ref) or ".." in ref or "@{" in ref:
+        return False
+    segs = ref[len("refs/heads/"):].split("/")
+    return all(x and not x.startswith(("-", ".")) and not x.endswith((".", ".lock")) for x in segs)
+
+
 def _force_push_snap(cwd, sha, ref):
     """The only forced push in fleet: refs/heads/<something>-wip-snap, nothing else."""
-    if not _SNAP_REF.fullmatch(ref):
+    if not _valid_snap_ref(ref):
         raise ValueError(f"refusing to force-push {ref}: only refs/heads/<branch>{SNAP_SUFFIX} may be forced")
     return _git(cwd, "push", "-f", "origin", f"{sha}:{ref}")
 
@@ -40,6 +50,18 @@ def _force_push_snap(cwd, sha, ref):
 def _err(r):
     text = (r.stderr or r.stdout).strip().splitlines()
     return text[-1] if text else f"exit {r.returncode}"
+
+
+def _restore_or_drop(wt, path, env):
+    """In the temp index: put HEAD's version of a secret-looking path back, or drop it if HEAD has none."""
+    r = _git(wt, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path)
+    if r.returncode != 0:
+        return r
+    entry = r.stdout.split("\0")[0]
+    if entry:
+        meta = entry.split("\t", 1)[0].split()
+        return _git(wt, "update-index", "--add", "--cacheinfo", f"{meta[0]},{meta[2]},{path}", env=env)
+    return _git(wt, "--literal-pathspecs", "rm", "--cached", "-q", "-f", "--", path, env=env)
 
 
 def _snapshot(wt, branch, name, lines):
@@ -52,14 +74,27 @@ def _snapshot(wt, branch, name, lines):
             if r.returncode != 0:
                 lines.append(f"{name}: wip snapshot failed: {_err(r)}")
                 return None
-        listed = _git(wt, "ls-files", "--cached", "-z", env=env).stdout.split("\0")
-        for path in filter(None, listed):
-            if secrets.is_secret_path(path):
-                _git(wt, "--literal-pathspecs", "rm", "--cached", "-q", "-f", "--", path, env=env)
-                lines.append(f"{name}: left out: {path}")
-        tree = _git(wt, "write-tree", env=env).stdout.strip()
-        head_tree = _git(wt, "rev-parse", "HEAD^{tree}").stdout.strip()
-        if not tree or tree == head_tree:
+        changed = _git(wt, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", env=env)
+        if changed.returncode != 0:
+            lines.append(f"{name}: wip snapshot failed: {_err(changed)}")
+            return None
+        left_out = []
+        for path in filter(None, changed.stdout.split("\0")):
+            if not secrets.is_secret_path(path):
+                continue
+            r = _restore_or_drop(wt, path, env)
+            if r.returncode != 0:
+                lines.append(f"{name}: wip snapshot failed: could not leave out {path}: {_err(r)}")
+                return None
+            left_out.append(path)
+        wrote = _git(wt, "write-tree", env=env)
+        head_tree = _git(wt, "rev-parse", "HEAD^{tree}")
+        tree = wrote.stdout.strip()
+        if wrote.returncode != 0 or not tree or head_tree.returncode != 0:
+            lines.append(f"{name}: wip snapshot failed: {_err(wrote if wrote.returncode else head_tree)}")
+            return None
+        lines += [f"{name}: left out: {path}" for path in left_out]
+        if tree == head_tree.stdout.strip():
             return None  # nothing but secrets differs from HEAD
         msg = "wip snapshot " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         r = _git(wt, "commit-tree", tree, "-p", "HEAD", "-m", msg)
@@ -80,6 +115,14 @@ def _snapshot(wt, branch, name, lines):
 
 
 def _push_track(p, t):
+    """(report lines, info); an unexpected error becomes a line, never an exception."""
+    try:
+        return _push_track_inner(p, t)
+    except Exception as e:  # one broken track must not stop the others
+        return [f"{p.name}/{t.name}: push failed: {e}"], {"pushed": False, "rejected": False, "snap": None}
+
+
+def _push_track_inner(p, t):
     """(report lines, info) for one track; info: pushed / rejected / snap."""
     name = f"{p.name}/{t.name}"
     wt = project.worktree_path(p, t)
@@ -89,7 +132,7 @@ def _push_track(p, t):
         return [f"{name}: nothing to push (no worktree yet)"], info
     if _git(wt, "rev-parse", "--verify", "--quiet", f"refs/heads/{t.branch}").returncode != 0:
         return [f"{name}: nothing to push (no branch {t.branch} yet)"], info
-    r = _git(wt, "push", "origin", t.branch)
+    r = _git(wt, "push", "origin", f"refs/heads/{t.branch}:refs/heads/{t.branch}")
     out = r.stdout + r.stderr
     if r.returncode == 0:
         if "Everything up-to-date" in out:
@@ -143,8 +186,7 @@ def _pause(reason):
     lines, pushed = [], []
     recs = [s for s in supervisor.all_sessions() if s.get("kind") == "track" and s.get("enabled", True)]
     for rec in recs:
-        supervisor.set_enabled(rec["name"], False)
-        supervisor.update(rec["name"], {"paused_by": reason})
+        supervisor.update(rec["name"], {"enabled": False, "paused_by": reason})
         supervisor.stop(rec["name"])
         lines.append(f"{rec['name']}: paused")
     names = {r["name"] for r in recs}

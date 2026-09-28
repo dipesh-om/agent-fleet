@@ -10,7 +10,7 @@ YAML = """\
 repo: {repo}
 base: base
 tracks:
-  api: {{ branch: base-api, brief: briefs/api.md }}
+  api: {{ branch: {api_branch}, brief: briefs/api.md }}
   types: {{ branch: base-types, brief: briefs/types.md }}
 """
 
@@ -22,6 +22,8 @@ def k(*parts):
 
 
 class PushBase(FleetTestCase):
+    API_BRANCH = "base-api"
+
     def setUp(self):
         super().setUp()
         for key, val in IDENT.items():
@@ -33,7 +35,7 @@ class PushBase(FleetTestCase):
         for t in ("api", "types"):
             open(os.path.join(d, "briefs", t + ".md"), "w").close()
         with open(os.path.join(d, "fleet.yaml"), "w") as f:
-            f.write(YAML.format(repo=self.repo))
+            f.write(YAML.format(repo=self.repo, api_branch=self.API_BRANCH))
         from fleetlib import gitops, project, pushing, supervisor
         self.gitops, self.project, self.pushing, self.sup = gitops, project, pushing, supervisor
         self.p = project.load_project("myapp")
@@ -133,6 +135,96 @@ class PushTrackTests(PushBase):
         self.pushing.push_track(self.p, self.t)
         self.assertEqual(snapshot(), before)
 
+    def test_committed_secret_looking_files_stay_in_the_snapshot(self):
+        self.commit(".env.example", "KEY=changeme\n")
+        self.commit("docs/credentials.md", "how to get credentials\n")
+        self.write("notes.md", "ideas\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        files = self.origin("ls-tree", "-r", "--name-only", snap).stdout.split()
+        self.assertIn(".env.example", files)
+        self.assertIn("docs/credentials.md", files)
+        self.assertFalse(any("left out" in l for l in lines), lines)
+        head = self.wtgit("rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(self.origin("diff", "--name-only", head, snap).stdout.split(), ["notes.md"])
+
+    def test_modified_tracked_secret_keeps_its_head_version(self):
+        self.commit(".env", "OLD=1\n")
+        self.write(".env", "NEW=2\n")
+        self.write("notes.md", "ideas\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        self.assertEqual(self.origin("show", snap + ":.env").stdout, "OLD=1\n")
+        self.assertIn("myapp/api: left out: .env", lines)
+        self.assertEqual(self.read(".env"), "NEW=2\n")
+
+    def test_deleted_tracked_secret_stays_in_the_snapshot(self):
+        self.commit(".env", "OLD=1\n")
+        os.unlink(os.path.join(self.wt, ".env"))
+        self.write("notes.md", "ideas\n")
+        self.pushing.push_track(self.p, self.t)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        self.assertEqual(self.origin("show", snap + ":.env").stdout, "OLD=1\n")
+
+    def test_change_to_only_a_tracked_secret_makes_no_snapshot(self):
+        self.commit(".env", "OLD=1\n")
+        self.write(".env", "NEW=2\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertIn("myapp/api: left out: .env", lines)
+        self.assertIsNone(self.origin_sha("refs/heads/base-api-wip-snap"))
+
+    def test_failed_exclusion_aborts_the_snapshot(self):
+        self.commit()
+        self.write("notes.md", "ideas\n")
+        self.write(".env", "TOKEN=abc\n")
+        real = self.pushing._git
+
+        def flaky(cwd, *args, **kw):
+            if "rm" in args or "update-index" in args:
+                return subprocess.CompletedProcess(args, 1, "", "fatal: boom")
+            return real(cwd, *args, **kw)
+        with mock.patch.object(self.pushing, "_git", flaky):
+            lines = self.pushing.push_track(self.p, self.t)
+        self.assertTrue(any("wip snapshot failed" in l and "boom" in l for l in lines), lines)
+        self.assertFalse(any("left out" in l for l in lines), lines)
+        self.assertIsNone(self.origin_sha("refs/heads/base-api-wip-snap"))
+
+    def test_failed_write_tree_aborts_the_snapshot(self):
+        self.commit()
+        self.write("notes.md", "ideas\n")
+        real = self.pushing._git
+
+        def flaky(cwd, *args, **kw):
+            if "write-tree" in args:
+                return subprocess.CompletedProcess(args, 1, "", "fatal: no tree")
+            return real(cwd, *args, **kw)
+        with mock.patch.object(self.pushing, "_git", flaky):
+            lines = self.pushing.push_track(self.p, self.t)
+        self.assertTrue(any("wip snapshot failed" in l for l in lines), lines)
+        self.assertIsNone(self.origin_sha("refs/heads/base-api-wip-snap"))
+
+    def test_tag_named_like_the_branch_does_not_confuse_the_push(self):
+        sha = self.commit()
+        tgit(self.repo, "tag", "base-api", "base")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertEqual(lines, ["myapp/api: pushed base-api"])
+        self.assertEqual(self.origin_sha("refs/heads/base-api"), sha)
+
+    def test_guard_accepts_slash_branches_and_git_agrees(self):
+        ok = ["refs/heads/feat/api-wip-snap", "refs/heads/a/b/c-wip-snap", "refs/heads/x-wip-snap"]
+        bad = ["refs/heads/main", "refs/heads/x/../main-wip-snap", "refs/tags/x-wip-snap", "refs/heads/a//b-wip-snap",
+               "refs/heads/-a-wip-snap", "refs/heads/a/.b-wip-snap", "refs/heads/a b-wip-snap",
+               "refs/heads/a~b-wip-snap", "refs/heads/a^b-wip-snap", "refs/heads/a:b-wip-snap",
+               "refs/heads/a?b-wip-snap", "refs/heads/a*b-wip-snap", "refs/heads/a[b-wip-snap",
+               "refs/heads/a\\b-wip-snap", "refs/heads/a\x01b-wip-snap", "refs/heads/-wip-snap",
+               "refs/heads/a/-wip-snap", "refs/heads/feat/api", "refs/heads/a..b-wip-snap", "refs/heads/a.lock/b-wip-snap",
+               "refs/heads//x-wip-snap", "refs/heads/a/-b-wip-snap"]
+        for ref in ok:
+            self.assertTrue(self.pushing._valid_snap_ref(ref), ref)
+            self.assertEqual(tgit(self.repo, "check-ref-format", ref, check=False).returncode, 0, ref)
+        for ref in bad:
+            self.assertFalse(self.pushing._valid_snap_ref(ref), ref)
+
     def test_only_secret_changes_make_no_snapshot(self):
         self.commit()
         self.write(".env", "TOKEN=abc\n")
@@ -153,7 +245,8 @@ class PushTrackTests(PushBase):
         head = self.wtgit("rev-parse", "HEAD").stdout.strip()
         before = self.origin_sha("refs/heads/base")
         for ref in ("refs/heads/base", "refs/heads/main", "refs/heads/base-api", "refs/heads/x-wip-snap/y",
-                    "refs/tags/x-wip-snap", "base-wip-snap", "refs/heads/base-wip-snap-not"):
+                    "refs/tags/x-wip-snap", "base-wip-snap", "refs/heads/base-wip-snap-not",
+                    "refs/heads/x/../main-wip-snap", "refs/tags/main-wip-snap"):
             with self.assertRaises(ValueError, msg=ref):
                 self.pushing._force_push_snap(self.wt, head, ref)
         self.assertEqual(self.origin_sha("refs/heads/base"), before)
@@ -173,6 +266,18 @@ class PushTrackTests(PushBase):
         self.assertEqual(self.pushing.push_all(), ["myapp/api: pushed base-api"])
 
 
+class SlashBranchTests(PushBase):
+    API_BRANCH = "feat/api"
+
+    def test_dirty_slash_branch_snapshot_is_pushed(self):
+        self.commit()
+        self.write("notes.md", "ideas\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertIsNotNone(self.origin_sha("refs/heads/feat/api"))
+        self.assertIsNotNone(self.origin_sha("refs/heads/feat/api-wip-snap"))
+        self.assertTrue(any("wip snapshot -> feat/api-wip-snap" in l for l in lines), lines)
+
+
 class PushCommandTests(PushBase):
     def test_command_prints_and_exits_0_or_1(self):
         self.commit()
@@ -184,6 +289,13 @@ class PushCommandTests(PushBase):
         r = self.fleet.run(["fleet", "push"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("rejected (not fast-forward)", r.stdout)
+
+    def test_exit_1_on_failures(self):
+        from fleetlib.commands import push
+        for line in ("myapp/api: push failed: x", "myapp/api: wip snapshot failed: y"):
+            with mock.patch.object(push.pushing, "push_all", return_value=[line]), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(push.run([]), 1)
 
     def test_push_one_track_by_name(self):
         self.commit()
@@ -221,6 +333,32 @@ class PauseResumeTests(PushBase):
         self.assertIn("myapp/api: paused", lines)
         self.assertIn("myapp/api: pushed base-api", lines)
         self.assertIsNotNone(self.origin_sha("refs/heads/base-api"))
+
+    def test_pause_twice_is_idempotent_and_keeps_first_reason(self):
+        self.pushing.pause_all("usage")
+        self.assertEqual(self.pushing.pause_all("manual"), ["no running tracks to pause"])
+        self.assertEqual(self.sup.get("myapp/api")["paused_by"], "usage")
+
+    def test_one_failing_track_does_not_stop_the_pause(self):
+        self.commit()
+        wt2 = self.project.worktree_path(self.p, self.p.tracks["types"])
+        commit_file(wt2, "t.txt", "t\n", "types work")
+        real = self.pushing._snapshot
+
+        def boom(wt, branch, name, lines):
+            raise ValueError("kaboom")
+        real_push = self.pushing._push_track_inner
+
+        def inner(p, t):
+            if t.name == "api":
+                raise RuntimeError("kaboom")
+            return real_push(p, t)
+        with mock.patch.object(self.pushing, "_push_track_inner", inner):
+            lines = self.pushing.pause_all("usage")
+        self.assertTrue(any(l.startswith("myapp/api: push failed:") and "kaboom" in l for l in lines), lines)
+        self.assertIn("myapp/types: pushed base-types", lines)
+        self.assertNotIn("myapp/types", self.tmux.windows())
+        self.assertIsNotNone(self.origin_sha("refs/heads/base-types"))
 
     def test_resume_restarts_only_paused(self):
         self.sup.set_enabled("myapp/types", False)  # stopped by the human, not by a pause
@@ -297,6 +435,19 @@ class UsageGuardTests(PauseResumeTests):
         self.assertEqual(self.sup.get("myapp/api")["paused_by"], "usage")
         self.assertIn("usage:pause", st["active"])
         self.assertIsNotNone(self.origin_sha("refs/heads/base-api"))
+
+    def test_usage_guard_survives_a_failing_track_and_marks_pause(self):
+        real_push = self.pushing._push_track_inner
+
+        def inner(p, t):
+            raise RuntimeError("kaboom")
+        self.usage(97)
+        st = {}
+        with mock.patch.object(self.pushing, "_push_track_inner", inner):
+            lines = self.pushing.usage_guard(self.CFG, st, 1000)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("usage:pause", st["active"])
+        self.assertNotIn("myapp/api", self.tmux.windows())
 
     def test_throttled_to_every_600_seconds(self):
         self.usage(10)
