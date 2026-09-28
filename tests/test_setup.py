@@ -187,9 +187,9 @@ class CliTests(FleetTestCase):
             self.assertIn(c, r.stdout)
         r = self.fleet.run(["fleet"])
         self.assertIn("usage: fleet", r.stdout)
-        r = self.fleet.run(["fleet", "plan"])
+        r = self.fleet.run(["fleet", "govern"])
         self.assertEqual(r.returncode, 2)
-        self.assertIn("fleet plan: not available yet", r.stdout + r.stderr)
+        self.assertIn("fleet govern: not available yet", r.stdout + r.stderr)
 
     def test_tick_dry_run(self):
         r = self.fleet.run(["fleet-tick", "--dry-run"])
