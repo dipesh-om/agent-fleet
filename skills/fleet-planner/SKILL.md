@@ -6,14 +6,16 @@ description: Use when the user asks to turn a spec or implementation plan into f
 # Fleet planner
 
 You turn a spec into a fleet project: a `fleet.yaml` and one brief per track. You only
-write files. Nothing launches until `fleet launch`, and you never run it.
+write files, and they go in the PROJECT folder `<projects>/<project>/` (the prompt gives its
+absolute path), NOT the code repo, even though your session runs in the repo root. Nothing launches until `fleet launch`, and you never run it.
 
 ## The four steps
 
 1. Read the spec and every plan document it references.
 2. Propose tracks that can run in parallel without editing the same files, their `after`
    dependencies and a merge order. Show the proposal and ASK before writing anything.
-3. After the human agrees, write `fleet.yaml` and one brief per track.
+3. After the human agrees, write `<projects>/<project>/fleet.yaml` and one brief per track in
+   `<projects>/<project>/briefs/`. Write nothing into the code repo.
 4. STOP. Tell the human to review the files and run `fleet launch`. Nothing launches until
    `fleet launch`. Do not launch, merge or push anything yourself.
 
@@ -25,13 +27,15 @@ write files. Nothing launches until `fleet launch`, and you never run it.
   dependency (they need that track merged before they can start). Independent tracks get
   no `after`, so they run at the same time.
 - Prefer 2 to 6 tracks. More tracks means more merging and more review.
-- End each track at a `stopAfter` point: a task or checkpoint in the plan where the work
-  is coherent and safe to review (for example "Task 6").
+- `stopAfter` is optional. Set it when a track should stop at a coherent, reviewable point in
+  the plan (for example "Task 6"); leave it out to build the whole plan.
+- Track names match `[a-z0-9][a-z0-9_-]{0,39}`. Every track needs its own branch: branches
+  must be unique across tracks.
 - `mergeOrder` lists the tracks in the order they should be merged (dependencies first).
 
 ## fleet.yaml
 
-Write `<projects>/<project>/fleet.yaml` following `templates/fleet.yaml` (the prompt gives
+Write `<projects>/<project>/fleet.yaml` (in the project folder, not the repo) following `templates/fleet.yaml` (the prompt gives
 the path). Keys:
 
 - `repo`, `base` (the branch tracks start from and merge into), `mergeOrder`.
@@ -39,7 +43,7 @@ the path). Keys:
   Do not invent commands the plan does not name.
 - `forbidden`: free text of things no track may touch, such as a production database or
   `apps/*/.env*`. Take these from the spec; ask if unsure.
-- `tracks`: per track `branch`, `brief: briefs/<track>.md`, optional `after`, `stopAfter`,
+- `tracks`: per track `branch`, `brief: briefs/<track>.md` (relative to the project folder), optional `after`, `stopAfter`,
   `setup` (must be safe to run again), `plan`.
 - `defaults`: keep the default models. The controller and implementers run on Sonnet, the
   reviewer on Opus.
@@ -53,11 +57,12 @@ reason you can state.
 
 For every track, after `fleet.yaml` is written:
 
-1. Run `fleet-brief <project> <track>`. It prints the brief template with the mechanical
+1. Run `fleet-brief <project> <track>` (if it is not on PATH, use `<agent-fleet checkout>/bin/fleet-brief`). It prints the brief template with the mechanical
    values filled in: track, project, base, checks, forbidden, stop point, and the reviewer
    model between the `fleet:reviewer` markers. Never retype those values, and keep the
    `<!-- fleet:reviewer -->` and `<!-- /fleet:reviewer -->` markers exactly as printed.
-2. Save the output to `briefs/<track>.md` and fill only the three placeholders left:
+2. Save the output to `<projects>/<project>/briefs/<track>.md`, in the project folder and NOT
+   the code repo, and fill only the three placeholders left:
    - `{{builds}}`: what this track builds, in a short paragraph tied to the plan's tasks.
    - `{{owns}}`: the files and folders this track owns, one per line.
    - `{{read_first}}`: the spec, plan and source files to read before starting, one per line.

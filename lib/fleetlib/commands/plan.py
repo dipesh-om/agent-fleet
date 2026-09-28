@@ -1,9 +1,11 @@
 """fleet plan <spec.md> [--project P] [--force]: open the interactive planning session."""
 import os
+import re
+import shutil
 import subprocess
 import sys
 
-from .. import config, paths
+from .. import config, paths, project
 
 USAGE = "usage: fleet plan <spec.md> [--project <name>] [--force]"
 
@@ -61,14 +63,29 @@ def run(args) -> int:
     except config.ConfigError as e:
         print(f"fleet plan: {e}", file=sys.stderr)
         return 1
-    proj = proj or os.path.basename(repo)
+    if proj is not None:
+        if proj.startswith("-"):
+            print(f"fleet plan: project name '{proj}' must not start with '-'\n{USAGE}", file=sys.stderr)
+            return 1
+        name = proj
+    else:
+        name = re.sub(r"[^a-z0-9_-]", "-", os.path.basename(repo).lower()).strip("-")[:40].strip("-")
+    try:
+        proj = project.check_project_name(name)
+    except project.ProjectError as e:
+        hint = "" if proj is not None else f" (from repo folder '{os.path.basename(repo)}'); pass --project <name>"
+        print(f"fleet plan: {e}{hint}", file=sys.stderr)
+        return 1
+    if shutil.which("claude") is None:
+        print("fleet plan: claude not found on PATH", file=sys.stderr)
+        return 1
     pdir = os.path.join(paths.projects_dir(cfg), proj)
     if os.path.exists(os.path.join(pdir, "fleet.yaml")) and not force:
         print(f"fleet plan: {proj} is already planned — edit it or pass --force", file=sys.stderr)
         return 1
     os.makedirs(os.path.join(pdir, "briefs"), exist_ok=True)
     prompt = (f"Use the fleet-planner skill. Spec: {spec}. Repo: {repo}. Write {pdir}/fleet.yaml and "
-              f"briefs/ from {os.path.join(paths.share_dir(), 'templates')}. Ask me before writing.")
+              f"{pdir}/briefs/ (the project folder, not the repo) from {os.path.join(paths.share_dir(), 'templates')}. Ask me before writing.")
     os.chdir(repo)
     argv = ["claude", "--model", model, *(["--effort", effort] if effort else []), prompt]
     sys.stdout.flush()

@@ -33,6 +33,22 @@ class ProjectTests(FleetTestCase):
         self.assertIn(old, self.base_text)
         return self.load(self.base_text.replace(old, new))
 
+    def test_check_project_name(self):
+        pe = self.project.ProjectError
+        self.assertEqual(self.project.check_project_name("my-app_2"), "my-app_2")
+        for bad in ("", "governor", "../x", "a/b", "-x", "My", "a" * 41, "a b"):
+            with self.assertRaises(pe, msg=bad):
+                self.project.check_project_name(bad)
+
+    def test_load_project_rejects_bad_folder_name(self):
+        for bad in ("governor", "My App"):
+            d = os.path.join(self.fleet.home, "fleet", bad)
+            os.makedirs(d)
+            with open(os.path.join(d, "fleet.yaml"), "w") as f:
+                f.write(self.base_text)
+            with self.assertRaises(self.project.ProjectError):
+                self.project.load_project(d)
+
     def err(self, text):
         with self.assertRaises(self.project.ProjectError) as cm:
             self.load(text)

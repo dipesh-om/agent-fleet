@@ -15,6 +15,16 @@ class ProjectError(Exception):
     pass
 
 
+def check_project_name(name) -> str:
+    """A project name is a folder name under the projects dir: same rule as tracks, minus 'governor'."""
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        raise ProjectError(f"project name '{name}' must match [a-z0-9][a-z0-9_-]{{0,39}} "
+                           "(lowercase letters, digits, - and _)")
+    if name == "governor":
+        raise ProjectError("project name 'governor' is reserved")
+    return name
+
+
 @dataclass
 class Track:
     name: str
@@ -92,7 +102,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     if not isinstance(data, dict):
         raise ProjectError(f"{fpath}: expected a mapping")
     pdir = os.path.dirname(fpath)
-    name = os.path.basename(pdir)
+    name = check_project_name(os.path.basename(pdir))
 
     for key in ("repo", "base", "tracks"):
         if not data.get(key):

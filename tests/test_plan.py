@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 
 import yaml
@@ -44,6 +45,9 @@ class PlanTests(FleetTestCase):
         self.assertIn("fleet-planner", prompt)
         self.assertIn(os.path.realpath(self.spec), prompt)
         self.assertIn(os.path.join(self.fleet.home, "fleet", "myapp"), prompt)
+        self.assertIn("Write " + os.path.join(self.fleet.home, "fleet", "myapp", "fleet.yaml")
+                      + " and " + os.path.join(self.fleet.home, "fleet", "myapp", "briefs") + "/", prompt)
+        self.assertIn("(the project folder, not the repo)", prompt)
         self.assertIn("Ask me before writing.", prompt)
 
     def test_runs_in_repo_root(self):
@@ -101,6 +105,54 @@ class PlanTests(FleetTestCase):
         self.assertEqual(self.fleet.stub_log("claude"), [])
         self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "fleet", "loose")))
 
+    def test_bad_project_names_rejected(self):
+        for bad in ("../x", "a/b", "governor", "--force", "-x", "Up"):
+            r = self.plan(self.spec, "--project", bad)
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("project name", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "fleet")))
+        self.assertEqual(self.fleet.stub_log("claude"), [])
+
+    def test_default_name_sanitised(self):
+        repo = GitRepo(os.path.join(self.fleet.home, "w2"), clone_name="My App").clone
+        spec = os.path.join(repo, "s.md")
+        open(spec, "w").close()
+        r = self.plan(spec)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.fleet.home, "fleet", "my-app", "briefs")))
+
+    def test_default_name_unusable(self):
+        repo = GitRepo(os.path.join(self.fleet.home, "w3"), clone_name="governor").clone
+        spec = os.path.join(repo, "s.md")
+        open(spec, "w").close()
+        r = self.plan(spec)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--project", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "fleet")))
+
+    def test_claude_missing(self):
+        bindir = os.path.join(self.fleet.home, "onlygit")
+        os.makedirs(bindir)
+        os.symlink(shutil.which("git"), os.path.join(bindir, "git"))
+        env = dict(self.fleet.env, PATH=bindir)
+        r = subprocess.run(["/usr/bin/python3", os.path.join(REPO, "bin", "fleet"), "plan", self.spec],
+                           env=env, input="", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("fleet plan: claude not found on PATH", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "fleet")))
+
+    def test_odd_characters_in_paths(self):
+        repo = GitRepo(os.path.join(self.fleet.home, "we ird"), clone_name="it's app").clone
+        spec = os.path.join(repo, "my spec.md")
+        open(spec, "w").close()
+        r = self.plan(spec)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.argv()
+        self.assertEqual(len(argv), 3)
+        self.assertIn("Spec: " + os.path.realpath(spec) + ".", argv[-1])
+        self.assertIn("Repo: " + os.path.realpath(repo) + ".", argv[-1])
+        self.assertTrue(os.path.isdir(os.path.join(self.fleet.home, "fleet", "it-s-app", "briefs")))
+
     def test_missing_spec(self):
         r = self.plan(os.path.join(self.repo, "nope.md"))
         self.assertEqual(r.returncode, 1)
@@ -119,6 +171,9 @@ class SkillTests(FleetTestCase):
 
     def test_body_mentions(self):
         body = read_skill()
+        self.assertIn("NOT the code repo", body)
+        self.assertIn("relative to the project folder", body)
+        self.assertIn("bin/fleet-brief", body)
         for word in ("after", "mergeOrder", "checks", "forbidden", "fleet-brief", "fleet:reviewer",
                      "Nothing launches until `fleet launch`"):
             self.assertIn(word, body)
