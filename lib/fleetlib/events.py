@@ -12,8 +12,32 @@ HOUR = 3600
 
 DEFAULT_STATE = {
     "active": {}, "pending": [], "sent": [], "last_usage_check": 0,
-    "digest_fired": [], "paused_events": False, "quality_sent": {},
+    "digest_fired": [], "quality_sent": {},
 }
+
+
+def paused_path() -> str:
+    return os.path.join(paths.state_dir(), "events.paused")
+
+
+def is_paused() -> bool:
+    """`fleet govern --pause` leaves this marker; it lives outside tick.json so no tick can overwrite it."""
+    return os.path.exists(paused_path())
+
+
+def set_paused(on: bool) -> None:
+    """Idempotent, lock-free: create the marker atomically (tmp + rename) or remove it."""
+    p = paused_path()
+    if on:
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write("paused\n")
+        os.replace(tmp, p)
+    else:
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
 
 
 def load_state() -> dict:

@@ -2,7 +2,7 @@
 import sys
 import time
 
-from .. import config, paths, project, status, supervisor, tracksel, transcript
+from .. import config, events, paths, project, status, supervisor, tracksel, transcript
 
 USAGE = "usage: fleet status [--project <project>] [track]"
 
@@ -64,4 +64,6 @@ def run(args) -> int:
         if only:
             for line in _detail(p, p.tracks[only], prs):
                 print(line)
+    if events.is_paused():
+        print("events: paused")
     return 0

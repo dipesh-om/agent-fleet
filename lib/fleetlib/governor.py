@@ -48,12 +48,22 @@ def one_line(text) -> str:
     return " / ".join(x for x in (s.strip() for s in text.splitlines()) if x)
 
 
+blocked = False  # set by deliver: text was typed but Enter failed, so the input box now holds it
+
+
+def _ok(r) -> bool:
+    """A tmux send result: True, or a CompletedProcess with returncode 0."""
+    return r is True or getattr(r, "returncode", 1) == 0
+
+
 def deliver(text) -> bool:
     """Type one batch into the governor's input and submit it.
 
     False (nothing typed) when the governor is not registered, enabled and running Claude,
     is busy, or has unsent text in its input box.
     """
+    global blocked
+    blocked = False
     msg = one_line(text)
     if not msg or msg[0] in "/!#":  # a leading / ! # would be a command, a shell line or a note
         raise ValueError("event text must not start with / ! # or be empty")
@@ -65,7 +75,10 @@ def deliver(text) -> bool:
     pane = tmux.capture(NAME)
     if tmux.is_busy(pane) or tmux.input_box(pane):
         return False
-    if not tmux.send_literal(NAME, msg):
+    if not _ok(tmux.send_literal(NAME, msg)):
         return False
     time.sleep(0.2)  # let the TUI take the text before Enter
-    return tmux.send_keys(NAME, "Enter")
+    if not _ok(tmux.send_keys(NAME, "Enter")):
+        blocked = True
+        return False
+    return True

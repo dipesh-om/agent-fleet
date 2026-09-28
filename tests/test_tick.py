@@ -149,7 +149,7 @@ class DryRunTests(TickBase):
         self.stall_and_ask()
         before = os.path.join(self.state, "tick.json")
         with open(before, "w") as f:
-            f.write('{"paused_events": false, "pending": []}\n')
+            f.write('{"pending": []}\n')
         sessions_before = self.read("sessions.json")
         self.die("governor")  # a sync would restart it
         r = self.tick_ok("--dry-run")
@@ -164,7 +164,7 @@ class DryRunTests(TickBase):
         self.assertRegex(body[1], r'^- myapp/types: asking: "Two options exist\. Which one should I take, A or B\?"$')
         self.assertEqual(self.gov_input(), [])
         with open(before) as f:
-            self.assertEqual(f.read(), '{"paused_events": false, "pending": []}\n')
+            self.assertEqual(f.read(), '{"pending": []}\n')
         self.assertFalse(os.path.exists(os.path.join(self.state, "gh", "myapp.json")))
         self.assertEqual(self.read("sessions.json"), sessions_before)
         self.assertFalse(self.tmux.windows()["governor"], "dry run must not sync")
@@ -307,6 +307,31 @@ class DeliveryTests(TickBase):
         self.tick_ok()  # a second tick checks sessions and clears vanished keys under its scope
         self.assertIn("usage:warn", self.tick_state()["active"])
 
+    def test_dropped_pending_is_logged(self):
+        self.start()
+        self.sup.set_enabled("governor", False)
+        with open(os.path.join(self.state, "tick.json"), "w") as f:
+            json.dump({"pending": ["myapp/api: e%d" % i for i in range(510)]}, f)
+        self.tick_ok()
+        self.assertEqual(len(self.tick_state()["pending"]), 500)
+        self.assertRegex(self.tick_log(), r"dropped 10 oldest pending")
+
+    def test_enter_failure_is_logged_and_shown_in_summary(self):
+        from fleetlib import tick, tmux
+        self.start()
+        self.stall_and_ask()
+        with mock.patch.object(tmux, "send_keys", return_value=False):
+            self.assertEqual(tick.main([]), 0)
+        log = self.tick_log()
+        self.assertIn("governor input blocked", log)
+        self.assertEqual(len(self.tick_state()["pending"]), 2)
+
+    def test_usage_error_goes_to_stderr(self):
+        r = self.tick("--bogus")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("usage: fleet-tick", r.stderr)
+
     def test_hourly_cap_leaves_the_rest_pending(self):
         self.start()
         with open(os.path.join(self.state, "tick.json"), "w") as f:
@@ -331,9 +356,7 @@ class FailureTests(TickBase):
         batch = self.batches()[0]
         self.assertIn("myapp/api: restarted", batch)
         self.assertNotIn("PR #", batch)
-        log = self.tick_log()
-        self.assertIn("gh", log)
-        self.assertIn("myapp", log)
+        self.assertIn("gh: myapp: pr list failed", self.tick_log())
         self.assertEqual(r.stderr.strip(), "")
 
     def test_each_step_failure_is_isolated(self):
@@ -396,7 +419,7 @@ class FailureTests(TickBase):
         self.tick_ok()
         self.assertEqual(self.tick_state()["pending"], [])
         self.assertEqual(self.batches(), [])
-        self.assertIn("gh", self.tick_log())
+        self.assertIn("gh: myapp: pr list failed", self.tick_log())
         self.assertFalse(os.path.exists(os.path.join(self.state, "gh", "myapp.json")))
 
     def test_second_tick_while_first_runs_does_nothing(self):
@@ -438,12 +461,101 @@ class GithubTests(TickBase):
 
 
 class GovernTests(TickBase):
+    @property
+    def marker(self):
+        return os.path.join(self.state, "events.paused")
+
+    def govern(self, flag):
+        r = self.fleet.run(["fleet", "govern", flag])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def test_pause_marker_survives_corrupt_tick_json_and_is_idempotent(self):
+        self.start()
+        self.stall_and_ask()
+        for _ in range(2):
+            self.govern("--pause")
+        self.assertTrue(os.path.exists(self.marker))
+        with open(os.path.join(self.state, "tick.json"), "w") as f:
+            f.write("{not json")
+        self.tick_ok()
+        time.sleep(0.3)
+        self.assertEqual(self.gov_input(), [])
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertEqual(len(self.tick_state()["pending"]), 2)
+        for _ in range(2):
+            self.govern("--resume")
+        self.assertFalse(os.path.exists(self.marker))
+        self.tick_ok()
+        self.assertTrue(wait_for(lambda: self.batches()))
+
+    def test_pause_during_a_running_tick_holds_the_batch(self):
+        from fleetlib import tick
+        self.start()
+        self.stall_and_ask()
+
+        def pause_mid_tick(*a, **k):  # the human pauses after the detectors, before delivery
+            self.govern("--pause")
+            return []
+        with mock.patch.object(tick, "_digests", pause_mid_tick):
+            self.assertEqual(tick.main([]), 0)
+        time.sleep(0.4)
+        self.assertEqual(self.gov_input(), [])
+        st = self.tick_state()
+        self.assertEqual(len(st["pending"]), 2)
+        self.assertNotIn("paused_events", st, "the flag lives in the marker file, not tick.json")
+        self.govern("--resume")
+        self.tick_ok()
+        self.assertTrue(wait_for(lambda: self.batches()))
+        self.assertEqual(self.tick_state()["pending"], [])
+
+    def test_pause_is_not_undone_by_a_tick_saving_stale_state(self):
+        self.start()
+        self.stall_and_ask()
+        fd = os.open(os.path.join(self.state, "tick.lock"), os.O_CREAT | os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # a long tick holds the lock
+            self.govern("--pause")
+        finally:
+            os.close(fd)
+        self.tick_ok()
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertEqual(self.gov_input(), [])
+
+    def test_govern_shows_paused_state(self):
+        self.start()
+        self.govern("--pause")
+        r = self.fleet.run(["fleet", "govern"])
+        self.assertIn("events: paused", r.stdout)
+        r = self.fleet.run(["fleet", "status"])
+        self.assertIn("events: paused", r.stdout)
+        self.govern("--resume")
+        self.assertNotIn("events: paused", self.fleet.run(["fleet", "govern"]).stdout)
+
+    def test_state_lock_gives_up_instead_of_running_unlocked(self):
+        from fleetlib import tick
+        self.paths.state_dir()
+        fd = os.open(os.path.join(self.state, "tick.lock"), os.O_CREAT | os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            ran = []
+            with self.assertRaises(tick.LockBusy):
+                with tick.state_lock(wait=0.3):
+                    ran.append(1)
+            self.assertEqual(ran, [])
+        finally:
+            os.close(fd)
+        with tick.state_lock(wait=0.3):
+            ran.append(1)
+        self.assertEqual(ran, [1])
+
     def test_govern_pause_resume(self):
         self.start()
         self.stall_and_ask()
         r = self.fleet.run(["fleet", "govern", "--pause"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(self.tick_state()["paused_events"])
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertIn("events to the governor paused (steps 1-2 keep running)", r.stdout)
         self.die("myapp/types")
         self.tick_ok()
         self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/types")), "restarts still happen")
@@ -455,7 +567,8 @@ class GovernTests(TickBase):
                         "usage guard runs while paused")
         r = self.fleet.run(["fleet", "govern", "--resume"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse(self.tick_state()["paused_events"])
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertIn("events to the governor resumed (steps 1-2 keep running)", r.stdout)
         self.tick_ok()
         self.assertTrue(wait_for(lambda: self.batches()))
         self.assertIn("myapp/types: restarted", self.batches()[0])
@@ -643,6 +756,23 @@ class LaunchGovernorTests(FleetTestCase):
     def test_deliver_refuses_a_missing_or_unregistered_governor(self):
         from fleetlib import governor
         self.assertFalse(governor.deliver("[event 10:00] 1 change / - x"))
+
+    def test_deliver_accepts_bool_or_completed_process_results(self):
+        import subprocess
+        from fleetlib import config, governor, tmux
+        governor.ensure_governor(config.load_config())
+        self.assertTrue(wait_for(lambda: tmux.windows().get("governor")))
+        time.sleep(0.3)
+
+        def cp(code):
+            return subprocess.CompletedProcess([], code)
+        cases = [((True, True), True), ((cp(0), cp(0)), True), ((True, cp(0)), True), ((cp(0), True), True),
+                 ((False, True), False), ((cp(1), cp(0)), False), ((True, cp(1)), False), ((True, False), False),
+                 ((None, True), False)]
+        for (lit, enter), want in cases:
+            with mock.patch.object(tmux, "send_literal", return_value=lit), \
+                    mock.patch.object(tmux, "send_keys", return_value=enter):
+                self.assertIs(governor.deliver("[event 10:00] 1 change / - x"), want, (lit, enter))
 
     def test_deliver_rejects_command_like_text(self):
         from fleetlib import config, governor

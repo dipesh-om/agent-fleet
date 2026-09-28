@@ -268,7 +268,7 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Create: `lib/fleetlib/events.py`, `lib/fleetlib/ghwatch.py`, `lib/fleetlib/clock.py`, `lib/fleetlib/quality.py`, `tests/test_events.py`, `tests/test_ghwatch.py`, `tests/test_clock.py`, `tests/test_quality.py`, `tests/fixtures/ledger.md`
 
 **Interfaces:**
-- Produces `fleetlib.events` (state `tick.json`: `{"active": {key: first_seen}, "pending": [lines], "sent": [timestamps], "last_usage_check": ts, "digest_fired": ["YYYY-MM-DD HH:MM"], "paused_events": bool}`):
+- Produces `fleetlib.events` (state `tick.json`: `{"active": {key: first_seen}, "pending": [lines], "sent": [timestamps], "last_usage_check": ts, "digest_fired": ["YYYY-MM-DD HH:MM"], "quality_sent": {...}}` (the pause flag is the marker file `events.paused`, not part of tick.json):
   - `load_state() -> dict`, `save_state(st)` (atomic)
   - `fresh(st, conditions: list[Condition], scope: set[str]) -> list[str]` — returns lines for keys not in `active`; drops `active` keys under `scope` (the names checked this tick) that are no longer present (so a cleared condition can fire again). Keys of sessions not checked this tick are kept.
   - `enqueue(st, lines)`; `take_batch(st, now) -> list[str]` — pops pending lines respecting ≤ 30 per rolling hour (`sent` timestamps); lines over the cap stay pending.
@@ -317,11 +317,11 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
   1. `supervisor.sync()` → one event line per action (`myapp/api: restarted`, `governor: created`).
   2. `pushing.usage_guard(...)` — always runs, also when events are paused.
   3. per project (each wrapped): per registered track session — `capture`, `transcript.read`, `detect.session_conditions` → `events.fresh` (scope = checked names); `ghwatch.snapshot/diff` (skipped on `None`); `quality.suggestions` → event lines; `clock.due_digests` → `digest HH:MM` line.
-  4. unless `paused_events`: `take_batch` → `format_batch` → `governor.deliver`; on `False` the lines return to the front of `pending`.
+  4. unless the `events.paused` marker exists (checked right before delivering): `take_batch` → `format_batch` → `governor.deliver`; on `False` the lines return to the front of `pending`.
   - `--dry-run`: steps 1–2 skipped entirely (print what they would check), detectors run, the batch is printed to stdout instead of delivered, and state is not saved.
 - `status.STATE_HOOK` → `coding` (busy), `asking`, `stalled`, `hung`, `finished`, `limit`, else `idle`.
 - `tests/test_setup.py`'s "not available yet" test currently uses `fleet govern` as the missing command: when `govern` lands, change that test to inject a fake command name (monkeypatch `cli.COMMANDS`/an import stub) so it no longer depends on any real command being unimplemented.
-- `fleet govern` → `ensure_governor`; `--pause` sets `paused_events` true; `--resume` false. `commands/launch.py` already calls `ensure_governor` when importable.
+- `fleet govern` → `ensure_governor`; `--pause` creates the marker file `state_dir()/events.paused`; `--resume` removes it. `commands/launch.py` already calls `ensure_governor` when importable.
 
 - [ ] **Step 1: Failing tests** — end to end on the test tmux socket with stub claude and gh and fixture transcripts:
   - `test_dry_run_prints_batch` — one stalled and one asking track → stdout is the formatted batch with 2 changes; nothing typed into the governor window; `tick.json` unchanged.

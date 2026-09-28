@@ -1,5 +1,7 @@
 """fleet-tick: keep sessions alive, guard usage, detect changes, hand the governor one batch.
 
+The batch is typed into the governor as ONE line, its lines joined by " / ", and Enter submits it.
+
 Steps 1 and 2 (supervisor sync, usage guard) run first and independently. Every step runs in
 its own try/except that logs the traceback to tick.log and carries on, so one broken detector
 never stops restarts or the usage guard.
@@ -66,27 +68,27 @@ def _lock_fd():
     return os.open(os.path.join(paths.state_dir(), "tick.lock"), os.O_CREAT | os.O_RDWR, 0o644)
 
 
+class LockBusy(Exception):
+    pass
+
+
 @contextlib.contextmanager
 def state_lock(wait=LOCK_WAIT):
-    """Exclusive lock on the tick state, shared by the tick and `fleet govern --pause/--resume`."""
+    """Exclusive lock on the tick state; raises LockBusy rather than letting a caller run unlocked."""
     fd = _lock_fd()
     end = time.time() + wait
-    held = False
     try:
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                held = True
                 break
             except OSError:
                 if time.time() >= end:
-                    break  # a stuck tick must not block the human's command for ever
+                    raise LockBusy("another fleet-tick holds the state lock; try again shortly")
                 time.sleep(0.1)
         yield
     finally:
-        if held:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+        os.close(fd)  # closing releases the lock
 
 
 def _step(label, fn, default=None):
@@ -167,6 +169,9 @@ def _deliver(st, cfg, now, dry):
         ok = governor.deliver(text)
     except Exception:
         log(f"deliver failed:\n{traceback.format_exc()}")
+    if governor.blocked:
+        log("governor input blocked: the batch was typed but Enter failed; "
+            "the text may sit in the governor's input box and hold back later ticks")
     if not ok:
         st["pending"][0:0] = batch
         del st["sent"][len(st["sent"]) - len(batch):]  # undelivered events don't count towards the cap
@@ -213,27 +218,37 @@ def _run(dry):
     lines += _step("digest", lambda: _digests(cfg, st, now), []) or []
 
     events.enqueue(st, lines)
-    del st["pending"][:-PENDING_MAX]
+    if len(st["pending"]) > PENDING_MAX:
+        n = len(st["pending"]) - PENDING_MAX
+        log(f"pending queue over {PENDING_MAX}: dropped {n} oldest pending events")
+        del st["pending"][:n]
     delivered = None
-    if dry or not st.get("paused_events"):
+    # the human may have paused while the detectors ran: look at the marker right before delivering
+    paused = events.is_paused()
+    if dry or not paused:
         delivered = _step("delivery", lambda: _deliver(st, cfg, now, dry))
     if dry:
-        if st.get("paused_events"):
+        if paused:
             out.append("dry run: events are paused (fleet govern --resume); the batch below would be held")
         out.append(delivered if delivered else "dry run: no events")
         print("\n".join(out))
         return 0
     if not _step("save state", lambda: events.save_state(st) or True, False):
         log("state was not saved")
-    log(f"tick: {len(lines)} new events, {len(st['pending'])} pending, "
-        + ("batch delivered" if delivered else "nothing delivered"))
+    result = ("batch delivered" if delivered else
+              "governor input blocked" if governor.blocked else
+              "events paused" if paused else "nothing delivered")
+    log(f"tick: {len(lines)} new events, {len(st['pending'])} pending, {result}")
     return 0
 
 
 def main(argv) -> int:
-    if any(a in ("-h", "--help") for a in argv) or any(a != "--dry-run" for a in argv):
+    if any(a in ("-h", "--help") for a in argv):
         print("usage: fleet-tick [--dry-run]")
-        return 0 if any(a in ("-h", "--help") for a in argv) else 2
+        return 0
+    if any(a != "--dry-run" for a in argv):
+        print("usage: fleet-tick [--dry-run]", file=sys.stderr)
+        return 2
     dry = "--dry-run" in argv
     if dry:
         return _run(True)

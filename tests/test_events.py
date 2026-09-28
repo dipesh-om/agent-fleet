@@ -30,7 +30,7 @@ class EventsTest(FleetTestCase):
         self.assertEqual(st["sent"], [])
         self.assertEqual(st["last_usage_check"], 0)
         self.assertEqual(st["digest_fired"], [])
-        self.assertIs(st["paused_events"], False)
+        self.assertNotIn("paused_events", st)
         self.assertEqual(st["quality_sent"], {})
 
     def test_load_corrupt_gives_defaults(self):
