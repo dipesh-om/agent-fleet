@@ -323,15 +323,15 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - `tests/test_setup.py`'s "not available yet" test currently uses `fleet govern` as the missing command: when `govern` lands, change that test to inject a fake command name (monkeypatch `cli.COMMANDS`/an import stub) so it no longer depends on any real command being unimplemented.
 - `fleet govern` → `ensure_governor`; `--pause` creates the marker file `state_dir()/events.paused`; `--resume` removes it. `commands/launch.py` already calls `ensure_governor` when importable.
 
-- [ ] **Step 1: Failing tests** — end to end on the test tmux socket with stub claude and gh and fixture transcripts:
+- [x] **Step 1: Failing tests** — end to end on the test tmux socket with stub claude and gh and fixture transcripts:
   - `test_dry_run_prints_batch` — one stalled and one asking track → stdout is the formatted batch with 2 changes; nothing typed into the governor window; `tick.json` unchanged.
   - `test_event_delivered_once` — two real ticks → governor stub input receives the batch once.
   - `test_busy_governor_keeps_pending` (Review Focus 2) — governor pane shows `esc to interrupt` (stub prints it) → nothing typed, `pending` holds the lines; next tick after it goes idle delivers them; same with unsent `❯ half typed` text.
   - `test_detector_failure_does_not_stop_sync` (Review Focus 3) — gh stub exits 1 and one transcript is garbage → session still restarted, `tick.log` has the error, no GitHub lines.
   - `test_govern_pause_resume` — `--pause` → events stay pending, restarts still happen; `--resume` → delivered.
   - `test_launch_starts_governor` — `fleet launch` registers `governor` once, with `--model sonnet --effort medium` on its command line.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet-tick detection loop, governor delivery and fleet govern`
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet-tick detection loop, governor delivery and fleet govern`
 
 ### Task 12: `fleet-say`
 
@@ -433,3 +433,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 9 - 49ddac1, 6fbd673 - review: fixes - two-sha ledger regex (plan defect), digest keys API, quality_sent checked first, verify log pruning; merged by cherry-pick
 - Task 14 - bf18634, 7dd269b - review: fixes - bytes-safe notes merge, abort on any error, restore local branch on failure, not-a-track/not-on-origin refusals; reset-guard minor deferred
 - Task 10 - 90292ab, c73836b - review: fixes - slash branches (critical), secret exclusion only for uncommitted paths (ruling), checked snapshot steps, explicit refspec; tree-entry-type minor deferred
+- Task 11 - f837337 102ad0e - review: fixes - fleet-tick loop, governor delivery, fleet govern; pause flag race fixed (marker file re-checked before delivery); suite 415 OK
