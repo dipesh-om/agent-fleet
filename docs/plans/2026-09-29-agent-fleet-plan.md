@@ -193,7 +193,7 @@ Domains rule: a hostname-looking token `[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|io|net|o
 - Produces `commands.launch.run(args)`: `fleet launch [--project P] [track…]` (project optional when exactly one exists; with several projects, no `--project` and no track names → exit 1 `several projects: use --project <name>`; a track name that is unique across projects is accepted without `--project`). Order per track: skip-if-running → `after` check → repo trust check → worktree → `setup` (trust before anything from the repo runs). `setup` runs on every launch of a track that is not running, so it must be idempotent (say so in `templates/fleet.yaml`). `github.is_merged` returns `None` when gh fails; a `None` counts as not merged and the line says `ui: waiting (after: api; merge state unknown — gh unavailable)`. Per track in `launch_order`: skip if registered and enabled (`"api: already running"`); `waiting` if any `after` not merged (`"ui: waiting (after: api)"`); else ensure worktree, run `setup` with `bash -lc` in the worktree with `FLEET_TRACK`, `FLEET_PORT_OFFSET` (failure → report and skip the track, exit code 1 at the end), check `fleet-trust`-style trust of the repo in `~/.claude.json` (missing → hint `fleet-trust <repo>` and skip), `supervisor.register({name: "<project>/<track>", cwd: worktree, rc: track, mode, model: t.model, effort: t.effort, env: {CLAUDE_CODE_SUBAGENT_MODEL: t.subagent_model, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: t.compact_at}, prompt: "Read and follow your brief: <brief>", kind: "track", project, track})`, `set_enabled(True)`; then one `supervisor.sync()`; then `ensure_governor()` if `fleetlib.governor` is importable (Task 12 adds it). Output one line per track.
 - `launch_track(p, t) -> str` (returns the output line) is public; the governor path (`fleet launch` from the governor) and Task 12 reuse it.
 
-- [ ] **Step 1: Failing tests** (temp git origin via `tests/gitrepo.py`, stub gh replies):
+- [x] **Step 1: Failing tests** (temp git origin via `tests/gitrepo.py`, stub gh replies):
   - `test_launch_creates_worktrees_and_sessions` — spec example with `ui after api`, gh says nothing merged → worktrees for api and types on new branches off `origin/base`; registry has 2 sessions with env/rc/prompt; `ui: waiting (after: api)`; tmux has windows `myapp/api`, `myapp/types`.
   - `test_models_reach_the_command_line` — the stub claude's argv for `api` has `--model sonnet` and env `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`; for a track with `model: opus` it has `--model opus`; no argv anywhere contains `claude-`.
   - `test_setup_gets_env` — `setup: echo $FLEET_TRACK $FLEET_PORT_OFFSET > .env-probe` → `types 100`.
@@ -201,8 +201,8 @@ Domains rule: a hostname-looking token `[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|io|net|o
   - `test_relaunch_after_stop_reuses_everything` (Review Focus 5) — stop api, delete its window, `fleet launch api` → same session_id, same worktree, enabled again.
   - `test_launch_waiting_track_after_merge` — gh stub: api merged → `fleet launch ui` creates it.
   - `test_existing_remote_branch_is_reused`, `test_setup_failure_skips_track`.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet launch with worktrees, per-track setup and pinned sessions`
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet launch with worktrees, per-track setup and pinned sessions`
 
 ### Task 6: `fleet status`, `fleet stop/start`
 
@@ -425,3 +425,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 2 - 68cc0d8, 4197e79 - review: fixes - exact tmux targets, full non-alnum transcript-dir mangling, real quoting round-trip
 - Task 3 - 2106f49, 3ae88ca - review: fixes - reviewer role, effort resolution, set-model slot, strict setup args, safer test PATH; minors deferred (see workspace ledger)
 - Task 4 - bb74db4, f36172b - review: passed - opus; RED evidence + 24 mutations added after the fact; 8 minors deferred (unknown track keys should be fixed before merge)
+- Task 5 - 4166c67, 4324131 - review: fixes - several-projects scoping error, unknown merge state, (status,line) result, prune hint; trust check before setup (ruling)
