@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# One reconcile pass. This is what the systemd timer runs.
+set -uo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+exec "$(dirname "$(readlink -f "$0")")/claude-tasks" sync

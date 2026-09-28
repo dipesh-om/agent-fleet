@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""
+devbox task supervisor.
+
+A declarative registry of tasks -> tmux windows running Claude Code with
+Remote Control. `reconcile` makes reality match the registry and is safe to
+run on a timer: it recreates missing windows and restarts sessions that have
+dropped back to a bare shell.
+"""
+import json, os, re, subprocess, sys, time, glob
+
+HOME = os.path.expanduser("~")
+CFG_DIR = os.environ.get("CLAUDE_TASKS_HOME") or os.path.join(HOME, ".config", "claude-tasks")
+CFG = os.path.join(CFG_DIR, "tasks.json")
+SESSION = os.environ.get("CLAUDE_TASKS_SESSION", "main")
+SHELLS = {"bash", "zsh", "sh", "-bash", "-zsh", "dash"}
+# usage text follows however the tool was invoked (ct, claude-tasks, ...)
+PROG = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "ct"
+
+
+def sh(*args, check=False):
+    return subprocess.run(args, capture_output=True, text=True, check=check)
+
+
+def load():
+    if not os.path.exists(CFG):
+        return {"tasks": []}
+    try:
+        with open(CFG) as f:
+            return json.load(f)
+    except Exception:
+        return {"tasks": []}
+
+
+def save(d):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    tmp = CFG + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, CFG)
+
+
+def valid_name(n):
+    return bool(re.fullmatch(r"[A-Za-z0-9._-]{1,40}", n))
+
+
+def tmux_ok():
+    return sh("tmux", "has-session", "-t", SESSION).returncode == 0
+
+
+def ensure_server():
+    if tmux_ok():
+        return
+    # Own scope, or a oneshot systemd unit's cgroup cleanup kills the server.
+    if sh("systemd-run", "--user", "--scope", "--quiet",
+          "tmux", "new-session", "-d", "-s", SESSION).returncode != 0:
+        sh("tmux", "new-session", "-d", "-s", SESSION)
+    time.sleep(1)
+
+
+def proc_tree():
+    """pid -> (ppid, comm) for every process, plus a children index."""
+    r = sh("ps", "-eo", "pid=,ppid=,comm=")
+    kids, comm = {}, {}
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        comm[pid] = parts[2].strip()
+        kids.setdefault(ppid, []).append(pid)
+    return kids, comm
+
+
+def has_claude(pane_pid, kids, comm):
+    """Is Claude running anywhere under this pane?
+
+    pane_current_command reports the pane's own process, which for windows
+    created as `bash -lc '<cmd>; exec bash -l'` is bash -- Claude is its
+    child. Checking only that command reports a perfectly healthy session
+    as exited.
+    """
+    stack, seen = [pane_pid], set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if "claude" in comm.get(pid, ""):
+            return True
+        stack.extend(kids.get(pid, []))
+    return False
+
+
+def windows():
+    """window name -> True if Claude is alive in it."""
+    r = sh("tmux", "list-windows", "-t", SESSION, "-F", "#{window_name}\t#{pane_pid}")
+    if r.returncode != 0:
+        return {}
+    kids, comm = proc_tree()
+    out = {}
+    for line in r.stdout.strip().splitlines():
+        if "\t" not in line:
+            continue
+        n, pid = line.split("\t", 1)
+        try:
+            out[n] = has_claude(int(pid), kids, comm)
+        except ValueError:
+            out[n] = False
+    return out
+
+
+def rc_state(name):
+    """active / FAILED / unknown, from the last Remote Control event in scrollback.
+
+    A task can be perfectly 'running' yet invisible to the phone: session
+    creation fails transiently and the window just carries on locally.
+    """
+    r = sh("tmux", "capture-pane", "-p", "-S", "-4000", "-t", f"{SESSION}:{name}")
+    if r.returncode != 0:
+        return "?"
+    last = None
+    for line in r.stdout.splitlines():
+        if "remote-control is active" in line:
+            last = "active"
+        elif "Remote Control disconnected" in line or "/rc failed" in line:
+            last = "FAILED"
+    return last or "?"
+
+
+def pending_input(name):
+    """Text sitting unsent in the prompt, so we never clobber it."""
+    # The LAST prompt line is the live input box. Earlier ones are replayed
+    # transcript -- after `claude --resume` the pane is full of old prompts,
+    # and matching the first one reports unsent text that is not there.
+    r = sh("tmux", "capture-pane", "-p", "-t", f"{SESSION}:{name}")
+    last = ""
+    for line in r.stdout.splitlines():
+        t = line.strip()
+        if t.startswith("\u276f"):
+            last = t[1:].strip()
+    return last
+
+
+def cmd_reconnect(args):
+    if not args:
+        sys.exit(f"usage: {PROG} reconnect <name>")
+    name = args[0]
+    txt = pending_input(name)
+    if txt:
+        sys.exit(f"'{name}' has unsent text in its prompt:\n  {txt}\n"
+                 f"Sending /remote-control would corrupt it. Clear it first.")
+    sh("tmux", "send-keys", "-t", f"{SESSION}:{name}", "/remote-control")
+    time.sleep(2)
+    sh("tmux", "send-keys", "-t", f"{SESSION}:{name}", "Enter")
+    time.sleep(3)
+    # the command may offer an Enable/Never mind choice; Enter takes Enable
+    sh("tmux", "send-keys", "-t", f"{SESSION}:{name}", "Enter")
+    time.sleep(12)
+    print(f"  {name}: rc now {rc_state(name)}")
+
+
+def worktree_path(repo, name):
+    return os.path.join(repo, ".claude", "worktrees", name)
+
+
+def project_dir(cwd):
+    """Claude mangles a path into a folder name by turning / _ . into -."""
+    return os.path.join(HOME, ".claude", "projects",
+                        re.sub(r"[/_.]", "-", cwd.rstrip("/")))
+
+
+def has_history(cwd):
+    return bool(glob.glob(os.path.join(project_dir(cwd), "*.jsonl")))
+
+
+def rc_flag(t):
+    """--remote-control unless the task opted out.
+
+    Remote Control is not needed for a task you only ever drive from a
+    terminal, and each one consumes a slot on the account.
+    """
+    return f" --remote-control {sq(t['name'])}" if t.get("rc", True) else ""
+
+
+def launch_cmd(t):
+    """Command to run in the window.
+
+    --continue is only safe when a conversation exists for that directory.
+    Interactive `claude --continue` with none exits immediately with
+    "No conversation found to continue" -- unlike `claude -p --continue`,
+    which quietly starts fresh.
+    """
+    name, repo = t["name"], t["cwd"]
+    if t.get("worktree"):
+        wt = worktree_path(repo, name)
+        if os.path.isdir(wt):
+            cont = " --continue" if has_history(wt) else ""
+            return f"cd {sq(wt)} && claude{rc_flag(t)}{cont}"
+        # The worktree directory is missing, but a transcript for that path can
+        # still exist -- e.g. the worktree was removed to rewrite history. Do
+        # not assume "no directory" means "no history", or the task silently
+        # comes back as a blank session and the old conversation looks lost.
+        cont = " --continue" if has_history(wt) else ""
+        return (f"cd {sq(repo)} && claude{rc_flag(t)} "
+                f"--worktree {sq(name)}{cont}")
+    cont = " --continue" if has_history(repo) else ""
+    return f"cd {sq(repo)} && claude{rc_flag(t)}{cont}"
+
+
+def sq(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def start_window(t, existing):
+    """Create the window with the command as its process.
+
+    send-keys into a freshly created window races the shell's startup: the
+    text lands in the input buffer and can be replayed, running it twice.
+    Trailing `exec bash -l` keeps the window alive after Claude exits so the
+    supervisor can see a bare shell and restart it.
+    """
+    name = t["name"]
+    cwd = t["cwd"] if os.path.isdir(t["cwd"]) else HOME
+    inner = launch_cmd(t) + "; exec bash -l"
+    sh("tmux", "new-window", "-d", "-t", SESSION, "-n", name, "-c", cwd,
+       "bash", "-lc", inner)
+
+
+def reconcile(verbose=False):
+    d = load()
+    tasks = [t for t in d["tasks"] if t.get("enabled", True)]
+    ensure_server()
+    existing = windows()
+    acted = []
+    for t in tasks:
+        name = t["name"]
+        if not os.path.isdir(t["cwd"]):
+            acted.append(f"{name}: SKIP (missing dir {t['cwd']})")
+            continue
+        if name not in existing:
+            start_window(t, existing)
+            acted.append(f"{name}: created")
+        elif not existing[name]:
+            sh("tmux", "send-keys", "-t", f"{SESSION}:{name}", launch_cmd(t), "Enter")
+            acted.append(f"{name}: restarted (had exited)")
+    if verbose:
+        print("\n".join(f"  {a}" for a in acted) if acted else "  all tasks healthy")
+    return acted
+
+
+def cmd_add(args):
+    if len(args) < 2:
+        sys.exit(f"usage: {PROG} add <name> <repo-dir> [--no-worktree]")
+    name, repo = args[0], os.path.abspath(os.path.expanduser(args[1]))
+    if not valid_name(name):
+        sys.exit("name must be 1-40 chars of letters, digits, dot, dash, underscore")
+    if not os.path.isdir(repo):
+        sys.exit(f"no such directory: {repo}")
+    wt = "--no-worktree" not in args
+    rc = "--no-rc" not in args
+    if wt and sh("git", "-C", repo, "rev-parse", "--git-dir").returncode != 0:
+        sys.exit(f"not a git repo (use --no-worktree): {repo}")
+    if wt and not trusted(repo):
+        sys.exit(f"{repo} is not trusted by Claude Code.\nRun:  trust {repo}")
+    d = load()
+    # Two non-worktree tasks in one directory both --continue the most recent
+    # conversation there, so they land on the SAME session and fight over it.
+    # Worktree tasks are fine: each gets its own checkout.
+    if not wt:
+        clash = next((t for t in d["tasks"]
+                      if t["name"] != name and not t.get("worktree")
+                      and os.path.realpath(t["cwd"]) == os.path.realpath(repo)), None)
+        if clash:
+            sys.exit(f"task '{clash['name']}' already uses {repo}.\n"
+                     f"Two --no-worktree tasks in one directory resume the same "
+                     f"conversation and collide.\nGive this one its own directory, "
+                     f"or drop --no-worktree to get a git worktree.")
+    d["tasks"] = [t for t in d["tasks"] if t["name"] != name]
+    d["tasks"].append({"name": name, "cwd": repo, "worktree": wt,
+                       "enabled": True, "rc": rc})
+    save(d)
+    print(f"added task '{name}' -> {repo}"
+          + ("" if wt else " (no worktree)") + ("" if rc else " (no remote control)"))
+    reconcile(verbose=True)
+
+
+def trusted(path):
+    try:
+        with open(os.path.join(HOME, ".claude.json")) as f:
+            d = json.load(f)
+        return bool(d.get("projects", {}).get(path, {}).get("hasTrustDialogAccepted"))
+    except Exception:
+        return False
+
+
+def cmd_rm(args):
+    if not args:
+        sys.exit(f"usage: {PROG} rm <name>")
+    name = args[0]
+    d = load()
+    before = len(d["tasks"])
+    d["tasks"] = [t for t in d["tasks"] if t["name"] != name]
+    if len(d["tasks"]) == before:
+        sys.exit(f"no task named '{name}'")
+    save(d)
+    sh("tmux", "kill-window", "-t", f"{SESSION}:{name}")
+    print(f"removed '{name}' and closed its window")
+
+
+def cmd_ls(args):
+    d = load()
+    live = windows()
+    if not d["tasks"]:
+        print(f"  no tasks registered.  {PROG} add <name> <repo-dir>")
+        return
+    print(f"  {'task':<22} {'state':<12} {'rc':<8} {'where'}")
+    for t in d["tasks"]:
+        name = t["name"]
+        if not t.get("enabled", True):
+            state = "disabled"
+        elif name not in live:
+            state = "down"
+        elif not live[name]:
+            state = "exited"
+        else:
+            state = "running"
+        if not t.get("rc", True):
+            rc = "off"
+        else:
+            rc = rc_state(name) if state == "running" else "-"
+        where = t["cwd"].replace(HOME, "~")
+        if t.get("worktree"):
+            where += f"  [worktree {name}]"
+        print(f"  {name:<22} {state:<12} {rc:<8} {where}")
+
+
+def cmd_enable(args, on=True):
+    if not args:
+        sys.exit("usage: %s %s <name>" % (PROG, "start" if on else "stop"))
+    name = args[0]
+    d = load()
+    for t in d["tasks"]:
+        if t["name"] == name:
+            t["enabled"] = on
+            save(d)
+            if on:
+                reconcile(verbose=True)
+            else:
+                sh("tmux", "send-keys", "-t", f"{SESSION}:{name}", "C-c")
+                time.sleep(1)
+                sh("tmux", "kill-window", "-t", f"{SESSION}:{name}")
+                print(f"stopped '{name}'")
+            return
+    sys.exit(f"no task named '{name}'")
+
+
+def cmd_new(args):
+    """Register a dated task: Task-YYYY-MM-DD, suffixed if one already exists.
+
+    Its directory defaults to a matching folder under CLAUDE_TASKS_ROOT, so two
+    dated tasks never share a directory (which would make them resume the same
+    conversation).
+    """
+    root = os.environ.get("CLAUDE_TASKS_ROOT") or os.path.join(HOME, "work")
+    base = "Task-" + time.strftime("%Y-%m-%d")
+    have = {t["name"] for t in load()["tasks"]}
+    name, i = base, 2
+    while name in have:
+        name = f"{base}-{i}"; i += 1
+    if args and not args[0].startswith("-"):
+        target = os.path.abspath(os.path.expanduser(args[0]))
+        extra = args[1:]
+    else:
+        target = os.path.join(root, name)
+        os.makedirs(target, exist_ok=True)
+        extra = args
+    is_repo = sh("git", "-C", target, "rev-parse", "--git-dir").returncode == 0
+    cmd_add([name, target] + (extra if is_repo and "--no-worktree" not in extra
+                              else extra + ["--no-worktree"]))
+
+
+def cmd_revive(args):
+    """Register a task for every conversation touched in the last N days."""
+    days = float(args[0]) if args else 7.0
+    cutoff = time.time() - days * 86400
+    seen = {}
+    for f in glob.glob(os.path.join(HOME, ".claude", "projects", "*", "*.jsonl")):
+        st = os.stat(f)
+        if st.st_mtime < cutoff:
+            continue
+        cwd = None
+        try:
+            with open(f) as fh:
+                for line in fh:
+                    try:
+                        ev = json.loads(line)
+                    except Exception:
+                        continue
+                    if ev.get("cwd"):
+                        cwd = ev["cwd"]
+                        break
+        except Exception:
+            pass
+        if not cwd or not os.path.isdir(cwd):
+            continue
+        # keep the most recently touched conversation per directory
+        if cwd not in seen or st.st_mtime > seen[cwd][0]:
+            seen[cwd] = (st.st_mtime, f)
+    if not seen:
+        print(f"  no conversations in the last {days:g} days with a surviving directory")
+        return
+    d = load()
+    have = {t["name"] for t in d["tasks"]}
+    # a directory already covered by a task is not a separate task
+    registered_dirs = set()
+    for t in d["tasks"]:
+        registered_dirs.add(os.path.realpath(t["cwd"]))
+        if t.get("worktree"):
+            registered_dirs.add(os.path.realpath(worktree_path(t["cwd"], t["name"])))
+    added = skipped = 0
+    added = []
+    skipped = []
+    for cwd, (mt, f) in sorted(seen.items(), key=lambda kv: -kv[1][0]):
+        if os.path.realpath(cwd) in registered_dirs:
+            skipped.append(cwd)
+            continue
+        base = os.path.basename(cwd.rstrip("/")) or "root"
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", base)[:40]
+        n, i = name, 2
+        while n in have:
+            n = f"{name}-{i}"; i += 1
+        have.add(n)
+        d["tasks"].append({"name": n, "cwd": cwd, "worktree": False, "enabled": True})
+        added.append((n, cwd, time.strftime("%d %b %H:%M", time.localtime(mt))))
+    save(d)
+    if skipped:
+        print(f"  {len(skipped)} directory(ies) already covered by an existing task - skipped")
+    if not added:
+        print("  nothing new to register")
+        return
+    print(f"  registered {len(added)} task(s) from the last {days:g} days:")
+    for n, cwd, when in added:
+        print(f"    {n:<22} {when}   {cwd.replace(HOME,'~')}")
+    reconcile(verbose=True)
+
+
+USAGE = f"""usage:
+  {PROG} new [dir]                   register a dated task (Task-YYYY-MM-DD)
+  {PROG} ls                          registered tasks and whether each is running
+  {PROG} add <name> <repo> [--no-worktree] [--no-rc]
+  {PROG} rm <name>
+  {PROG} stop <name> | {PROG} start <name>
+  {PROG} revive [days]               register a task per conversation from the last N days (default 7)
+  {PROG} reconnect <name>            retry Remote Control on a session showing FAILED
+  {PROG} sync                        reconcile now (the timer does this every 2 min)
+"""
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(USAGE); sys.exit(1)
+    c, rest = sys.argv[1], sys.argv[2:]
+    if c == "ls": cmd_ls(rest)
+    elif c == "add": cmd_add(rest)
+    elif c == "rm": cmd_rm(rest)
+    elif c == "start": cmd_enable(rest, True)
+    elif c == "stop": cmd_enable(rest, False)
+    elif c == "new": cmd_new(rest)
+    elif c == "reconnect": cmd_reconnect(rest)
+    elif c == "revive": cmd_revive(rest)
+    elif c in ("sync", "reconcile"): reconcile(verbose=True)
+    else:
+        print(USAGE); sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

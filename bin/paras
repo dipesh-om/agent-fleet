@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# paras — what is running in parallel right now
+echo "== tmux windows =="
+tmux list-windows -t main -F '  #{window_index}: #{window_name}#{?window_active, (active),}' 2>/dev/null || echo "  no 'main' session"
+echo
+echo "== background agents =="
+claude agents 2>/dev/null || true
+echo
+echo "== worktrees =="
+for d in ${CLAUDE_TASKS_ROOT:-$HOME/work}/*/; do
+  [ -d "$d/.git" ] || continue
+  echo "  $(basename "$d"):"
+  git -C "$d" worktree list 2>/dev/null | sed 's/^/    /'
+done

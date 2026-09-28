@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Attach the persistent 'main' tmux session, creating it if needed.
+# Window 'claude' runs Claude Code with Remote Control so it shows up
+# in the Claude mobile app (plain `claude` does NOT register).
+if ! tmux has-session -t main 2>/dev/null; then
+  tmux new-session -d -s main
+  tmux new-window -t main -n claude -c "$HOME/work"
+  tmux send-keys -t main:claude 'claude --remote-control --continue' Enter
+fi
+exec tmux attach -t main

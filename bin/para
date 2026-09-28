@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# para <repo> <task-name>
+#   Launch a Remote Control session named <task-name>, in its own git worktree,
+#   in its own tmux window of session 'main'.
+#
+#   The worktree matters: two Claude sessions sharing one working tree will
+#   overwrite each other's edits and trip over each other's git commands.
+set -euo pipefail
+
+usage() { echo "usage: para <repo-dir> <task-name>   (e.g. para ${CLAUDE_TASKS_ROOT:-$HOME/work}/<repo> <task-name>)"; exit 1; }
+[ $# -eq 2 ] || usage
+
+REPO=$(cd "$1" 2>/dev/null && pwd) || { echo "no such directory: $1"; exit 1; }
+TASK="$2"
+git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $REPO"; exit 1; }
+
+if ! python3 -c "
+import json,os,sys
+d=json.load(open(os.path.expanduser('~/.claude.json')))
+sys.exit(0 if d.get('projects',{}).get(sys.argv[1],{}).get('hasTrustDialogAccepted') else 1)
+" "$REPO" 2>/dev/null; then
+  echo "'$REPO' is not trusted by Claude Code, so --worktree will fail."
+  echo "Fix:  trust '$REPO'     then re-run this command."
+  exit 1
+fi
+
+tmux has-session -t main 2>/dev/null || tmux new-session -d -s main
+
+if tmux list-windows -t main -F '#{window_name}' | grep -qx "$TASK"; then
+  echo "window '$TASK' already exists — switching to it"
+  tmux select-window -t "main:$TASK"
+else
+  tmux new-window -t main -n "$TASK" -c "$REPO"
+  tmux send-keys -t "main:$TASK" "claude --remote-control '$TASK' --worktree '$TASK' --continue" Enter
+  echo "launched '$TASK' in $REPO"
+fi
+
+# Only attach when a human is driving a terminal. When Claude runs this from
+# inside a session (its Bash tool has no TTY), just report and return.
+if [ -t 1 ] && [ -z "${TMUX:-}" ]; then
+  tmux attach -t main
+else
+  echo "session '$TASK' is starting; it will appear in the Claude app shortly"
+fi

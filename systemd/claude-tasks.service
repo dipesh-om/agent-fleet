@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile Claude Code task sessions
+
+[Service]
+Type=oneshot
+# Deliberately no RemainAfterExit: it makes `systemctl start` a no-op once the
+# unit is active, and stops the timer ever re-triggering it.
+ExecStart=%h/.local/bin/ct-sync
+
+[Install]
+WantedBy=default.target
