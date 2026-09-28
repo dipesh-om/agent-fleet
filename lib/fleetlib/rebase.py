@@ -18,9 +18,9 @@ class RebaseError(Exception):
     pass
 
 
-def _run(cwd, *args, env=None):
+def _run(cwd, *args, env=None, text=True):
     e = dict(os.environ, **(env or {}))
-    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True,
+    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=text,
                           stdin=subprocess.DEVNULL, env=e)
 
 
@@ -68,28 +68,28 @@ def owner_of(p, branch, path):
 
 def _resolve_notes(wt, path):
     """Keep both sides of a conflicted notes file (merge-file --union over stages 1/2/3)."""
-    stages = []
+    stages = []  # bytes end to end: no decoding, CRLF and odd encodings stay as they are
     for n in (1, 2, 3):
-        r = _run(wt, "show", f":{n}:{path}")
+        r = _run(wt, "show", f":{n}:{path}", text=False)
         if r.returncode != 0:
             if n == 1:  # added on both sides: no common ancestor
-                stages.append("")
+                stages.append(b"")
                 continue
             return False
         stages.append(r.stdout)
     tmp = tempfile.mkdtemp(prefix="fleet-merge-")
     try:
         files = []
-        for name, text in zip(("base", "ours", "theirs"), stages):
+        for name, data in zip(("base", "ours", "theirs"), stages):
             fp = os.path.join(tmp, name)
-            with open(fp, "w") as f:
-                f.write(text)
+            with open(fp, "wb") as f:
+                f.write(data)
             files.append(fp)
         r = subprocess.run(["git", "merge-file", "--union", "-p", files[1], files[0], files[2]],
-                           capture_output=True, text=True)
+                           capture_output=True)
         if r.returncode < 0 or r.returncode > 127:
             return False
-        with open(os.path.join(wt, path), "w") as f:
+        with open(os.path.join(wt, path), "wb") as f:
             f.write(r.stdout)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -97,23 +97,29 @@ def _resolve_notes(wt, path):
 
 
 def _do_rebase(p, wt, branch):
+    notes = {os.path.normpath(n) for n in p.notes}
+    try:
+        _resolve_stops(p, wt, branch, notes)
+    except BaseException:
+        _run(wt, "rebase", "--abort")  # never leave a rebase in progress, whatever went wrong
+        raise
+
+
+def _resolve_stops(p, wt, branch, notes):
     r = _run(wt, "rebase", f"origin/{p.base}")
     for _ in range(MAX_STOPS):
         if r.returncode == 0:
             return
         conflicted = _out(wt, "diff", "--name-only", "--diff-filter=U").splitlines()
-        bad = [f for f in conflicted if f not in p.notes]
+        bad = [f for f in conflicted if os.path.normpath(f) not in notes]
         if not conflicted or bad:
-            _run(wt, "rebase", "--abort")
             if bad:
                 raise RebaseError(f"conflict in {bad[0]} (owned by {owner_of(p, branch, bad[0])})")
             raise RebaseError("rebase failed: " + " ".join(_tail(r.stderr or r.stdout, 3)))
         for f in conflicted:
             if not _resolve_notes(wt, f):
-                _run(wt, "rebase", "--abort")
                 raise RebaseError(f"conflict in {f} (owned by {owner_of(p, branch, f)})")
         r = _run(wt, "rebase", "--continue", env={"GIT_EDITOR": "true"})
-    _run(wt, "rebase", "--abort")
     raise RebaseError("rebase did not finish")
 
 
@@ -138,6 +144,9 @@ def _rebase_dir():
 def _rebase(p, branch, lines):
     if branch == p.base or branch in PROTECTED:
         raise RebaseError(f"refusing to rebase {branch}: it is a base branch")
+    track = next((t for t in p.tracks.values() if t.branch == branch), None)
+    if track is None:
+        raise RebaseError(f"{branch} is not a track branch of {p.name}")
     who = running_track(p, branch)
     if who:
         raise RebaseError(f"{who} is running — tell it to rebase instead")
@@ -145,12 +154,15 @@ def _rebase(p, branch, lines):
     r = _run(repo, "fetch", "origin")
     if r.returncode != 0:
         raise RebaseError("git fetch origin: " + (r.stderr or r.stdout).strip())
-    lease = _out(repo, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
+    r = _run(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
+    if r.returncode != 0:
+        raise RebaseError(f"{branch} is not on origin")
+    lease = r.stdout.strip()
     _out(repo, "rev-parse", "--verify", f"refs/remotes/origin/{p.base}")
 
-    track = next((t for t in p.tracks.values() if t.branch == branch), None)
-    wt = project.worktree_path(p, track) if track else None
+    wt = project.worktree_path(p, track)
     tmp = None
+    old_tip = None
     try:
         if wt and os.path.realpath(wt) in gitops.worktrees(repo):
             if _out(wt, "status", "--porcelain"):
@@ -160,13 +172,19 @@ def _rebase(p, branch, lines):
                 raise RebaseError(f"{wt} is on '{head or 'a detached HEAD'}', not {branch}")
             if _run(wt, "merge-base", "--is-ancestor", lease, "HEAD").returncode != 0:
                 raise RebaseError(f"{branch} in {wt} is behind origin (or has diverged); update it first")
+            old_tip = _out(wt, "rev-parse", "HEAD")
         else:
             tmp = tempfile.mkdtemp(prefix="w-", dir=_rebase_dir())
             wt = os.path.join(tmp, "wt")
             _out(repo, "worktree", "add", "--detach", wt, lease)
         _do_rebase(p, wt, branch)
-        _checks(p, wt)
-        push_lease(wt, p.base, branch, lease)
+        try:
+            _checks(p, wt)
+            push_lease(wt, p.base, branch, lease)
+        except RebaseError as e:
+            if old_tip and _run(wt, "reset", "--hard", old_tip).returncode == 0:
+                raise RebaseError(f"{e}\nlocal branch restored to {old_tip}") from e
+            raise
         lines.append(f"rebased {branch} onto origin/{p.base} and pushed")
     finally:
         if tmp:
@@ -182,4 +200,6 @@ def rebase(p, branch):
         _rebase(p, branch, lines)
     except (RebaseError, gitops.GitError) as e:
         return False, str(e).splitlines() or ["failed"]
+    except Exception as e:  # report, never a traceback
+        return False, [f"unexpected error: {e!r}"]
     return True, lines

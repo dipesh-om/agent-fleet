@@ -11,6 +11,7 @@ base: base
 {extra}tracks:
   api: {{ branch: base-api, brief: briefs/api.md }}
   types: {{ branch: base-types, brief: briefs/types.md }}
+  web: {{ branch: feat/x, brief: briefs/web.md }}
 """
 
 
@@ -123,7 +124,14 @@ class RebaseTests(FleetTestCase):
         self.assertIn("conflict in src/a.py (owned by unknown)", "\n".join(lines))
 
     def test_mixed_conflict_is_not_treated_as_notes(self):
-        self.branch("base-api", ("src/a.py", "one-api\ntwo\nthree\n"), ("docs/NOTES.md", "top\nmid-api\nend\n"))
+        git(self.repo, "checkout", "-q", "-B", "base-api", "base")
+        for path, text in (("src/a.py", "one-api\ntwo\nthree\n"), ("docs/NOTES.md", "top\nmid-api\nend\n")):
+            with open(os.path.join(self.repo, path), "w") as fh:
+                fh.write(text)
+        git(self.repo, "commit", "-q", "-am", "one commit, both files")
+        git(self.repo, "push", "-q", "origin", "base-api")
+        git(self.repo, "checkout", "-q", "base")
+        git(self.repo, "branch", "-q", "-D", "base-api")
         self.advance_base("src/a.py", "one-base\ntwo\nthree\n")
         self.advance_base("docs/NOTES.md", "top\nmid-base\nend\n")
         before = self.origin("base-api")
@@ -263,3 +271,144 @@ class RebaseTests(FleetTestCase):
         self.assertTrue(self.contains("base-api", "base"))
         r = self.fleet.run(["fleet-rebase"])
         self.assertEqual(r.returncode, 1)
+
+    # ---- fix round 1 ----
+
+    def commit_bytes(self, path, data, msg):
+        with open(os.path.join(self.repo, path), "wb") as fh:
+            fh.write(data)
+        git(self.repo, "add", "--", path)
+        git(self.repo, "commit", "-q", "-m", msg)
+
+    def no_rebase_state(self, wt):
+        for d in ("rebase-merge", "rebase-apply"):
+            gp = git(wt, "rev-parse", "--git-path", d).stdout.strip()
+            self.assertFalse(os.path.exists(gp if os.path.isabs(gp) else os.path.join(wt, gp)), d)
+
+    def notes_worktree(self, base_data, api_data, new_base_data):
+        self.commit_bytes("docs/NOTES.md", base_data, "crlf notes")
+        git(self.repo, "push", "-q", "origin", "base")
+        git(self.repo, "checkout", "-q", "-B", "base-api", "base")
+        self.commit_bytes("docs/NOTES.md", api_data, "api notes")
+        git(self.repo, "push", "-q", "origin", "base-api")
+        git(self.repo, "checkout", "-q", "base")
+        git(self.repo, "branch", "-q", "-D", "base-api")
+        self.commit_bytes("docs/NOTES.md", new_base_data, "base notes")
+        git(self.repo, "push", "-q", "origin", "base")
+        p = self.project("notes: [./docs/NOTES.md]\n")
+        wt, _ = gitops.ensure_worktree(p, p.tracks["api"])
+        return p, wt, git(wt, "rev-parse", "HEAD").stdout.strip()
+
+    def test_odd_bytes_and_crlf_notes_survive_union(self):
+        p, wt, tip = self.notes_worktree(b"top\r\nmid\r\nend\r\n", b"top\r\nmid-api \xe9\r\nend\r\n",
+                                         b"top\r\nmid-base\r\nend\r\n")
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertNotIn("Traceback", "\n".join(lines))
+        self.no_rebase_state(wt)
+        self.assertTrue(ok, lines)
+        data = subprocess.run(["git", "-C", self.g.origin, "show", "base-api:docs/NOTES.md"],
+                              capture_output=True, check=True).stdout
+        self.assertIn(b"mid-api \xe9\r\n", data)
+        self.assertIn(b"mid-base\r\n", data)
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+
+    def test_modify_delete_notes_conflict_aborts_cleanly(self):
+        self.branch("base-api", ("docs/NOTES.md", "top\nmid-api\nend\n"))
+        git(self.repo, "rm", "-q", "docs/NOTES.md")
+        git(self.repo, "commit", "-q", "-m", "drop notes")
+        git(self.repo, "push", "-q", "origin", "base")
+        p = self.project("notes: [docs/NOTES.md]\n")
+        wt, _ = gitops.ensure_worktree(p, p.tracks["api"])
+        tip = git(wt, "rev-parse", "HEAD").stdout.strip()
+        before = self.origin("base-api")
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn("conflict in docs/NOTES.md", "\n".join(lines))
+        self.no_rebase_state(wt)
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertEqual(self.origin("base-api"), before)
+
+    def test_unexpected_error_in_conflict_loop_aborts_the_rebase(self):
+        p, wt, tip = self.notes_worktree(b"top\nmid\nend\nfoot\n", b"top\nmid-api\nend\nfoot\n", b"top\nmid-base\nend\nfoot\n")
+        real = rebase._resolve_notes
+
+        def boom(*a):
+            raise RuntimeError("kaboom")
+        rebase._resolve_notes = boom
+        self.addCleanup(setattr, rebase, "_resolve_notes", real)
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn("kaboom", "\n".join(lines))
+        self.no_rebase_state(wt)
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+
+    def test_failing_check_restores_track_worktree(self):
+        self.branch("base-api", ("feature.txt", "x\n"))
+        self.advance_base("other.txt", "y\n")
+        p = self.project("checks: ['exit 1']\n")
+        wt, _ = gitops.ensure_worktree(p, p.tracks["api"])
+        tip = git(wt, "rev-parse", "HEAD").stdout.strip()
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn(f"local branch restored to {tip}", "\n".join(lines))
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertFalse(os.path.exists(os.path.join(wt, "other.txt")))
+        self.assertEqual(git(wt, "status", "--porcelain").stdout, "")
+
+    def test_lease_rejected_restores_track_worktree(self):
+        self.branch("base-api", ("feature.txt", "x\n"))
+        self.advance_base("other.txt", "y\n")
+        other = self.other_clone()
+        git(other, "checkout", "-q", "base-api")
+        theirs = commit_file(other, "theirs.txt", "z\n", "someone else pushed")
+        script = os.path.join(self.fleet.home, "sneaky.sh")
+        with open(script, "w") as f:
+            f.write(f"git -C '{other}' push -q origin base-api && git fetch -q origin\n")
+        os.chmod(script, os.stat(script).st_mode | stat.S_IXUSR)
+        p = self.project(f"checks: ['{script}']\n")
+        wt, _ = gitops.ensure_worktree(p, p.tracks["api"])
+        tip = git(wt, "rev-parse", "HEAD").stdout.strip()
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn(f"local branch restored to {tip}", "\n".join(lines))
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertFalse(os.path.exists(os.path.join(wt, "other.txt")))
+        self.assertEqual(self.origin("base-api"), theirs)
+
+    def test_branch_missing_on_origin(self):
+        ok, lines = rebase.rebase(self.project(), "base-api")
+        self.assertFalse(ok)
+        self.assertIn("base-api is not on origin", "\n".join(lines))
+
+    def test_non_track_branch_is_refused(self):
+        self.branch("scratch", ("feature.txt", "x\n"))
+        before = self.origin("scratch")
+        ok, lines = rebase.rebase(self.project(), "scratch")
+        self.assertFalse(ok)
+        self.assertIn("scratch is not a track branch of myapp", "\n".join(lines))
+        self.assertEqual(self.origin("scratch"), before)
+
+    def test_branch_name_with_slash(self):
+        self.branch("feat/x", ("feature.txt", "x\n"))
+        self.advance_base("other.txt", "y\n")
+        ok, lines = rebase.rebase(self.project(), "feat/x")
+        self.assertTrue(ok, lines)
+        self.assertTrue(self.contains("feat/x", "base"))
+        self.assertNoTempLeft()
+
+    def test_cli_project_inference(self):
+        self.branch("base-api", ("feature.txt", "x\n"))
+        self.advance_base("other.txt", "y\n")
+        r = self.fleet.run(["fleet-rebase", "base-api"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("pass --project", r.stderr)
+        self.project()
+        d = os.path.join(self.fleet.home, "fleet", "second")
+        os.makedirs(d)
+        with open(os.path.join(d, "fleet.yaml"), "w") as f:
+            f.write(YAML.format(repo=self.repo, extra=""))
+        r = self.fleet.run(["fleet-rebase", "base-api"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("several projects", r.stderr)
+        r = self.fleet.run(["fleet-rebase", "base-api", "--project", "second"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
