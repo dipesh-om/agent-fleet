@@ -14,10 +14,12 @@ DEAD_SUB_SILENT = 1800
 ASKING_IDLE = 120     # 2 min
 QUOTE_MAX = 160
 
+# The session must be waiting on an AGENT (a bare "task" is too loose); fenced code is stripped first.
 WAITING_RE = re.compile(
-    r"waiting (on|for) .*(agent|subagent|task)|(agent|subagent) .*(still )?running", re.I)
+    r"\bwaiting (on|for) .*\b(agent|subagent)s?\b|\b(agent|subagent)s?\b .*running", re.I)
+_FENCE_RE = re.compile(r"```.*?(```|\Z)", re.S)
 DONE_RE = re.compile(r"\b(done|finished|complete[d]?|stopped (after|at))\b|draft PR|PR #\d+", re.I)
-LIMIT_RE = re.compile(r"You've hit your .{0,40}limit")
+LIMIT_RE = re.compile(r"You['\u2019]ve hit your .{0,40}limit")
 _USAGE_LINE_RE = re.compile(r"^\s*Current (?:session|week)\b.*?(\d+)% used", re.M)
 
 
@@ -60,11 +62,11 @@ def session_conditions(name, pane, info, now):
     text = info.last_text or ""
 
     if not busy and idle_s >= STALLED_IDLE:
-        m = WAITING_RE.search(text)
+        m = WAITING_RE.search(_FENCE_RE.sub("", text))
         live = any((not s.finished) and now - s.mtime < DEAD_SUB_SILENT for s in subs)
         if m and not live:
             add("stalled", 'stalled %dm ("%s"; agent log silent since %s)'
-                % (idle_s // 60, m.group(0), _hhmm(newest)))
+                % (idle_s // 60, _tail(m.group(0)), _hhmm(newest)))
 
     if busy and now - newest >= HUNG_SILENT:
         add("hung", "hung %dm (busy, no transcript write since %s)"
@@ -79,7 +81,8 @@ def session_conditions(name, pane, info, now):
     if not busy and idle_s >= ASKING_IDLE and info.last_is_final and text.rstrip().endswith("?"):
         add("asking", 'asking: "%s"' % _tail(_last_paragraph(text)))
 
-    if not busy and info.last_is_final and DONE_RE.search(text):
+    if (not busy and info.last_is_final and not text.rstrip().endswith("?")
+            and DONE_RE.search(text)):
         add("finished", 'finished: "%s"' % _tail(_last_paragraph(text)))
 
     return out
