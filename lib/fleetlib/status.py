@@ -1,0 +1,136 @@
+"""Per-track status rows and their table."""
+import glob
+import os
+import re
+import time
+
+from . import github, supervisor, tmux, transcript
+
+# Set by the detector module: (p, track, rec, info, pane) -> state name or None.
+STATE_HOOK = None
+
+COLUMNS = (("track", "track"), ("state", "state"), ("tasks", "tasks"), ("pr", "PR"), ("last", "last"))
+_BOX = re.compile(r"^\s*- \[([ xX])\]", re.M)
+
+
+def ago(seconds) -> str:
+    s = int(seconds)
+    if s < 60:
+        return "just now"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    if s < 86400:
+        return f"{s // 3600}h ago"
+    return f"{s // 86400}d ago"
+
+
+def _plan_file(p, t):
+    wt = os.path.join(p.repo, ".claude", "worktrees", t.name)
+    if t.plan:
+        return t.plan if os.path.isabs(t.plan) else os.path.join(wt, t.plan)
+    found = glob.glob(os.path.join(wt, "docs", "**", "plans", "*.md"), recursive=True)
+    found = [f for f in found if os.path.isfile(f)]
+    return max(found, key=os.path.getmtime) if found else None
+
+
+def _tasks(p, t):
+    path = _plan_file(p, t)
+    if not path:
+        return "-"
+    try:
+        with open(path, errors="replace") as f:
+            boxes = _BOX.findall(f.read())
+    except OSError:
+        return "-"
+    if not boxes:
+        return "-"
+    return f"{sum(1 for b in boxes if b in 'xX')}/{len(boxes)}"
+
+
+def fetch_prs(p):
+    """All PRs of the project's repo, or None when gh failed."""
+    prs = github.gh_json(p.repo, "pr", "list", "--state", "all", "--limit", "200",
+                         "--json", "number,headRefName,state,isDraft")
+    if not isinstance(prs, list):
+        return None
+    return [x for x in prs if isinstance(x, dict) and isinstance(x.get("number"), int)]
+
+
+def pr_for(prs, branch):
+    """The track's PR dict: an open one if any, else the newest; None when there is none."""
+    mine = [x for x in prs if x.get("headRefName") == branch]
+    if not mine:
+        return None
+    open_ = [x for x in mine if x.get("state") == "OPEN"]
+    return max(open_ or mine, key=lambda x: x["number"])
+
+
+def _merged(prs, branch):
+    return prs is not None and any(x.get("headRefName") == branch and x.get("state") == "MERGED" for x in prs)
+
+
+def _refine(p, t, rec, info, pane):
+    hook = STATE_HOOK
+    if hook is None:
+        return None
+    try:
+        return hook(p, t.name, rec, info, pane)
+    except Exception:
+        return None
+
+
+def build_rows(p, prs, now=None):
+    now = time.time() if now is None else now
+    live = None
+    rows = []
+    for t in p.tracks.values():
+        name = f"{p.name}/{t.name}"
+        rec = supervisor.get(name)
+        row = {"track": t.name, "state": None, "tasks": _tasks(p, t), "pr": "?", "last": "-"}
+        if prs is not None:
+            pr = pr_for(prs, t.branch)
+            row["pr"] = f"#{pr['number']}" if pr else "-"
+        info = None
+        if rec is not None and rec.get("cwd") and rec.get("session_id"):
+            info = transcript.read(rec["cwd"], rec["session_id"])
+            if info.exists and info.mtime:
+                row["last"] = ago(now - info.mtime)
+        if rec is None:
+            pending = [a for a in t.after if not _merged(prs, p.tracks[a].branch)]
+            if pending:
+                row["state"] = "waiting"
+                row["last"] = "after: " + ", ".join(pending)
+            else:
+                row["state"] = "down"
+        elif not rec.get("enabled", True):
+            row["state"] = "stopped"
+        else:
+            if live is None:
+                live = tmux.windows()
+            if name not in live:
+                row["state"] = "down"
+            elif not live[name]:
+                row["state"] = "exited"
+            else:
+                pane = tmux.capture(name) if STATE_HOOK is not None else ""
+                row["state"] = _refine(p, t, rec, info, pane) or "running"
+        rows.append(row)
+    return rows
+
+
+def track_rows(p, now=None) -> list:
+    return build_rows(p, fetch_prs(p), now)
+
+
+def format_table(rows) -> str:
+    cols = [(k, h) for k, h in COLUMNS]
+    widths = {k: max([len(h)] + [len(str(r.get(k, ""))) for r in rows]) for k, h in cols}
+    lines = []
+    for cells in [{k: h for k, h in cols}] + rows:
+        lines.append("  ".join(str(cells.get(k, "")).ljust(widths[k]) for k, _ in cols).rstrip())
+    return "\n".join(lines)
+
+
+def trim(text, limit=200):
+    s = " ".join((text or "").split())
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"

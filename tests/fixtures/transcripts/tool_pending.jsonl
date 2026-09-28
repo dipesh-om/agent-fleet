@@ -1,0 +1,4 @@
+{"type":"user","message":{"role":"user","content":"Read and follow your brief: /x/briefs/api.md"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Running the tests now."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"stop_reason":"tool_use"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"stop_reason":null}}
+{"type":"system","subtype":"x"}

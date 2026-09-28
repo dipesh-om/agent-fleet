@@ -174,8 +174,8 @@ class CliTests(FleetTestCase):
         r = self.fleet.run(["fleet", "--help"])
         self.assertIn("set-model", r.stdout)
         r = self.fleet.run(["fleet", "set-model"])
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("fleet set-model: not available yet", r.stdout)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("usage: fleet set-model", r.stderr)
 
     def test_cli_unknown_and_unavailable(self):
         r = self.fleet.run(["fleet", "frobnicate"])
