@@ -258,9 +258,9 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
   - `parse_usage(text: str) -> int|None` — max of `(\d+)% used` across the `Current session` / `Current week` lines; `None` when none.
 - Pane fixtures are made-up (no real paths); `usage.txt` mirrors the observed format: `Current session: 54% used · resets …` and `Current week (all models): 25% used · resets …`.
 
-- [ ] **Step 1: Failing tests** — each fixture → exactly its condition (stalled pane + transcript idle 45 min waiting text + no live subagent → `stalled`; same with a live subagent → nothing); busy pane + transcript silent 31 min → `hung`, 29 min → nothing; asking 3 min → `asking`, 1 min → nothing; `idle_done` → `finished`; limit pane → `limit`; missing transcript → `[]` (Review Focus 4); `parse_usage(usage.txt) == 54`, garbage → `None`.
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: session, limit and usage detectors`
+- [x] **Step 1: Failing tests** — each fixture → exactly its condition (stalled pane + transcript idle 45 min waiting text + no live subagent → `stalled`; same with a live subagent → nothing); busy pane + transcript silent 31 min → `hung`, 29 min → nothing; asking 3 min → `asking`, 1 min → nothing; `idle_done` → `finished`; limit pane → `limit`; missing transcript → `[]` (Review Focus 4); `parse_usage(usage.txt) == 54`, garbage → `None`.
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: session, limit and usage detectors`
 
 ### Task 9: Tick state, events, caps, GitHub diff, clock
 
@@ -429,3 +429,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 5 - 4166c67, 4324131 - review: fixes - several-projects scoping error, unknown merge state, (status,line) result, prune hint; trust check before setup (ruling)
 - Task 6 - 62d33d6, 9ef3592 - review: fixes - last_is_final on user input, harness temp-HOME cleanup, quoted yaml keys, reviewer set-model rewrites brief markers (ruling)
 - Task 7 - a4011e5, cdd56f7 - review: fixes - project-name validation, briefs saved in the project folder, claude-missing check; NAME_RE trailing-newline minor deferred
+- Task 8 - a609267, 90ba85c - review: fixes - finished no longer co-fires with asking, WAITING_RE tightened (ruling), TZ-safe tests; merged from worktree by cherry-pick
