@@ -14,8 +14,10 @@ absolute path), NOT the code repo, even though your session runs in the repo roo
 1. Read the spec and every plan document it references.
 2. Propose tracks that can run in parallel without editing the same files, their `after`
    dependencies and a merge order. Show the proposal and ASK before writing anything.
-3. After the human agrees, write `<projects>/<project>/fleet.yaml` and one brief per track in
-   `<projects>/<project>/briefs/`. Write nothing into the code repo.
+3. Before writing `fleet.yaml`, show the human the exact proposed `fleet.yaml` text, and point out
+   `mode`, every `setup` command and every `checks` command: they run as shell commands on this
+   machine. Write only after an explicit yes to that text. Then write `<projects>/<project>/fleet.yaml`
+   and one brief per track in `<projects>/<project>/briefs/`. Write nothing into the code repo.
 4. STOP. Tell the human to review the files and run `fleet launch`. Nothing launches until
    `fleet launch`. Do not launch, merge or push anything yourself.
 
@@ -45,6 +47,8 @@ the path). Keys:
   `apps/*/.env*`. Take these from the spec; ask if unsure.
 - `tracks`: per track `branch`, `brief: briefs/<track>.md` (relative to the project folder), optional `after`, `stopAfter`,
   `setup` (must be safe to run again), `plan`.
+- `mode`: leave it out (the default is `auto`); use `acceptEdits`, `plan` or `manual` only if the
+  human asks. Never `bypassPermissions` or `dontAsk`: fleet refuses them unless the human enabled them.
 - `defaults`: keep the default models. The controller and implementers run on Sonnet, the
   reviewer on Opus.
 

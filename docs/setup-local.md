@@ -44,7 +44,11 @@ unattended:
   queued records) that the detectors and delivery check read;
 - that the tmux pane command is `claude` (`comm` is `claude`), which is how a
   running session is told from a shell;
-- that `--permission-mode auto` is accepted by your Claude Code version;
+- that `--permission-mode auto` is accepted by your Claude Code version. fleet.yaml `mode` is limited
+  to `auto`, `acceptEdits`, `plan` and `manual`; `bypassPermissions` and `dontAsk` (no prompts at all)
+  are refused unless `allow_unsafe_modes: true` is set in `~/.config/fleet/config.yaml`. A track's
+  `setup` and the project's `checks` run as shell commands: `fleet launch` prints them the first time
+  and whenever they change, so read them;
 - that the session id stays the same after `/clear`, so a pinned session can be resumed.
 
 If one of these differs, the affected detector or nudge fails safe (does nothing),

@@ -190,6 +190,21 @@ class LaunchTests(FleetTestCase):
         with open(os.path.join(self.repo, ".claude", "worktrees", "types", ".env-probe")) as f:
             self.assertEqual(f.read().strip(), "types 100")
 
+    def test_setup_lines_are_printed_when_fleet_yaml_changed(self):
+        d = self.project(api_extra="    setup: echo one\n", head="checks: [make check]\n")
+        self.nothing_merged()
+        r = self.fleet_run("api")
+        self.assertIn("setup for api: echo one", r.stdout.splitlines())
+        self.assertIn("checks for myapp: make check", r.stdout.splitlines())
+        self.fleet.run(["fleet", "stop", "myapp/api"])
+        r = self.fleet_run("api")
+        self.assertNotIn("setup for api", r.stdout)
+        self.project(api_extra="    setup: echo two\n", head="checks: [make check]\n")
+        self.fleet.run(["fleet", "stop", "myapp/api"])
+        r = self.fleet_run("api")
+        self.assertIn("setup for api: echo two", r.stdout.splitlines())
+        self.assertNotIn("echo one", r.stdout)
+
     def test_relaunch_is_idempotent(self):
         self.project()
         self.nothing_merged()

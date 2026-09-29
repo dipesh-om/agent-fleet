@@ -185,8 +185,8 @@ class ProjectTests(FleetTestCase):
         self.assertIn("broken", buf.getvalue())
 
     def test_mode_compact_plan_notes(self):
-        p = self.edit("mode: auto, models", "mode: review, models").tracks
-        self.assertEqual(p["api"].mode, "review")
+        p = self.edit("mode: auto, models", "mode: acceptEdits, models").tracks
+        self.assertEqual(p["api"].mode, "acceptEdits")
         p = self.edit("compactAt: 50 }", "compactAt: 40 }").tracks
         self.assertEqual(p["api"].compact_at, 40)
         p = self.edit("model: opus }", "model: opus, compactAt: 30, mode: manual, plan: docs/plans/ui.md }").tracks

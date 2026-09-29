@@ -1,5 +1,6 @@
 """fleet launch [--project P] [track...]: worktrees, per-track setup, pinned sessions."""
 import importlib
+import hashlib
 import json
 import os
 import subprocess
@@ -56,10 +57,45 @@ def _run_setup(t, cwd):
     return r.returncode, tail
 
 
+def _seen_path():
+    return os.path.join(paths.state_dir(), "launch-seen.json")
+
+
+def _load_seen():
+    try:
+        with open(_seen_path()) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _announce(seen, project, key, label, cmds):
+    """Print the shell commands about to run the first time, or when they differ from the last launch."""
+    digest = hashlib.sha256(json.dumps(cmds).encode()).hexdigest()
+    mine = seen.setdefault(project, {})
+    if mine.get(key) != digest:
+        for c in cmds:
+            print(f"{label}: {c}")
+        mine[key] = digest
+        return True
+    return False
+
+
+def _save_seen(seen):
+    try:
+        tmp = _seen_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(seen, f)
+        os.replace(tmp, _seen_path())
+    except OSError:
+        pass
+
+
 OK, WAITING, RUNNING, FAILED = "ok", "waiting", "running", "failed"
 
 
-def _launch(p, t, cfg, merged_cache=None):
+def _launch(p, t, cfg, merged_cache=None, seen=None):
     """(status, line). status: ok (started), running, waiting or failed."""
     name = f"{p.name}/{t.name}"
     rec = supervisor.get(name)
@@ -83,6 +119,8 @@ def _launch(p, t, cfg, merged_cache=None):
     except gitops.GitError as e:
         return FAILED, f"{t.name}: worktree error: {e}"
     if t.setup:
+        if seen is not None:
+            _announce(seen, p.name, "setup:" + t.name, f"setup for {t.name}", [t.setup])
         code, tail = _run_setup(t, path)
         if code != 0:
             if tail:
@@ -167,15 +205,18 @@ def run(args) -> int:
             return 1
         wanted = {projects[0].name: None}
     prefix = len(projects) > 1
-    failed, cache = False, {}
+    failed, cache, seen = False, {}, _load_seen()
     for p in projects:
         sel = wanted[p.name]
+        if p.checks:
+            _announce(seen, p.name, "checks", f"checks for {p.name}", p.checks)
         for tn in project.launch_order(p):
             if sel is not None and tn not in sel:
                 continue
-            status, line = _launch(p, p.tracks[tn], cfg, cache)
+            status, line = _launch(p, p.tracks[tn], cfg, cache, seen)
             print(f"{p.name}/{line}" if prefix else line)
             failed = failed or status == FAILED
+    _save_seen(seen)
     supervisor.sync()
     _ensure_governor(cfg)
     return 1 if failed else 0

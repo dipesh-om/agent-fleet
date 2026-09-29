@@ -18,6 +18,7 @@ DEFAULTS = {
     "effort": {"governor": "medium"},
     "compactAt": 50,
     "projects": "~/fleet",
+    "allow_unsafe_modes": False,
     "authority": {"ask_before": ["rebase", "launch", "restart", "set_model"], "may_merge": False},
 }
 
@@ -42,6 +43,9 @@ effort: { governor: medium }
 authority: { ask_before: [rebase, launch, restart, set_model], may_merge: false }
 compactAt: 50            # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every session
 projects: ~/fleet        # one folder per project, each with fleet.yaml
+# fleet.yaml `mode` may be auto, acceptEdits, plan or manual. bypassPermissions and dontAsk skip
+# every permission prompt, so they are refused unless you turn this on for this machine:
+allow_unsafe_modes: false
 """
 
 
@@ -131,6 +135,8 @@ def load_config() -> dict:
     if cfg.get("authority") is None:  # `authority:` with nothing after it means "no override"
         cfg["authority"] = {}
     check_authority(cfg["authority"], "authority")
+    if not isinstance(cfg.get("allow_unsafe_modes"), bool):
+        raise ConfigError(f"allow_unsafe_modes: expected true or false, got {cfg.get('allow_unsafe_modes')!r}")
     cfg["projects"] = _expand(str(cfg["projects"]))
     return cfg
 

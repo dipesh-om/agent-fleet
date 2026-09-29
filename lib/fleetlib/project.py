@@ -14,6 +14,19 @@ TOP_KEYS = ("repo", "base", "checks", "mergeOrder", "forbidden", "notes", "defau
 DEFAULTS_KEYS = ("mode", "models", "effort", "compactAt", "plan", "authority")
 
 
+SAFE_MODES = ("auto", "acceptEdits", "plan", "manual")
+UNSAFE_MODES = ("bypassPermissions", "dontAsk")  # skip prompts: need allow_unsafe_modes in config.yaml
+
+
+def check_mode(value, where, cfg) -> str:
+    if not isinstance(value, str) or value not in SAFE_MODES + UNSAFE_MODES:
+        raise ProjectError(f"{where}: {value!r} is not a mode (allowed: {', '.join(SAFE_MODES)})")
+    if value in UNSAFE_MODES and cfg.get("allow_unsafe_modes") is not True:
+        raise ProjectError(f"{where}: '{value}' skips permission prompts, so it is refused; "
+                           "set allow_unsafe_modes: true in ~/.config/fleet/config.yaml to allow it on this machine")
+    return value
+
+
 class ProjectError(Exception):
     pass
 
@@ -186,12 +199,16 @@ def load_project(name_or_path: str, cfg=None) -> Project:
             if val is not None and not isinstance(val, str):
                 raise ProjectError(f"{where}: expected a path (a file or a folder)")
         plan = raw.get("plan") or defaults.get("plan") or None
+        if "mode" in raw:
+            mode = check_mode(raw["mode"], k("mode"), cfg)
+        else:
+            mode = check_mode(defaults.get("mode", "auto"), "defaults.mode", cfg)
         tracks[tname] = Track(
             name=tname, branch=str(raw["branch"]), brief=os.path.abspath(brief),
             after=_list(raw, "after", k("after")),
             setup=str(raw["setup"]) if raw.get("setup") else None,
             stop_after=str(stop) if stop else None,
-            mode=str(raw.get("mode", defaults.get("mode", "auto"))),
+            mode=mode,
             model=controller, subagent_model=subagents, reviewer_model=reviewer,
             effort=effort, compact_at=compact,
             plan=plan,
