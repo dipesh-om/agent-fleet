@@ -131,7 +131,8 @@ def _checks(p, wt):
         except subprocess.TimeoutExpired:
             raise RebaseError(f"check failed: {cmd} (timed out after 20 minutes); nothing was pushed")
         if r.returncode != 0:
-            tail = "\n".join(_tail(r.stdout + "\n" + r.stderr))
+            from .verify import _redact  # secrets in check output must not reach the report
+            tail = "\n".join(l[:300] for l in _tail(_redact(r.stdout + "\n" + r.stderr)))[-4000:]
             raise RebaseError(f"check failed: {cmd} (exit {r.returncode}); nothing was pushed\n{tail}")
 
 
