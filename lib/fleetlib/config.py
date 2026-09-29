@@ -126,6 +126,8 @@ def load_config() -> dict:
         check_model(m, f"models.{role}")
     for role, e in cfg["effort"].items():
         check_effort(e, f"effort.{role}")
+    if cfg.get("authority") is None:  # `authority:` with nothing after it means "no override"
+        cfg["authority"] = {}
     check_authority(cfg["authority"], "authority")
     cfg["projects"] = _expand(str(cfg["projects"]))
     return cfg

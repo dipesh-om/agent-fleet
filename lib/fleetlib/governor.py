@@ -18,15 +18,73 @@ def _header():
 
 
 RULES_HEADING = "## Human rules (read first)"
+RULES_BEGIN, RULES_END = "<!-- fleet:rules -->", "<!-- /fleet:rules -->"
 
 
-def rules_block(cfg) -> str:
-    """The standing human rules (config authority) as a markdown block for the top of state.md."""
-    a = config.authority_for(cfg)
+def _rule_line(a):
     ask = ", ".join(a["ask_before"]) or "(nothing listed)"
-    return (f"{RULES_HEADING}\n"
-            f"- ask before: {ask}\n"
-            f"- may merge PRs: {'yes' if a['may_merge'] else 'no'} (only the human merges)\n\n")
+    return ask, "yes" if a["may_merge"] else "no"
+
+
+def rules_lines(cfg) -> str:
+    """The auto-generated rules (config authority, then one line per project with its own override)."""
+    a = config.authority_for(cfg)
+    ask, merge = _rule_line(a)
+    note = "only the human merges" if not a["may_merge"] else "the human allowed it in config.yaml"
+    out = [f"- ask before: {ask}", f"- may merge PRs: {merge} ({note})"]
+    try:
+        from . import project
+        projects = project.list_projects(cfg)
+    except Exception:
+        projects = []
+    for p in projects:
+        if p.authority is not None:
+            ask, merge = _rule_line(config.authority_for(cfg, p.authority))
+            out.append(f"- {p.name}: ask before {ask}, may merge: {merge}")
+    return "\n".join(out) + "\n"
+
+
+def _auto(cfg) -> str:
+    return f"{RULES_BEGIN}\n{rules_lines(cfg)}{RULES_END}\n"
+
+
+def refresh_rules(text, cfg) -> str:
+    """`text` with the auto rules in place: only the marked lines are ever rewritten.
+
+    A state.md whose Human rules section has the markers gets just that span replaced; one with the
+    heading but no markers gets the markers right under the heading; one with no heading gets the
+    whole section after the first H1 line. Everything else (the governor's own notes, standing rules
+    written from chat) is left as it is.
+    """
+    h = text.find(RULES_HEADING)
+    if h >= 0:
+        b = text.find(RULES_BEGIN, h)
+        e = text.find(RULES_END, b) if b >= 0 else -1
+        if b >= 0 and e >= 0:
+            end = e + len(RULES_END)
+            end += 1 if text[end:end + 1] == "\n" else 0
+            return text[:b] + _auto(cfg) + text[end:]
+        eol = text.find("\n", h)
+        eol = len(text) if eol < 0 else eol + 1
+        head = text[:eol] + ("" if text[:eol].endswith("\n") else "\n")
+        return head + _auto(cfg) + text[eol:]
+    block = f"{RULES_HEADING}\n{_auto(cfg)}\n"
+    if text.startswith("# "):
+        eol = text.find("\n")
+        eol = len(text) if eol < 0 else eol + 1
+        rest = text[eol:]
+        lead = text[:eol] + ("" if text[:eol].endswith("\n") else "\n")
+        if rest.startswith("\n"):
+            return lead + "\n" + block + rest[1:]
+        return lead + "\n" + block + rest
+    return block + text
+
+
+def _write_atomic(path, text):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def ensure_governor(cfg) -> str:
@@ -34,10 +92,14 @@ def ensure_governor(cfg) -> str:
     gdir = paths.governor_dir()
     os.makedirs(os.path.join(gdir, "log"), exist_ok=True)
     state = os.path.join(gdir, "state.md")
-    if not os.path.exists(state):
-        with open(state, "w") as f:
-            head = _header()  # only when created: an existing state.md is the governor's
-            f.write(head if RULES_HEADING in head else rules_block(cfg) + head)
+    try:
+        with open(state) as f:
+            old = f.read()
+    except OSError:
+        old = None
+    new = refresh_rules(_header() if old is None else old, cfg)  # only the auto rules lines are ours
+    if new != old:
+        _write_atomic(state, new)
     if supervisor.get(NAME) is None:
         supervisor.register({
             "name": NAME, "cwd": gdir, "rc": NAME,
