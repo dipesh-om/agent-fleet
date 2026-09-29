@@ -27,6 +27,18 @@ def check_mode(value, where, cfg) -> str:
     return value
 
 
+REF_RE = re.compile(r"^(?!-)[A-Za-z0-9._/-]+$")
+
+
+def check_ref(value, where) -> str:
+    """A branch name safe to hand to git and a shell: no leading '-', no spaces, ':' or '..'."""
+    v = str(value)
+    if not REF_RE.fullmatch(v) or ".." in v:
+        raise ProjectError(f"{where}: '{v}' is not a plain branch name "
+                           "(letters, digits, . _ - / only; no leading '-', no '..')")
+    return v
+
+
 class ProjectError(Exception):
     pass
 
@@ -141,7 +153,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     if repo == "~" or repo.startswith("~/"):
         repo = paths.home() + repo[1:]
     repo = os.path.abspath(repo)
-    base = str(data["base"])
+    base = check_ref(data["base"], "base")
 
     defaults = data.get("defaults") or {}
     if not isinstance(defaults, dict):
@@ -204,7 +216,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
         else:
             mode = check_mode(defaults.get("mode", "auto"), "defaults.mode", cfg)
         tracks[tname] = Track(
-            name=tname, branch=str(raw["branch"]), brief=os.path.abspath(brief),
+            name=tname, branch=check_ref(raw["branch"], k("branch")), brief=os.path.abspath(brief),
             after=_list(raw, "after", k("after")),
             setup=str(raw["setup"]) if raw.get("setup") else None,
             stop_after=str(stop) if stop else None,
