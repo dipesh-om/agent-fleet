@@ -188,7 +188,8 @@ def push_all(only_project=None, only_track=None) -> list:
 def _pause(reason):
     """(lines, paused count, pushed branch names). Tracks only: the governor keeps running."""
     lines, pushed = [], []
-    recs = [s for s in supervisor.all_sessions() if s.get("kind") == "track" and s.get("enabled", True)]
+    recs = [s for s in supervisor.all_sessions() if s.get("kind") == "track" and s.get("enabled", True)
+            and not s.get("adopted")]
     for rec in recs:
         supervisor.update(rec["name"], {"enabled": False, "paused_by": reason})
         supervisor.stop(rec["name"])

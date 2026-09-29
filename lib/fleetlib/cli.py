@@ -13,6 +13,7 @@ COMMANDS = {
     "pause": "stop all track sessions (the governor keeps running)",
     "resume": "start the tracks again after a pause",
     "push": "push a track's branch",
+    "adopt": "watch an existing session in another tmux window (nothing is started or renamed)",
     "set-model": "set the model of a track's controller, reviewer or subagents (alias only)",
 }
 

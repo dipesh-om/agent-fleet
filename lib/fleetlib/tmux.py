@@ -1,8 +1,12 @@
 """Thin tmux layer. Uses a private server when $FLEET_TMUX_SOCKET is set."""
+import json
 import os
+import re
 import shutil
 import subprocess
 import time
+
+from . import paths
 
 
 def sq(s):
@@ -21,9 +25,38 @@ def tmux(*args):
     return subprocess.run(cmd + [str(a) for a in args], capture_output=True, text=True)
 
 
+_TARGET_RE = re.compile(r"^([^:=\s.]+):([^:=\s.][^:\s.]*)$")
+
+
+def parse_target(text):
+    """(session, window) for a well-formed `session:window`, else None."""
+    m = _TARGET_RE.match(text) if isinstance(text, str) else None
+    return m.groups() if m else None
+
+
+def exact_target(sess, window):
+    return f"={sess}:={window}"
+
+
+def _adopted():
+    """(record name, exact target) of every adopted record."""
+    try:
+        with open(paths.sessions_path()) as f:
+            recs = json.load(f)["sessions"]
+        return [(s["name"], s["tmux_target"]) for s in recs if s.get("adopted") and s.get("tmux_target")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def adopted_target(name):
+    """The stored tmux target of an adopted record, else None."""
+    return dict(_adopted()).get(name)
+
+
 def _target(name):
-    # "=" forces exact matching; plain names match by prefix (myapp -> myapp/api)
-    return f"={session()}:={name}"
+    # "=" forces exact matching; plain names match by prefix (myapp -> myapp/api).
+    # An adopted session lives wherever it already was: its record stores the target.
+    return adopted_target(name) or f"={session()}:={name}"
 
 
 def server_up():
@@ -87,11 +120,12 @@ def has_claude(pane_pid, kids, comm):
 def windows():
     """window name -> True if Claude is alive in it."""
     r = tmux("list-windows", "-t", "=" + session(), "-F", "#{window_name}\t#{pane_pid}")
-    if r.returncode != 0:
+    adopted = _adopted()
+    if r.returncode != 0 and not adopted:
         return {}
     kids, comm = proc_tree()
     out = {}
-    for line in r.stdout.strip().splitlines():
+    for line in (r.stdout.strip().splitlines() if r.returncode == 0 else []):
         if "\t" not in line:
             continue
         n, pid = line.split("\t", 1)
@@ -99,7 +133,26 @@ def windows():
             out[n] = has_claude(int(pid), kids, comm)
         except ValueError:
             out[n] = False
+    for n, target in adopted:  # windows of other tmux sessions, found by their stored target
+        out.pop(n, None)
+        pid = window_pid(*target.replace("=", "").split(":", 1))
+        if pid is not None:
+            out[n] = has_claude(pid, kids, comm)
     return out
+
+
+def window_pid(sess, window):
+    """Pane pid of the window with exactly this name in that tmux session, else None.
+
+    Matched in Python: tmux target syntax falls back to prefix matching for some commands."""
+    r = tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}\t#{pane_pid}")
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        n, _, pid = line.partition("\t")
+        if n == window and pid.strip().isdigit():
+            return int(pid)
+    return None
 
 
 def capture(name, lines=200, escapes=False):
@@ -117,6 +170,8 @@ def send_keys(name, *keys):
 
 
 def kill_window(name):
+    if adopted_target(name):
+        return  # never kill a window fleet did not create
     tmux("kill-window", "-t", _target(name))
 
 

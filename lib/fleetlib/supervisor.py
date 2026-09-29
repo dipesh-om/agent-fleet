@@ -161,7 +161,19 @@ def sync():
     acted = []
     for rec in recs:
         name = rec["name"]
-        if not os.path.isdir(rec["cwd"]):
+        if rec.get("adopted"):
+            # Somebody else's window: watch-only unless the human opted in (`fleet adopt --restart`),
+            # and even then never created, only relaunched (--resume) when Claude has left a bare shell.
+            if not rec.get("restart"):
+                continue
+            if name not in existing:
+                acted.append(f"{name}: SKIP (adopted window is gone)")
+            elif not existing[name] and (not os.path.isdir(rec["cwd"]) or not has_transcript(rec)):
+                acted.append(f"{name}: SKIP (adopted: no session to resume)")
+            elif not existing[name]:
+                tmux.send_keys(name, launch_cmd(rec), "Enter")
+                acted.append(f"{name}: restarted")
+        elif not os.path.isdir(rec["cwd"]):
             acted.append(f"{name}: SKIP (missing dir)")
         elif name not in existing:
             start_window(rec)
@@ -174,6 +186,9 @@ def sync():
 
 def stop(name):
     import time
+    rec = get(name)
+    if rec is not None and rec.get("adopted"):
+        return  # never C-c or kill a pane fleet did not start
     tmux.send_keys(name, "C-c")
     time.sleep(1)
     tmux.kill_window(name)

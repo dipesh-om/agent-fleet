@@ -105,6 +105,9 @@ def run(args) -> int:
         return 0
     rec = supervisor.get(reg)
     restarted = False
+    adopted = rec is not None and rec.get("adopted")
+    if adopted:
+        rec = None  # an adopted session is never restarted or rewritten
     if rec is not None:
         supervisor.register(dict(launch.track_record(p, p.tracks[t.name], cfg),
                                  enabled=rec.get("enabled", True)))
@@ -112,6 +115,7 @@ def run(args) -> int:
             supervisor.stop(reg)
             supervisor.sync()
             restarted = True
-    tail = "restarted" if restarted else "file only — track not running"
+    tail = ("restarted" if restarted else "file only — track is adopted, not restarted" if adopted
+            else "file only — track not running")
     print(f"{t.name}: {role} {old} → {alias} ({tail})")
     return 0

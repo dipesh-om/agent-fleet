@@ -27,6 +27,12 @@ def _target(verb, args, usage):
     if supervisor.get(name) is None:
         print(f"fleet {verb}: {name} has not been launched yet; run: fleet launch", file=sys.stderr)
         return None
+    rec = supervisor.get(name)
+    if rec.get("adopted"):
+        proj, track = rec.get("project"), rec.get("track")
+        print(f"fleet {verb}: {name} is adopted (watch-only): fleet never stops, starts or restarts it. "
+              f"To stop watching it: fleet adopt --remove {proj} {track}", file=sys.stderr)
+        return None
     return name
 
 
