@@ -2,7 +2,7 @@
 import os
 import time
 
-from . import config, paths, supervisor, tmux
+from . import config, paths, say, supervisor, tmux
 
 NAME = "governor"
 DEFAULT_HEADER = "# Governor state\n"
@@ -60,7 +60,7 @@ def deliver(text) -> bool:
     """Type one batch into the governor's input and submit it.
 
     False (nothing typed) when the governor is not registered, enabled and running Claude,
-    is busy, or has unsent text in its input box.
+    is busy or in a dialog, or has unsent text (a placeholder is not unsent text).
     """
     global blocked
     blocked = False
@@ -72,8 +72,8 @@ def deliver(text) -> bool:
         return False
     if not tmux.windows().get(NAME):
         return False
-    pane = tmux.capture(NAME)
-    if tmux.is_busy(pane) or tmux.input_box(pane):
+    pane = say.Pane(NAME)  # a placeholder (`Try "..."`, dim text) counts as an empty box
+    if pane.unsafe or pane.cont or not pane.empty:
         return False
     if not _ok(tmux.send_literal(NAME, msg)):
         return False
