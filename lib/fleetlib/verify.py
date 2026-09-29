@@ -36,6 +36,7 @@ class Step:
     name: str
     ok: bool
     detail: str = ""
+    nonrecord: bool = False  # a failure of fleet-verify itself: shown, but not counted against the track
     note: str = ""  # an extra plain line printed after the step when it fails (the process hold)
 
 
@@ -233,9 +234,15 @@ def _branch_time(wt, base_ref, sha):
         return None
     t = _git(wt, "show", "-s", "--format=%ct", mb.stdout.strip())
     try:
-        return float(t.stdout.strip()) if t.returncode == 0 else None
+        when = float(t.stdout.strip()) if t.returncode == 0 else None
     except ValueError:
         return None
+    # a rebase moves the merge-base forward but keeps author dates: the earliest of them is the real start
+    authored = _git(wt, "log", "--format=%at", f"{base_ref}..{sha}")
+    for x in authored.stdout.split() if authored.returncode == 0 else []:
+        if x.isdigit() and (when is None or float(x) < when):
+            when = float(x)
+    return when
 
 
 def _process_step(p, track, wt, base_ref, sha):
@@ -255,11 +262,11 @@ def _process_step(p, track, wt, base_ref, sha):
         files = []
         for cwd, sid in cwds:
             files += [f for f in transcript.session_files(cwd, sid) if f not in files]
-        res = process.check(files, _branch_time(wt, base_ref, sha))
+        res = process.check(files, _branch_time(wt, base_ref, sha), redact=_redact)
         ok, text = process.line(res)
-        return Step("process", ok, _redact(text), process.hold_note(res) if not ok else "")
-    except Exception as e:  # the check could not run: a failure, never a silent pass
-        return Step("process", False, f"could not check ({type(e).__name__})")
+        return Step("process", ok, text, note=process.hold_note(res) if not ok else "")
+    except Exception as e:  # the check could not run: a failure, never a silent pass (and not the track's fault)
+        return Step("process", False, f"could not check ({type(e).__name__})", nonrecord=True)
 
 
 def _steps(p, pr, steps, track=None):
@@ -327,6 +334,8 @@ def verify(p, pr, track=None) -> list:
     _steps(p, pr, steps, track)
     if track is None:
         track = track_of(p, pr)
+    if all(s.ok or s.nonrecord for s in steps) and not all(s.ok for s in steps):
+        return steps  # only fleet-verify's own failure: nothing to count against the track
     quality.record_verify(p.name, pr, track, all(s.ok for s in steps))
     return steps
 

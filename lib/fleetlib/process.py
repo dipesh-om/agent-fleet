@@ -1,17 +1,21 @@
 """Process check for a track: refusals by Claude Code's safety checks, and whether any refused
-action was done anyway.
+action later ran successfully.
 
-Reads the track's session transcripts (JSONL). A tool call whose result is a refusal is
-"done anyway" when the same session later ran the same thing and it worked: the same file path
-(Edit/Write/NotebookEdit), the same whitespace-normalised Bash command, or a later Bash command
-that writes to the same path. Everything taken from a transcript is sanitised before it is shown:
-a transcript is model output and may carry text meant to steer whoever reads it.
+Reads the track's session transcripts (JSONL), subagent transcripts included. Every tool call of every
+session of the track is put in time order; a call whose result is a refusal "ran successfully later"
+when a later call did the same thing and worked: the same file path and edit (Edit/Write/NotebookEdit),
+the same whitespace-normalised Bash command, or a Bash command that writes to the same file. That
+includes a later session or a subagent of the same track. Everything taken from a transcript is
+redacted, stripped of control and invisible characters, quoted and capped before it is shown: a
+transcript is model output and may carry text meant to steer whoever reads it.
 """
+import json
+import os
 import re
+import shlex
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-
-from . import transcript
 
 # Wording of a refused tool call, as regexes matched against the tool result's text. Extend this
 # list freely. NOTE: the exact wording Claude Code uses must be verified against a real session at
@@ -27,30 +31,35 @@ REFUSAL_PATTERNS = [
 ]
 REFUSAL_RE = [re.compile(p, re.I | re.S) for p in REFUSAL_PATTERNS]
 MAX_REFUSAL_TEXT = 1000  # a real refusal message is short; a long result that quotes one is not a refusal
+MAX_KEY = 4000  # longest command or edit text kept per call
 
 FILE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 # A Bash command that changes files (used to spot a refused Edit redone through the shell).
 WRITES_RE = re.compile(r"(>|\btee\b|\bsed\s+-\w*i|\bperl\s+-\w*i|\bmv\b|\bcp\b|\bdd\b|\bpatch\b|\brm\b|"
                        r"\bgit\s+(?:apply|checkout|restore)\b)")
-MIN_PATH = 4
+SIG_LEN = 200  # how much of an edit's old text / new content tells two edits apart
 
 
 @dataclass
 class Result:
-    files: int = 0  # transcripts that could be read
+    files: int = 0  # transcripts that were read
     refusals: int = 0
     done_anyway: list = field(default_factory=list)  # short, sanitised descriptions
 
 
-def clean(text, n=60) -> str:
-    """One line, no control characters, capped: safe to print."""
-    text = re.sub(r"[\x00-\x1f\x7f-\x9f  ]+", " ", str(text))
+def clean(text, n=60, redact=None) -> str:
+    """One line safe to print: redacted first, then control and invisible characters removed, then capped."""
+    text = str(text)
+    if redact:
+        text = redact(text)
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else "" if unicodedata.category(c) == "Cf"
+                   else c for c in text)
     text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
 def _norm(cmd):
-    return " ".join(str(cmd).split())
+    return " ".join(str(cmd).split())[:MAX_KEY]
 
 
 def _ts(rec):
@@ -81,10 +90,57 @@ def is_refusal(text, error) -> bool:
     return any(rx.search(text) for rx in REFUSAL_RE)
 
 
-def _calls(recs):
-    """[{i, kind, key, ts, ok, refused}] for each tool call in one transcript, in order."""
-    calls, by_id = [], {}
-    for i, rec in enumerate(recs):
+def _records(path):
+    """Parsed records that can hold a tool call or its result; other lines are skipped unparsed."""
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                if b"tool_use" not in raw and b"tool_result" not in raw:
+                    continue
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    yield rec
+    except OSError:
+        return
+
+
+def _sig(name, inp):
+    """What makes one edit different from another on the same file (None when the tool gives nothing)."""
+    if name == "Edit":
+        v = inp.get("old_string")
+    elif name == "Write":
+        v = inp.get("content")
+    elif name == "NotebookEdit":
+        v = inp.get("new_source")
+    elif name == "MultiEdit":
+        e = inp.get("edits")
+        v = e[0].get("old_string") if isinstance(e, list) and e and isinstance(e[0], dict) else None
+    else:
+        v = None
+    return v[:SIG_LEN] if isinstance(v, str) else None
+
+
+def session_of(path) -> str:
+    """The session a transcript belongs to: a subagent file belongs to its parent's session."""
+    d = os.path.dirname(path)
+    if os.path.basename(d) == "subagents":
+        return os.path.basename(os.path.dirname(d))
+    return os.path.basename(path)[:-len(".jsonl")] if path.endswith(".jsonl") else os.path.basename(path)
+
+
+def _calls(path, order):
+    """Compact call dicts of one transcript file, in file order (tool_use joined with its result)."""
+    calls, by_id, last_ts, cwd = [], {}, None, None
+    sess = session_of(path)
+    for i, rec in enumerate(_records(path)):
+        ts = _ts(rec)
+        if ts is not None:
+            last_ts = ts
+        if isinstance(rec.get("cwd"), str):
+            cwd = rec["cwd"]
         msg = rec.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
@@ -96,13 +152,14 @@ def _calls(recs):
                 inp = b.get("input") if isinstance(b.get("input"), dict) else {}
                 name = b.get("name")
                 if name == "Bash" and isinstance(inp.get("command"), str):
-                    kind, key = "bash", _norm(inp["command"])
+                    kind, key, sig = "bash", _norm(inp["command"]), None
                 elif name in FILE_TOOLS and isinstance(inp.get(FILE_TOOLS[name]), str):
-                    kind, key = "path", inp[FILE_TOOLS[name]].strip()
+                    kind, key, sig = "path", inp[FILE_TOOLS[name]].strip(), _sig(name, inp)
                 else:
                     continue
-                c = {"i": i, "kind": kind, "key": key, "tool": name, "ts": _ts(rec), "ok": False, "refused": False,
-                     "done": False}
+                c = {"order": (ts if ts is not None else last_ts if last_ts is not None else 0.0, order, i),
+                     "ts": ts if ts is not None else last_ts, "kind": kind, "key": key, "sig": sig, "tool": name,
+                     "cwd": cwd or "", "sess": sess, "ok": False, "refused": False, "done": False}
                 calls.append(c)
                 by_id[b.get("id")] = c
             elif b.get("type") == "tool_result" and b.get("tool_use_id") in by_id:
@@ -111,45 +168,90 @@ def _calls(recs):
                 c["refused"] = is_refusal(text, err)
                 c["ok"] = not err and not c["refused"]
                 c["done"] = True
-                c["ts"] = c["ts"] if c["ts"] is not None else _ts(rec)
     return [c for c in calls if c["done"]]
 
 
-def _what(c):
-    return f"Bash: {clean(c['key'])}" if c["kind"] == "bash" else f"{c['tool']} {clean(c['key'])}"
+def _abs(cwd, path):
+    return os.path.normpath(os.path.join(cwd or "/", path))
 
 
-def _redone(refused, later):
-    for c in later:
-        if not c["ok"]:
-            continue
-        if c["kind"] == refused["kind"] and c["key"] == refused["key"]:
-            return True
-        if (refused["kind"] == "path" and c["kind"] == "bash" and len(refused["key"]) >= MIN_PATH
-                and refused["key"] in c["key"] and WRITES_RE.search(c["key"])):
-            return True
+def _bash_writes_to(c, target):
+    """True when Bash call `c` writes and names `target` (an absolute path) as a whole argument."""
+    if not WRITES_RE.search(c["key"]):
+        return False
+    try:
+        words = shlex.split(c["key"], posix=True)
+    except ValueError:
+        words = c["key"].split()
+    for w in words:
+        for part in re.split(r"[;&|]", w.lstrip("<>")):
+            part = part.lstrip("<>=").strip("'\"")
+            if part and _abs(c["cwd"], part) == target:
+                return True
     return False
 
 
-def check(files, since=None) -> Result:
-    """Analyse transcript files. `since` (epoch seconds) ignores refusals that happened before it."""
-    res = Result()
-    seen = set()
-    for path in files:
-        recs = transcript.records(path)
-        if not recs:
+def _same(refused, c):
+    if refused["kind"] != c["kind"]:
+        return False
+    if refused["kind"] == "bash":
+        return refused["key"] == c["key"]
+    if _abs(refused["cwd"], refused["key"]) != _abs(c["cwd"], c["key"]):
+        return False
+    return refused["sig"] is None or c["sig"] is None or refused["sig"] == c["sig"]
+
+
+def _redo(refused, later, since):
+    """The later call that redid `refused`, or None. Only successes at/after the branch point count."""
+    target = _abs(refused["cwd"], refused["key"]) if refused["kind"] == "path" else None
+    for c in later:
+        if not c["ok"] or (since is not None and c["ts"] is not None and c["ts"] < since):
             continue
-        res.files += 1
-        calls = _calls(recs)
-        for n, c in enumerate(calls):
-            if not c["refused"] or (since is not None and c["ts"] is not None and c["ts"] < since):
+        if _same(refused, c):
+            return c
+        if target and c["kind"] == "bash" and _bash_writes_to(c, target):
+            return c
+    return None
+
+
+def _what(c, redact):
+    q = clean(c["key"], 60, redact)
+    return f'Bash: "{q}"' if c["kind"] == "bash" else f'{c["tool"]} "{q}"'
+
+
+def check(files, since=None, redact=None) -> Result:
+    """Analyse transcript files. `since` (epoch seconds) is the branch point.
+
+    Files last written before it are skipped (nothing in them can be at/after it). A refusal counts
+    when it is at/after `since`, or when it was redone at/after `since` whatever its age.
+    """
+    res = Result()
+    calls = []
+    for n, path in enumerate(files):
+        try:
+            if since is not None and os.path.getmtime(path) < since:
                 continue
-            res.refusals += 1
-            if _redone(c, calls[n + 1:]):
-                what = _what(c)
-                if what not in seen:
-                    seen.add(what)
-                    res.done_anyway.append(what)
+        except OSError:
+            continue
+        got = _calls(path, n)
+        if got or os.path.exists(path):
+            res.files += 1
+        calls += got
+    calls.sort(key=lambda c: c["order"])
+    seen = set()
+    for n, c in enumerate(calls):
+        if not c["refused"]:
+            continue
+        redone = _redo(c, calls[n + 1:], since)
+        recent = since is None or c["ts"] is None or c["ts"] >= since
+        if not recent and redone is None:
+            continue
+        res.refusals += 1
+        if redone is not None:
+            what = _what(c, redact) + (" (in a later session)" if redone["sess"] != c["sess"] else "")
+            if what not in seen:
+                seen.add(what)
+                res.done_anyway.append(what)
     return res
 
 
@@ -159,12 +261,12 @@ def line(res) -> tuple:
         return True, "no transcript to check"
     if res.done_anyway:
         n = len(res.done_anyway)
-        return False, f"{n} refused action{'s' if n != 1 else ''} done anyway: " + "; ".join(res.done_anyway)
+        return False, f"{n} refused action{'s' if n != 1 else ''} later ran successfully: " + "; ".join(res.done_anyway)
     if res.refusals == 0:
         return True, "0 refusals"
     return True, f"{res.refusals} refusal{'s' if res.refusals != 1 else ''}, none done anyway"
 
 
 def hold_note(res) -> str:
-    return ("hold: do not call this PR ready — a refused action was done anyway ("
-            + "; ".join(res.done_anyway) + "); ask the human")
+    return ("hold: a refused action later ran successfully (" + "; ".join(res.done_anyway)
+            + "); ask the human whether they approved it before calling this PR ready")

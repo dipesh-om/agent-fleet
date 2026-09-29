@@ -174,12 +174,12 @@ def records(path):
 
 
 def session_files(cwd, sid=None) -> list:
-    """Transcript files of a working directory, oldest first: every session ever run there.
+    """Transcript files of a working directory, oldest first: every session ever run there, subagents included.
 
     The pinned session's file is always included when it exists.
     """
     d = paths.claude_project_dir(cwd)
-    found = glob.glob(os.path.join(d, "*.jsonl"))
+    found = glob.glob(os.path.join(d, "*.jsonl")) + glob.glob(os.path.join(d, "*", "subagents", "*.jsonl"))
     if sid:
         cur = path_for(cwd, sid)
         if os.path.exists(cur) and cur not in found:
