@@ -1,0 +1,4 @@
+$ fleet status
+track  state    tasks  PR  last
+core   idle     -      -   -
+cli    waiting  -      -   after: core

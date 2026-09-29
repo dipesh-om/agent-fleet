@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""fleet-tick [--dry-run]: run by the timer every 2 minutes.
+
+Syncs sessions, guards usage, detects changes and hands the governor one batch of events.
+"""
+import os
+import sys
+
+os.umask(0o077)  # state, reports and briefs are for this user only
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import tick  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(tick.main(sys.argv[1:]))

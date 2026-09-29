@@ -1,0 +1,13 @@
+$ fleet-verify 1
+✓ fetch
+✓ worktree
+✓ merge
+✓ python3 -m unittest -q
+✓ secrets
+✓ process — 0 refusals
+✓ cleanup
+✓ files (4)
+  lib/__init__.py
+  lib/slugify.py
+  tests/__init__.py
+  tests/test_slugify.py

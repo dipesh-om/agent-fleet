@@ -45,6 +45,7 @@ not scripted), notifications outside Claude (email, chat apps).
 | Governor shape | A non-AI scheduler detects changes; one governor session thinks, only when woken. |
 | Style towards the human | Short, plain, one concrete example for anything technical. |
 | Name | `agent-fleet`, command `fleet`. |
+| Models | Always aliases (`sonnet`, `opus`, `fable`), never pinned ids, so sessions follow the newest model after a Claude Code update. Defaults: track controllers, implementer subagents and the governor on `sonnet`; reviewer subagents and the planning session on `opus`. Overridable per project and per track. |
 | Language | Python 3 (stdlib + PyYAML) and bash. MIT license. |
 
 ## Repository layout
@@ -85,6 +86,9 @@ agent-fleet/
 | `fleet stop / start <track>` | 2–3 | Stop or start one track's session. |
 | `fleet pause / resume` | 3 | Stop all sessions and push, or bring them back. |
 | `fleet push` | 3 | Push every track's work to GitHub now, sessions keep running. |
+| `fleet adopt <project> <track> --session-id <uuid> --cwd <dir> --tmux-target <session:window>` | 3 | Register a session that already runs in another tmux window without starting, restarting or renaming anything; observe-only until `--live` (then events flow; `--restart` opts in to relaunch); `--remove` un-adopts. |
+| `fleet investigate [--run-tests] <project> "<question>"` | 3 | One-off investigator (kind `investigator`, model `models.investigator`, default opus). Default: read-only (enforced by plan mode); not a sandbox: `--permission-mode plan` plus `--disallowedTools` for the write tools, git push, gh, fleet and tmux; not a sandbox. Both modes launch with `--setting-sources user --strict-mcp-config` (no project settings, hooks or MCP servers; user-level settings still apply). It reports in its final message between `<<<FLEET-REPORT` / `FLEET-REPORT>>>` markers and the tick writes `~/fleet/governor/reports/<date>-<slug>.md`. `--run-tests`: auto mode in a fresh throwaway clone with no remote; may run tests in a throwaway clone; asked not to edit the real repo (not enforced). The tick reports it to the governor (5-line summary) and cleans it up. At most one at a time; `--status`, `--stop`. |
+| `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | 3 | Edit that track's model in `fleet.yaml` and restart the track (same conversation). Aliases only. |
 
 ```console
 $ fleet setup                     # once per machine
@@ -134,7 +138,8 @@ Checklist output (`fleet setup --check`):
 timezone: UTC            # used for digest times
 digest: ["10:00", "18:00"]
 usage: { warn: 80, pause: 95 }
-models: { governor: sonnet, subagents: sonnet }
+models: { controller: sonnet, subagents: sonnet, reviewer: opus, governor: sonnet, planner: opus }
+effort: { governor: medium }   # low|medium|high|xhigh|max; unset = Claude Code's default. Never max by default.
 compactAt: 50            # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every session
 projects: ~/fleet        # one folder per project, each with fleet.yaml
 ```
@@ -153,6 +158,23 @@ Setup does not create cloud machines or install a project's own stack; per-track
 
 ## Stage 2: plan and launch
 
+### Models
+
+Roles: `controller` (a track's main session), `subagents` (implementers), `reviewer` (the review
+subagents), `governor`, `planner`. Resolution, most specific first: the track's own key (`model`
+for the controller, `reviewer` for the reviewer) → project `defaults.models` →
+`~/.config/fleet/config.yaml`.
+fleet passes them as `--model <alias>` for a session, `CLAUDE_CODE_SUBAGENT_MODEL` for its
+subagents, and `--effort <level>` when `effort.<role>` is set. Aliases are never expanded to ids. Effort is never defaulted to `max`: the only default is
+`governor: medium`, everything else stays at Claude Code's default. Higher is not always better —
+on a merge-ready coding benchmark Sonnet 5.5 scored lower at `max` than one level below because
+it over-reviewed beyond the task — so raise effort per role only when there is evidence.
+Effort values are limited to `low|medium|high|xhigh|max`; config, `defaults.effort` and a
+track's `effort` may set them. The reviewer is
+not a session: the brief tells the track controller to dispatch implementer subagents with no
+model override (they take `CLAUDE_CODE_SUBAGENT_MODEL`) and reviewer subagents with
+`model: <reviewer>`.
+
 ### Where project files live
 
 `~/fleet/<project>/fleet.yaml` and `~/fleet/<project>/briefs/*.md`, outside the code
@@ -166,7 +188,7 @@ base: v3                              # branch tracks start from and merge into
 checks: [npm run typecheck, npm run lint, npm test]
 mergeOrder: [api, types, ui]
 forbidden: ["the production database", "apps/*/.env*"]
-defaults: { mode: auto, subagentModel: sonnet, compactAt: 50 }
+defaults: { mode: auto, models: { controller: sonnet, subagents: sonnet, reviewer: opus }, compactAt: 50 }
 tracks:
   api:
     branch: v3-api
@@ -174,7 +196,7 @@ tracks:
     stopAfter: "Task 6"
     setup: ./scripts/track-db.sh up   # optional; runs in the worktree before start
   types: { branch: v3-types, brief: briefs/types.md }
-  ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api] }
+  ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api], model: opus }  # a hard track's controller on opus
 ```
 
 - `checks` are the commands a PR must pass; copy them from the plan's own
@@ -183,10 +205,12 @@ tracks:
 - `setup` gets `FLEET_TRACK` and `FLEET_PORT_OFFSET` (0, 100, 200…) so each track can
   run its own database on its own ports.
 - `forbidden` is free text the briefs and governor treat as off limits.
+- `defaults.effort` (roles `controller`, `governor`, `planner`) and a track's `effort` (its controller) set effort levels; a track's `subagents` sets its implementer model.
+- `defaults.models` overrides the config's `controller` and `subagents` for this project; a track's `model` overrides its controller and its `reviewer` its reviewer subagents. Values are aliases.
 
 ### `fleet plan <spec.md>`
 
-Opens an interactive planning session (default model) with the `fleet-planner`
+Opens an interactive planning session (`models.planner`, default `opus`) with the `fleet-planner`
 skill. It:
 1. reads the spec and any plan documents it references;
 2. proposes tracks that can run in parallel without editing the same files, their
@@ -200,7 +224,8 @@ Every brief covers:
 - what the track builds, the files it owns, what to read first;
 - scope and stop point;
 - how to work: test first per task, one implementer and one reviewer subagent per
-  task, one conventional commit per task, a ledger line in the plan;
+  task (implementers with no model override, reviewers with `model: <reviewer>`, filled in
+  from the resolved models), one conventional commit per task, a ledger line in the plan;
 - rules: never edit other tracks' files, the `forbidden` list or secrets; never merge;
 - on finishing: push and open a draft PR whose body lists tasks, commits and test
   results;
@@ -257,6 +282,7 @@ or the usage guard. Each check is wrapped separately.
 | Limit message | pane shows the CLI's "You've hit your … limit" | always (also triggers the usage guard) |
 | GitHub | one `gh pr list --json` per project per tick, diffed with the last snapshot | opened, draft→ready, new commits, mergeable↔conflicting, merged |
 | Clock | `timezone`, `digest` | digest times |
+| Quality | per track, last 7 days: plan-ledger lines marked `review: fixes` (dated by the commit they name) plus `fleet-verify` failures on its PR (`~/.local/state/fleet/verify.jsonl`) | count ≥ 3, at most once per track per 7 days: `quality: 3 reviews needed fixes and 1 PR check failed this week; suggest tracks.ui.model: opus (controller) or tracks.ui.reviewer: opus` |
 
 Rules:
 - **Once per condition** until it clears; remembered in
@@ -268,18 +294,21 @@ Rules:
   - myapp/api: stalled 45m ("waiting on Task 5 agent"; agent log silent since 21:55)
   - myapp/ui: asking: "api is merged but its client isn't exported — stub it or wait?"
   ```
+- **One line**: the terminal UI submits on Enter, so the batch is typed as ONE line, the header followed by the entries joined with ` / ` (the multi-line layout above is how it reads, not how it is typed).
 - **Never typed over the governor**: if its pane is busy, events wait (pending in
   `tick.json`). The human's own messages are unaffected.
 - **Caps**: ≤ 30 events per hour; ≤ 2 nudges per session per hour.
-- **Quiet**: `fleet govern --pause` stops step 4 only; steps 1–2 keep running. `fleet govern --resume` undoes it.
+- **Quiet**: `fleet govern --pause` stops step 4 only; steps 1–2 keep running; events keep accumulating (capped). `fleet govern --resume` undoes it. The flag is a marker file the tick re-checks right before delivering, so it cannot be lost to a running tick.
 
 ### Governor helpers
 
 | Helper | Does |
 |---|---|
 | `fleet status [track]` | state, trimmed last message, ledger progress, PR |
-| `fleet-say <track> "<msg>"` | type a message into a session; an unsent draft in its input box is cleared and quoted in the message so it is not lost |
+| `fleet-say <track> "<msg>"` | type a message into a session, prefixed `[from <sender>] ` (pane's session or `shell`; best effort) and refused when a track pane addresses the governor; track sessions run with `--disallowedTools 'Bash(tmux:*),Bash(fleet-say:*),Bash(fleet:*)'`; an unsent draft in its input box is cleared and quoted in the message so it is not lost. Delivery is confirmed: the message text must appear in the target session's transcript within about 30 seconds; if not, it retries once (sending Escape first only when the pane shows a known dialog), and if it still has not arrived it exits non-zero with `not delivered` so the caller (the governor) reports failure instead of assuming success |
 | `fleet-verify <pr>` | throwaway worktree off `base`; merge the PR; run `checks`; list changed files; secret-pattern scan; remove the worktree; pass/fail per step |
+| `fleet-verify <pr>` also has a `process` step | reads the track's transcripts for actions Claude's safety checks refused: `✓ process — 0 refusals`, `✓ process — 2 refusals, none done anyway`, `✓ process — no transcript to check`, or `✗ process — 1 refused action done anyway: Edit src/a.py` plus a `hold:` line saying the PR is not to be called ready until the human is asked. The governor never calls a PR ready while the hold line shows, and a process failure goes to the human, never to the track |
+| `fleet-verify --together [<pr> ...] [--project P]` | merges two or more track PRs in `mergeOrder` in one throwaway worktree (nothing pushed, nothing recorded per track): `✓ merged #7 (api)`, or `✗ #8 (ui) conflicts with the merge so far in: a, b` (stops there); then `✓ no duplicate definitions` or `✗ duplicate: table users created by #7 (db/001.sql) and #8 (db/007.sql)`, the check lines and `✓ cleanup`. Fewer than two PRs prints `nothing to combine`. The governor runs it before recommending any of several ready PRs; it never merges |
 | `fleet-rebase <branch>` | only branches with no running session; rebase onto `base`; resolve conflicts that are only in a shared notes file by keeping both sides; any other conflict aborts and names the owning track; runs `checks` before `push --force-with-lease` |
 
 ### Event → action (the `fleet-governor` skill)
@@ -292,8 +321,27 @@ Rules:
 | PR ready / updated | `fleet-verify`. Green and next in `mergeOrder` → "#n ready to merge" with the `gh pr merge` command. Otherwise tell the track what failed. |
 | merged | Tell other live tracks `base` moved (rebase at the next safe point, keep every notes section); `fleet launch` any track whose `after` is now satisfied. |
 | usage warning / pause | Tell the human; after a pause, what was pushed and how to resume. |
+| quality | One message to the human with a small example ("Track ui: 3 reviews needed fixes and 1 PR check failed this week; suggest tracks.ui.model: opus (controller) or tracks.ui.reviewer: opus"). Only if the human says yes in chat: `fleet set-model <track> <role> <alias>`. Never changes a model on its own. |
 | digest | 5–10 lines: merged, in progress (task counts), stuck, waiting on the human. |
 | the human's message | Answer, act within authority, relay to tracks. |
+
+### Standing rules, decisions and options
+
+**Authority config.** `authority: { ask_before: [rebase, launch, restart, set_model], may_merge: false }` is the default in
+`~/.config/fleet/config.yaml`; a project overrides it in `defaults.authority`. Actions: rebase, launch, restart, set_model, stop, push.
+`may_merge` exists for future use and stays false: the governor never merges, whatever it says.
+
+**Standing rules.** `state.md` starts with `## Human rules (read first)`: the config lines, then a `Standing rules from chat` list.
+The config lines sit between `<!-- fleet:rules -->` and `<!-- /fleet:rules -->` (written by code; the governor never edits them) and chat rules go below them. The governor rereads it first at every start and after compaction, removes rules whose expiry has passed and follows it.
+When the human says "check with me before X", "never do Y" or "you may do Z tonight" it records the rule (with `until 2026-10-01 07:00`
+style expiry when given). A rule can only make the governor more careful, or allow something `ask_before` would ask about; a rule
+can never lift the Never allowed list below.
+
+**Options.** A real decision goes to the human as options (A, B, C): 2 or 3, one line of tradeoff each, the governor's pick and why. One letter
+answers it (case-insensitive, `A please` works). The governor relays the answer to every affected track (`fleet-say --no-cap`) and logs it.
+
+**Queue.** Several waiting decisions live in an ordered `## Waiting on you` list in `state.md` (earlier `mergeOrder` first, then how many tracks
+each blocks), are sent as ONE message or in the digest, and are numbered so the human can answer `1A 2B`.
 
 ### Never allowed
 
@@ -302,7 +350,12 @@ Rules:
 - anything on a project's `forbidden` list; reading credential files;
 - deleting branches or worktrees it did not create;
 - writing a track's code (it steers; tracks build);
+- changing any model or effort setting without the human's yes in chat (it may only suggest);
+- accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only Escape on a known dialog inside fleet-say's single retry is allowed);
+- running `fleet-trust` or editing `~/.claude.json` (trusting a repo is the human's decision: it tells the human);
 - working around an action Claude's safety checks refused: it tells the human.
+
+Standing rules never lift this list.
 
 ### Style towards the human
 
@@ -321,8 +374,11 @@ current step, what waits on the human, nudges used. Older history goes to
 - Governor on Sonnet, compacting at `compactAt`.
 - No governor turn without an event or a human message; events are one line per change.
 - `fleet-verify` runs checks as scripts, not agents.
-- Track sessions default to Sonnet subagents with the controller on the account's
-  default model.
+- Sonnet costs about half of Opus per token and writes code as well as Opus, so tracks,
+  their implementer subagents and the governor default to it; judging whether a change is
+  merge-ready without revision is where Opus is clearly stronger, so the reviewer is the one
+  role worth the Opus price. Planning a whole project is a one-off,
+  where Opus pays for itself. A project can move a hard track's controller to `opus`.
 - Expected governor load on a busy day: 20–40 short turns plus the digests.
 
 ## Failure handling
@@ -334,7 +390,7 @@ current step, what waits on the human, nudges used. Older history goes to
 | Detector error | Logged; safety steps already ran; retried next tick. |
 | GitHub unavailable | GitHub check skipped that tick; no events invented. |
 | Over-nudging | Caps in `fleet-tick`. |
-| Usage limit | Usage guard stops sessions and pushes each branch (fast-forward only) plus uncommitted work to `<branch>-wip-snap` through a temporary index; secret-looking files are left out and logged. |
+| Usage limit | Usage guard stops sessions and pushes each branch (fast-forward only) plus uncommitted work to `<branch>-wip-snap` through a temporary index; files with secret-looking names or added lines that match a secret pattern are left out and logged by path. |
 
 ## Testing
 
@@ -346,6 +402,7 @@ current step, what waits on the human, nudges used. Older history goes to
 - `fleet-say` in a scratch tmux window, with and without an unsent draft.
 - A **leak check** in CI that fails on company names, domains, email addresses, IP
   addresses or key-like strings, so the public repo stays clean.
+- Quality signal: counting from a fixture ledger, the once-per-7-days rule; `fleet set-model` editing `fleet.yaml` and rejecting non-alias values; no default effort is `max`.
 - `fleet-tick --dry-run` prints events instead of sending them.
 - GitHub Actions runs the tests and the leak check on every push.
 

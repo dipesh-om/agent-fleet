@@ -1,0 +1,4 @@
+$ fleet launch
+checks for demo: python3 -m unittest -q
+core: started
+cli: waiting (after: core)

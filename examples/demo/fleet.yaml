@@ -1,0 +1,17 @@
+# What `fleet plan` produces from spec.md. Copy this file and briefs/ to
+# ~/fleet/demo/ and point `repo` at your clone of the project.
+repo: ~/src/slugify
+base: main
+checks: [python3 -m unittest -q]
+mergeOrder: [core, cli]
+forbidden: ["any file outside this repository"]
+defaults:
+  mode: auto
+  models: { controller: sonnet, subagents: sonnet, reviewer: opus }
+  compactAt: 50
+tracks:
+  core:
+    branch: demo-core
+    brief: briefs/core.md
+    stopAfter: "Task 1"
+  cli: { branch: demo-cli, brief: briefs/cli.md, after: [core], stopAfter: "Task 2" }

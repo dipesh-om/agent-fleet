@@ -1,0 +1,7 @@
+● Running the type checks across the workspace.
+
+✻ Working… (214s · esc to interrupt)
+
+╭──────────────────────────────╮
+│ ❯
+╰──────────────────────────────╯

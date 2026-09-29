@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""fleet-brief <project> <track>: print the brief template with the mechanical fields filled in."""
+import os
+import sys
+
+os.umask(0o077)  # state, reports and briefs are for this user only
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import config, project  # noqa: E402
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: fleet-brief <project> <track>", file=sys.stderr)
+        return 1
+    try:
+        p = project.load_project(argv[0], config.load_config())
+    except (project.ProjectError, config.ConfigError) as e:
+        print(f"fleet-brief: {e}", file=sys.stderr)
+        return 1
+    if argv[1] not in p.tracks:
+        print(f"fleet-brief: unknown track '{argv[1]}' in {p.name} (tracks: {', '.join(p.tracks)})", file=sys.stderr)
+        return 1
+    sys.stdout.write(project.render_brief(p, p.tracks[argv[1]]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""fleet-verify <pr> [--project P] [--track T]: trial-merge a PR in a throwaway worktree and run the checks.
+
+fleet-verify --together [<pr> ...] [--project P]: merge several PRs in mergeOrder onto base and check the whole.
+"""
+import os
+import sys
+
+os.umask(0o077)  # state, reports and briefs are for this user only
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import config, project, verify  # noqa: E402
+
+USAGE = ("usage: fleet-verify <pr> [--project P] [--track T]\n"
+         "       fleet-verify --together [<pr> ...] [--project P]")
+
+
+def parse(argv):
+    """(pr numbers, project, track, together)."""
+    proj = track = None
+    together = False
+    pos, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--together":
+            together = True
+            i += 1
+            continue
+        for flag in ("--project", "--track"):
+            if a == flag or a.startswith(flag + "="):
+                if a == flag:
+                    if i + 1 >= len(argv):
+                        raise ValueError(f"{flag} needs a value")
+                    val, i = argv[i + 1], i + 1
+                else:
+                    val = a.split("=", 1)[1]
+                if flag == "--project":
+                    proj = val
+                else:
+                    track = val
+                break
+        else:
+            if a.startswith("-"):
+                raise ValueError(f"unknown option {a}")
+            pos.append(a)
+        i += 1
+    if not all(x.isdigit() for x in pos):
+        raise ValueError("PR numbers are plain numbers")
+    if together:
+        if track:
+            raise ValueError("--track does not go with --together")
+        if not pos and not proj:
+            raise ValueError("--together without PR numbers needs --project P")
+    elif len(pos) != 1:
+        raise ValueError("expected one PR number")
+    return [int(x) for x in pos], proj, track, together
+
+
+def run_together(prs, pname):
+    cfg = config.load_config()
+    if pname:
+        p = project.load_project(pname, cfg)
+    else:
+        p, _ = verify.infer(project.list_projects(cfg), prs[0])
+    chosen = verify.together_prs(p, prs or None)
+    if len(chosen) < 2:
+        print("nothing to combine")
+        return 0
+    steps = verify.together(p, chosen)
+    print("\n".join(verify.render(steps)))
+    return 0 if all(s.ok for s in steps) else 1
+
+
+def main(argv):
+    try:
+        prs, pname, track, together = parse(argv)
+    except ValueError as e:
+        print(f"fleet-verify: {e}\n{USAGE}", file=sys.stderr)
+        return 1
+    try:
+        if together:
+            return run_together(prs, pname)
+        pr = prs[0]
+        cfg = config.load_config()
+        if pname:
+            p = project.load_project(pname, cfg)
+        else:
+            p, inferred = verify.infer(project.list_projects(cfg), pr, track)
+            track = inferred
+        if track and track not in p.tracks:
+            print(f"fleet-verify: no track named '{track}' in {p.name}", file=sys.stderr)
+            return 1
+        steps = verify.verify(p, pr, track)
+    except verify.PRNotFound as e:
+        print(f"fleet-verify: {e}", file=sys.stderr)
+        return 1
+    except LookupError as e:
+        print(f"fleet-verify: {e}", file=sys.stderr)
+        return 1
+    except (project.ProjectError, config.ConfigError) as e:
+        print(f"fleet-verify: {e}", file=sys.stderr)
+        return 1
+    print("\n".join(verify.render(steps)))
+    return 0 if all(s.ok for s in steps) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

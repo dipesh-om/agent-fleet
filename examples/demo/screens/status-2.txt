@@ -1,0 +1,4 @@
+$ fleet status
+track  state     tasks  PR  last
+core   finished  -      #1  5m ago
+cli    down      -      -   -

@@ -1,0 +1,8 @@
+{"type":"user","message":{"role":"user","content":"Read and follow your brief: /x/briefs/api.md"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Starting the work."}],"stop_reason":"tool_use"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"Opened draft PR #13."}],"stop_reason":"end_turn"}}
+{"type":"ai-title","aiTitle":"Build api"}
+{"type":"permission-mode","permissionMode":"auto"}
+{"type":"file-history-snapshot","snapshot":{}}
+{"type":"attachment","attachment":{}}
+

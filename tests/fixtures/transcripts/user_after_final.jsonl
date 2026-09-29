@@ -1,0 +1,5 @@
+{"type":"user","message":{"role":"user","content":"Read and follow your brief: /x/briefs/api.md"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Opened draft PR #13."}],"stop_reason":"end_turn"}}
+{"type":"ai-title","aiTitle":"Build api"}
+{"type":"user","message":{"role":"user","content":"Please also update the docs."}}
+{"type":"last-prompt","lastPrompt":"x"}

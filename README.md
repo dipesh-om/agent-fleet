@@ -1,207 +1,154 @@
-# claude-tasks
+# agent-fleet
 
-Keep multiple Claude Code sessions alive as named tasks, each in its own tmux
-window and git worktree, and reach them from anywhere — including your phone.
+Run many Claude Code sessions in parallel on one project, each building one
+**track** of a plan, and keep them moving without watching them all day.
 
-A Claude Code [Remote Control](https://code.claude.com/docs/en/remote-control)
-session has to be started **on the machine**, and it disappears when the
-process dies. So if you close a session, or the box reboots, there is nothing
-for the phone or `claude.ai/code` to connect to and no way to start one
-remotely. `claude-tasks` fixes that: you declare the tasks you care about, and
-a systemd timer keeps them running.
+You write (or let Claude draft) a `fleet.yaml` that splits the work into tracks.
+`fleet launch` gives every track its own git worktree, brief and tmux session.
+A small non-AI scheduler notices stuck sessions and wakes one **governor**
+session, which restarts, nudges, answers routine questions, verifies pull
+requests and tells you what is ready to merge. You talk to the governor from any
+device through Claude Code
+[Remote Control](https://code.claude.com/docs/en/remote-control). The human
+always merges.
 
 ```console
-$ ct ls
-  task                   state        where
-  api-refactor           running      ~/work/backend  [worktree api-refactor]
-  bugfix-logging         running      ~/work/backend  [worktree bugfix-logging]
-  docs                   running      ~/work/docs
+$ fleet status
+track  state     tasks  PR   last
+api    coding    4/9    #12  2m ago
+types  finished  6/6    #13  1h ago
+ui     waiting   -      -    after: api
 ```
 
-Each task is a separate Remote Control session, so they show up individually in
-the Claude app and you can switch between them there.
+Python 3 (stdlib + PyYAML), bash, tmux, git, gh and Claude Code. MIT licence.
+
+## Quickstart (about 5 minutes)
+
+```console
+$ git clone https://github.com/<owner>/agent-fleet && cd agent-fleet
+$ ./install.sh                    # copies bin/, lib/ and skills/; starts nothing
+$ fleet setup                     # once per machine; --check only prints the checklist
+$ fleet plan ~/work/myapp/docs/spec.md   # Claude drafts fleet.yaml and one brief per track; you edit
+$ fleet launch                    # worktrees, sessions, first message; also starts the governor
+$ fleet status
+```
+
+`fleet plan` takes the project from the repository that contains the spec: that
+repository becomes the project's `repo`, and the project is named after its
+folder unless you pass `--project <name>`.
+
+`fleet setup` is idempotent and asks before anything that needs `sudo` or
+downloads software. It checks `claude auth status` and `gh auth status` and
+tells you what to run if you are logged out; fleet never reads credentials.
+Add `~/.local/bin` to your `PATH` if the installer says so.
+
+`fleet setup --yes` answers every question with yes, including the `sudo`
+steps and the Claude Code installer, which is downloaded and run as
+`curl | bash`. Use it only on a machine where you are happy with both;
+without `--yes` each step asks first.
+
+A ready-made sample project lives in [examples/demo/](examples/demo/README.md): a small repository with a
+`fleet.yaml` and briefs you can read before trusting the tool with real work.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `fleet setup [--check] [--yes]` | Prepare this machine; `--check` prints the checklist only. |
+| `fleet plan <spec.md> [--project <name>] [--force]` | Planning session drafts `fleet.yaml` and briefs for review. Nothing launches. |
+| `fleet launch [--project <p>] [track...]` | Worktrees, per-track setup, sessions, first message. Tracks whose `after` tracks are not merged show as `waiting`. Safe to re-run. |
+| `fleet status [--project <p>] [track]` | Per track: state, task progress, PR, last activity. Adopted sessions are listed too (`adopted (watch-only)` or `adopted (live)`, with their `[target session:window]`). With a track, also its last message. |
+| `fleet govern [--pause\|--resume]` | Start the governor; `--pause` stops events to it, `--resume` restarts them. |
+| `fleet stop <track>` | Stop one track's session (or `governor`). |
+| `fleet start <track>` | Start a stopped session. |
+| `fleet pause` | Stop all track sessions and push their work; the governor keeps running. |
+| `fleet resume` | Bring the tracks back after a pause. |
+| `fleet push [--project <p>] [track]` | Push every track's work to GitHub now; sessions keep running. |
+| `fleet adopt <project> <track> --session-id <uuid> --cwd <dir> --tmux-target <session:window> [--restart] [--force]` | Watch a session that already runs in another tmux window. Starts, renames and types nothing; observe-only (no events reach the governor, `fleet-say` refuses) and never relaunched until `fleet adopt --live <project> <track> [--restart]`. `fleet adopt --remove <project> <track>` deletes the record only. See [Migrating from another supervisor](docs/setup-remote.md#migrating-from-another-supervisor). |
+| `fleet investigate [--run-tests] <project> "<question>"` | Start a one-off investigator session (model `models.investigator`, default `opus`) for a question the governor's helpers cannot answer. Default: `investigating (opus; read-only (enforced by plan mode); not a sandbox)`: plan mode plus deny rules for the write tools, `git push`, `gh`, `fleet` and `tmux`, enforced by Claude Code, but not a sandbox: read-only Bash commands, commands allowed by the repo's or user's settings, hooks and MCP tools may still run, and remote control lets whoever drives the session change the mode. Project settings (`.claude/settings.json`, hooks, allow rules) and `.mcp.json` servers are not loaded (`--setting-sources user --strict-mcp-config`); user-level settings still apply. It answers in its final message and the tick writes `~/fleet/governor/reports/<date>-<slug>.md`. `--run-tests`: `investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo (not enforced))`, in auto mode in a throwaway clone with no remote. The tick tells the governor with a 5-line summary and the session ends. One at a time, never while usage is paused; the governor always asks you first unless its Human rules allow it (and asks separately for `--run-tests`). `--status` shows it, `--stop` ends it. See [The investigator](docs/concepts.md#the-investigator). |
+| `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | Edit that track's model in `fleet.yaml`. Controller or subagents: restarts the track on the same conversation. Reviewer: rewrites the `<!-- fleet:reviewer -->` marker in the brief, does not restart, and prints a `fleet-say <project>/<track> "reviewer model is now X, re-read your brief"` line for you or the governor to run. Aliases only. |
+
+Helpers the governor uses (you can run them too):
+
+| Helper | Does |
+|---|---|
+| `fleet-say <track> "<msg>"` | Type a message into a session, prefixed `[from <sender>] ` (the fleet session whose pane runs it, else `shell`; a label, not authentication). Refused when a track pane addresses `governor`. Refuses if the pane is busy or in a dialog; a real unsent draft is cleared and quoted, never lost. Delivery is confirmed in the session transcript. |
+| `fleet-verify <pr>` | Trial-merge the PR in a throwaway worktree off `base`, run `checks`, list changed files, pattern-scan the added lines for secrets (a heuristic, not a guarantee), clean up. Never pushes. Exit 0 only when every step passed. |
+| `fleet-verify --together [<pr> ...]` | Merge several track PRs in `mergeOrder` in one throwaway worktree and report conflicts or duplicate definitions between them; `fleet-verify <pr>` also has a `process` step that flags refused actions done anyway. Never merges. Standing rules and `authority` are in [docs/concepts.md](docs/concepts.md). |
+| `fleet-rebase <branch>` | Rebase a branch that has no running session onto `base`; only conflicts in shared notes files are resolved (keep both sides); runs `checks`, then `push --force-with-lease` of that branch only. |
+| `fleet-trust <dir>` | Mark a directory trusted for Claude Code (explicit, on purpose). |
+
+`fleet-say` exit codes: `0` sent (or `sent (unconfirmed: ...)` when the session
+has no transcript to check), `1` refused (busy, dialog, empty message, unknown
+target, multi-line draft), `3` nudge cap reached (2 per session per hour, unless
+`--no-cap`), `4` `not delivered`: the text never showed up in the session
+transcript (each attempt waits about 30 seconds, so up to about a minute with the one retry). A caller must treat 4
+as a failure, not as success.
 
 ## Why worktrees
 
-Two Claude sessions sharing one working tree will overwrite each other's edits
-and collide on git operations. Every task gets its own checkout on its own
-branch (`worktree-<task>`) off a single clone, so they genuinely run in
-parallel. Pass `--no-worktree` for a directory that isn't a repo.
+Two Claude sessions sharing one working tree overwrite each other's edits and
+collide on git operations. Every track gets its own checkout at
+`<repo>/.claude/worktrees/<track>` on its own branch, off a single clone, so
+tracks genuinely run in parallel. Project files (`fleet.yaml`, briefs) live
+outside the repository in `~/fleet/<project>/`, so they never show up as
+untracked files in a worktree.
 
-## Install
+## Small examples
 
-Needs Linux with a systemd user session, `tmux`, `python3`, and
-[Claude Code](https://code.claude.com). Tested on Ubuntu 24.04.
-
-```bash
-git clone https://github.com/<you>/claude-tasks
-cd claude-tasks && ./install.sh
+```console
+$ fleet launch api                       # just one track
+$ fleet status ui                        # detail for one track
+$ fleet set-model ui reviewer opus       # after the governor suggests it and you agree
+$ fleet-verify 12                        # do the checks pass for PR #12? (a green run is not a security review)
+$ fleet-say api "brief says stop after Task 6: open the PR"
+sent to myapp/api
+$ fleet pause                            # usage limit close, or you are leaving
 ```
 
-That puts the scripts in `~/.local/bin`, enables a timer that reconciles every
-2 minutes, and enables linger so it runs without anyone logged in. Without
-systemd, run `ct-sync` from cron instead — the installer tells you how.
+## Reaching it from your phone
 
-## Use
+A Remote Control session has to start on the machine and disappears when its
+process dies. fleet keeps each track (Remote Control name = track name) and the
+governor (`governor`) alive with a timer, so there is always something for the
+Claude app or `claude.ai/code` to connect to. Talk to the governor for status,
+decisions and digests (default 10:00 and 18:00). Remote Control is off by
+default on Team and Enterprise plans; an owner enables it at
+claude.ai/admin-settings/claude-code. Running is not the same as reachable: a
+session can work locally while Remote Control shows a transient "Session creation
+failed"; check with `/remote-control` inside the session.
 
-```bash
-ct new                                # dated task: Task-YYYY-MM-DD, own directory
-ct add api-refactor ~/work/backend    # register a task, with its own worktree
-ct add notes ~/notes --no-worktree
-ct add track-m ~/work/repo --no-rc     # runs, but not reachable from the phone
-ct ls                                 # what is registered, and what is running
-ct stop api-refactor                  # leave it registered, shut the session
-ct start api-refactor
-ct rm api-refactor                    # unregister and close the window
-ct revive 7                           # register a task per conversation from the last 7 days
-ct reconnect <name>                   # retry Remote Control on a session showing FAILED
-ct sync                               # reconcile now instead of waiting
-```
+## Models and cost
 
-Claude Code refuses `--worktree` in an untrusted directory, so register once
-with `trust <dir>` (or run `claude` there and accept the dialog). `trust` is
-deliberately a separate, explicit command — that prompt exists to stop Claude
-running in code you have not vetted.
+Everything is an alias (`sonnet`, `opus`), never a pinned id. Defaults: track
+controllers, implementer subagents and the governor on `sonnet`; the reviewer
+and the planning session on `opus`. Override per project (`defaults.models`) or
+per track (`model`, `subagents`, `reviewer`). See
+[concepts](docs/concepts.md#models) and the illustrated page
+[docs/learn/track-roles-and-models.html](docs/learn/track-roles-and-models.html).
 
-Extra helpers: `sessions` lists saved conversations, `reopen <id>` brings one
-back as a live Remote Control session in the directory it started in, `dev`
-attaches the tmux session, `paras` shows windows, agents and worktrees.
+Illustrated pages: [how the fleet runs](docs/learn/how-the-fleet-runs.html),
+[the design](docs/learn/agent-fleet-design.html) and
+[track roles and models](docs/learn/track-roles-and-models.html).
 
-## Starting a task from your phone
+## Documentation
 
-You still cannot originate a session from the Claude app. But you can talk to
-one that is already running, and ask it to start another:
+- [docs/concepts.md](docs/concepts.md): tracks, worktrees, briefs, the governor, models
+- [docs/setup-local.md](docs/setup-local.md): Mac or Linux laptop
+- [docs/setup-remote.md](docs/setup-remote.md): any SSH server, GCP VM behind IAP, phone access
+- [docs/specs/2026-09-29-agent-fleet-design.md](docs/specs/2026-09-29-agent-fleet-design.md): the full design
 
-> run `ct add api-refactor ~/work/backend`
+## Notes and caveats
 
-The new session appears in the app seconds later. Keep one long-lived task as a
-launcher and this always works.
-
-## Running is not the same as reachable
-
-Remote Control session creation fails transiently. When it does, the window
-carries on working locally and `state` still says `running`, but the session
-never appears on your phone:
-
-```
-● Remote Control disconnected — Session creation failed — see debug log
-```
-
-`ct ls` therefore shows an `rc` column — `active`, `FAILED`, or `?` when the
-banner has scrolled past the 4000-line capture. `ct reconnect <name>` retries
-it, and refuses if there is unsent text in the prompt rather than corrupting
-it.
-
-Nothing retries this automatically: sending keystrokes into a session someone
-may be typing in is worse than the problem.
-
-## Recovering a conversation, and the session limit
-
-Two failures that look like lost work but are not.
-
-**A removed worktree does not remove its history.** The transcript lives under
-`~/.claude/projects/<mangled worktree path>/`, so deleting the worktree (to
-rewrite history, say) leaves it intact. Earlier versions of this tool assumed
-"no worktree directory" meant "first run" and launched without `--continue`,
-which came back as a blank session. It now checks for a transcript either way.
-To pick a specific conversation: `sessions` for the id, then
-`claude --resume <id>`.
-
-**A resumed conversation cannot reattach Remote Control.** Its reconnection
-record points at an RC session that no longer exists, and `/remote-control`
-keeps retrying that dead record:
-
-> Couldn't reconnect to your Remote Control session. Retry, or start a fresh
-> session without --resume.
-
-`--fork-session` fixes it: the conversation is resumed under a **new** session
-id, so there is no stale record. The message then changes to *"Session creation
-failed"*, which is the ordinary path.
-
-```bash
-claude --resume <id> --fork-session --remote-control <name>
-```
-
-**"Session creation failed" is usually transient.** It can persist across
-several retries and then clear on its own. There is **no documented per-account
-limit** on concurrent Remote Control sessions — server mode's `--capacity`
-defaults to 32 — so do not assume you have hit a cap. Retry, and if it keeps
-failing check that the subscription is active, which is what the docs point at.
-
-For tasks you only drive from a terminal, `--no-rc` skips Remote Control
-entirely. `ct ls` shows `off` for those.
-
-## One session per directory
-
-Two tasks pointing at the same directory both `--continue` the most recent
-conversation there, so the second one **takes the Remote Control registration
-off the first**, which reports:
-
-> Remote Control disconnected — another connection took over this session
-> (code 4090)
-
-The first session keeps running but vanishes from the app, and it does not
-recover on its own — restart it. `ct add` now refuses two `--no-worktree` tasks
-in one directory, and `ct new` gives each dated task its own folder. Worktree
-tasks were never affected.
-
-## Configuration
-
-| variable | default | meaning |
-|---|---|---|
-| `CLAUDE_TASKS_SESSION` | `main` | tmux session name |
-| `CLAUDE_TASKS_HOME` | `~/.config/claude-tasks` | where `tasks.json` lives |
-| `CLAUDE_TASKS_ROOT` | `~/work` | default root for the one-off helpers |
-
-The registry is plain JSON — edit it directly if you prefer, then `ct sync`.
-
-## How it works
-
-`ct sync` compares `tasks.json` against tmux and fixes the difference: creates a
-missing window, or restarts Claude if a window dropped back to a bare shell.
-It is idempotent, which is what makes it safe on a timer.
-
-Health is decided by **walking the pane's process tree** for a Claude process,
-not by reading `pane_current_command` — see below.
-
-## Notes from building it
-
-Four things that cost real debugging time, in case they save you some:
-
-- **`claude --continue` with no history exits** in interactive mode
-  (*"No conversation found to continue"*). `claude -p --continue` quietly starts
-  fresh instead, so a `-p` smoke test hides the bug entirely. `claude-tasks`
-  checks for an existing transcript and only passes `--continue` when there is
-  one.
-- **`send-keys` into a freshly created tmux window races the shell's startup.**
-  The text lands in the input buffer and gets replayed, running your command
-  twice. Windows are created with the command as their process instead.
-- **`pane_current_command` reports the pane's own process.** For a window
-  created as `bash -lc '<cmd>; exec bash -l'` that is `bash`, and Claude is its
-  child — so a perfectly healthy session reads as exited.
-- **A tmux server started directly by a systemd oneshot dies with the unit's
-  cgroup**, which is exactly the boot case the unit exists for. It is launched
-  via `systemd-run --user --scope` so it survives.
-
-Also: `RemainAfterExit=yes` on a oneshot makes `systemctl start` a silent no-op
-once active and stops a timer re-triggering it — and `daemon-reload` does not
-clear that state, so a unit can sit `active (exited)` with the timer showing
-`Trigger: n/a` until you explicitly `stop` it.
-
-## Caveats
-
-- **Remote Control is off by default on Team and Enterprise plans.** An Owner
-  has to enable it at
-  [claude.ai/admin-settings/claude-code](https://claude.ai/admin-settings/claude-code).
-  Until then `--remote-control` is accepted silently and nothing appears in the
-  app. Diagnose with `/remote-control` inside a session, not by staring at the
-  app.
-- This leans on Claude Code internals — the `~/.claude/projects` layout and the
-  rule that a project path is mangled by turning `/`, `_` and `.` into `-`.
-  Both could change between versions. Built against Claude Code 2.1.273.
-- Linux and systemd only. macOS would need a launchd equivalent.
+- fleet never merges, and never force-pushes `base` or `main`. When you merge, use a noreply identity
+  so your personal email stays out of a public history; see
+  [docs/setup-local.md](docs/setup-local.md#merging-pull-requests-with-a-noreply-identity).
+- It leans on Claude Code internals (the `~/.claude/projects` layout).
 - While a Remote Control session is connected, its transcript is stored on
   Anthropic's servers to sync across devices. Execution stays local.
+- Two sessions must never share one directory: they take Remote Control away
+  from each other (`another connection took over this session`). Worktrees per
+  track avoid this.
 
 ## Licence
 

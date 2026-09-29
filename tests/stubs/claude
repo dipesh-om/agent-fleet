@@ -1,0 +1,132 @@
+#!/bin/bash
+# Test stub for claude. With -p: canned reply. Otherwise an interactive session
+# that records each stdin line in $HOME/.stub/claude.input.
+here="$(dirname "$0")"
+[ -d "$HOME" ] || exit 0
+mkdir -p "$HOME/.stub"
+interactive=1
+for a in "$@"; do case "$a" in -p|--print|--version|auth) interactive=0;; esac; done
+python3 "$here/_reply.py" claude "$@"
+code=$?
+# STUB_TOUCH=<path>: create that file, to show the umask the session runs under
+[ -n "$STUB_TOUCH" ] && : > "$STUB_TOUCH"
+printf '%s\n' "$@" > "$HOME/.stub/claude.argv.$(basename "$PWD")"
+env | grep '^CLAUDE_' | sort > "$HOME/.stub/claude.env.$(basename "$PWD")"
+if [ "$interactive" = 0 ] || [ "$code" != 0 ]; then exit "$code"; fi
+sid=""; prev=""
+for a in "$@"; do
+  case "$prev" in --session-id|--resume) sid="$a";; esac
+  prev="$a"
+done
+# A received line goes to the input log and, like the real CLI, to the session transcript
+# ($HOME/.claude/projects/<cwd with non-alphanumerics as ->/<session id>.jsonl).
+tdir() { printf '%s' "$HOME/.claude/projects/$(printf '%s' "${PWD%/}" | sed 's/[^A-Za-z0-9]/-/g')"; }
+# STUB_TRANSCRIPT=1: like the real CLI, a started session already has its transcript file
+if [ -n "$sid" ] && [ -n "$STUB_TRANSCRIPT" ]; then mkdir -p "$(tdir)"; : >> "$(tdir)/$sid.jsonl"; fi
+# STUB_INVESTIGATE=1|nofile|empty: act as an investigator (write the report the brief asks for, say DONE);
+# STUB_INVESTIGATE=die: exit at once without a report.
+if [ -n "$STUB_INVESTIGATE" ]; then
+  [ "$STUB_INVESTIGATE" = die ] && exit 0
+  python3 "$here/_investigate.py" "${!#}" "$STUB_INVESTIGATE" "$PWD" "$sid"
+fi
+record() {
+  if [ -n "$sid" ]; then
+    d="$(tdir)"
+    mkdir -p "$d"
+    if [ -n "$STUB_QUEUE" ]; then  # a message typed while the agent works is queued first
+      python3 -c 'import json,sys; print(json.dumps({"type":"queue-operation","operation":"enqueue","content":sys.argv[1]}, ensure_ascii=False))' "$1" >> "$d/$sid.jsonl"
+    else
+      python3 -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}, ensure_ascii=False))' "$1" >> "$d/$sid.jsonl"
+    fi
+  fi
+  printf '%s\n' "$1" >> "$HOME/.stub/claude.input"
+}
+if [ -n "$STUB_RAW$STUB_PLACEHOLDER$STUB_SLOWCLEAR$STUB_DIALOG$STUB_SLOWREDRAW$STUB_IGNORE_CU$STUB_BUSY$STUB_DIALOG_ONCE$STUB_DROP$STUB_DELAY$STUB_NOENTER$STUB_NOTE$STUB_CU_LIMIT" ]; then
+  # TUI-like mode: char-at-a-time input, the screen is the input box only. Modes (env):
+  #   STUB_PLACEHOLDER=1|text  an empty box shows 'Try "fix the tests"'
+  #   STUB_PLACEHOLDER=dim     an empty box shows dim (SGR faint) text without any Try
+  #   STUB_SLOWCLEAR=1         C-u deletes one character only
+  #   STUB_IGNORE_CU=1         C-u does nothing
+  #   STUB_SLOWREDRAW=<secs>   the redraw after C-u is delayed
+  #   STUB_DIALOG=1            a permission dialog with a '❯ 1. Yes' menu; typed keys go to claude.keys
+  #   STUB_BUSY=1              'esc to interrupt' is shown under the box
+  #   STUB_DIALOG_ONCE=1       the first submitted line is swallowed by a dialog that only Esc closes
+  #   STUB_DROP=<n>            the first n submitted lines are silently lost (99: all of them)
+  #   STUB_DELAY=<secs>        a submitted line reaches the transcript this much later
+  #   STUB_NOENTER=1           Enter does nothing (the text stays in the box)
+  #   STUB_DIALOG_ONCE=other   the swallowing dialog has no known phrase
+  #   STUB_DIALOG=footer / STUB_DIALOG_ONCE=footer  a dialog with an empty prompt line and an 'Enter to confirm' footer
+  #   STUB_DIALOG_STICKY=1     Esc does not close that dialog
+  #   STUB_CU_LIMIT=<n>        C-u works n times, then does nothing
+  #   STUB_NOTE=<text>         a line of ordinary output is shown above the box
+  #   STUB_QUEUE=1             received lines reach the transcript as queue-operation records
+  #   STUB_RAW=1               plain raw mode; the character ¶ in the input starts a continuation line
+  # Every received key is appended to $HOME/.stub/claude.keys (Enter as <CR>).
+  stty -echo -icanon
+  buf=""; dlg=0; drops="${STUB_DROP:-0}"; once="$STUB_DIALOG_ONCE"; cu_left="${STUB_CU_LIMIT:-999999}"
+  draw() {
+    printf '\033[H\033[2J\033[3J'
+    if [ -n "$STUB_DIALOG" ] || [ "$dlg" = 1 ]; then
+      if [ "$STUB_DIALOG" = footer ] || { [ "$STUB_DIALOG_ONCE" = footer ] && [ "$dlg" = 1 ]; }; then
+        printf 'Some settings\n❯ \nEnter to confirm · Esc to cancel\n'
+      elif [ "$STUB_DIALOG_ONCE" = other ]; then printf 'Something unfamiliar\n❯ 1. Yes\n  2. No\n'
+      else printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n'; fi
+      return
+    fi
+    [ -n "$STUB_NOTE" ] && printf '%s\n' "$STUB_NOTE"
+    if [ -z "$buf" ] && [ "$STUB_PLACEHOLDER" = dim ]; then printf '❯ \033[2mask me anything\033[0m\n'
+    elif [ -z "$buf" ] && [ -n "$STUB_PLACEHOLDER" ]; then printf '❯ Try "fix the tests"\n'
+    else
+      rest="$buf"; first=1
+      while :; do
+        line="${rest%%¶*}"
+        if [ "$first" = 1 ]; then printf '❯ %s\n' "$line"; else printf '  %s\n' "$line"; fi
+        first=0
+        case "$rest" in *¶*) rest="${rest#*¶}";; *) break;; esac
+      done
+    fi
+    printf '────────────\n'
+    [ -n "$STUB_BUSY" ] && printf 'esc to interrupt\n'
+  }
+  draw
+  while IFS= read -rsn1 c; do
+    printf '%s' "${c:-<CR>}" >> "$HOME/.stub/claude.keys"
+    if [ -n "$STUB_DIALOG" ]; then continue; fi
+    if [ "$dlg" = 1 ]; then
+      [ "$c" = $'\x1b' ] && [ -z "$STUB_DIALOG_STICKY" ] && dlg=0
+      draw; continue
+    fi
+    if [ -z "$c" ]; then
+      if [ -n "$STUB_NOENTER" ]; then continue; fi
+      if [ -n "$once" ]; then once=""; dlg=1; buf=""
+      elif [ "$drops" -gt 0 ]; then drops=$((drops - 1)); buf=""
+      else
+        [ -n "$STUB_DELAY" ] && sleep "$STUB_DELAY"
+        record "$buf"
+        buf=""
+      fi
+    elif [ "$c" = $'\x15' ]; then
+      if [ "$cu_left" -le 0 ]; then :
+      elif [ -n "$STUB_SLOWCLEAR" ]; then cu_left=$((cu_left - 1)); buf="${buf%?}"
+      elif [ -z "$STUB_IGNORE_CU" ]; then cu_left=$((cu_left - 1)); buf=""; fi
+      [ -n "$STUB_SLOWREDRAW" ] && sleep "$STUB_SLOWREDRAW"
+    else
+      buf="$buf$c"
+    fi
+    draw
+  done
+  exit 0
+fi
+printf '❯ '
+while IFS= read -r line; do
+  # test-only controls (not recorded): fake a busy or limited pane, or go idle again.
+  # Like the real screen: text above, a fresh empty prompt as the last line.
+  case "$line" in
+    /busy) printf '\n%.0s' $(seq 1 20); printf '* Working... (esc to interrupt)\n❯ '; continue;;
+    /idle) printf '\n%.0s' $(seq 1 20); printf '❯ '; continue;;
+    /limit) printf "\n%.0s" $(seq 1 20); printf "You've hit your 5-hour limit - resets 3am\n❯ "; continue;;
+  esac
+  record "$line"
+  printf '❯ '
+done
+exit 0

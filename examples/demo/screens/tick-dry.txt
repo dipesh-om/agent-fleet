@@ -1,0 +1,6 @@
+$ fleet-tick --dry-run
+dry run: would sync 2 registered sessions and restart any that stopped (skipped)
+dry run: would run the usage guard (claude -p /usage, at most every 10 min; skipped)
+[event 09:14] 2 changes
+- demo/core: finished: "All done. Draft PR #1 is open."
+- demo/core: PR #1 opened

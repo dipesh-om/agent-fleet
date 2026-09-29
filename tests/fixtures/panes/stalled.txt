@@ -1,0 +1,8 @@
+● Task 4 merged. Kicked off the client work.
+
+  Waiting on Task 5 agent to finish; it is still running.
+
+╭──────────────────────────────╮
+│ ❯
+╰──────────────────────────────╯
+  ? for shortcuts

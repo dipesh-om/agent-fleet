@@ -1,0 +1,14 @@
+repo: /tmp/myapp-does-not-need-to-exist
+base: v3
+checks: [npm run typecheck, npm run lint, npm test]
+mergeOrder: [api, types, ui]
+forbidden: ["the production database", "apps/*/.env*"]
+defaults: { mode: auto, models: { controller: sonnet, subagents: sonnet, reviewer: opus }, compactAt: 50 }
+tracks:
+  api:
+    branch: v3-api
+    brief: briefs/api.md
+    stopAfter: "Task 6"
+    setup: ./scripts/track-db.sh up
+  types: { branch: v3-types, brief: briefs/types.md }
+  ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api], model: opus }

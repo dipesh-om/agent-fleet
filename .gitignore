@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+.venv/
+.leak-deny
+.claude/worktrees/
+.superpowers/

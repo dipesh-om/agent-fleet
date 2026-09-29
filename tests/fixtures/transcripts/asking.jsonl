@@ -1,0 +1,3 @@
+{"type":"user","message":{"role":"user","content":"Read and follow your brief: /x/briefs/api.md"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Two options exist. Which one should I take, A or B?"}],"stop_reason":"end_turn"}}
+{"type":"last-prompt","lastPrompt":"x"}

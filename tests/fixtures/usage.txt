@@ -1,0 +1,7 @@
+Settings: Usage
+
+Current session: 54% used · resets 3am (UTC)
+
+Current week (all models): 25% used · resets Oct 4 at 9am (UTC)
+
+Current week (Sonnet only): 3% used
