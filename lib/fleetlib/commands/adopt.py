@@ -180,6 +180,8 @@ def _run(args) -> int:
         project.check_project_name(proj)
     except project.ProjectError as e:
         return _fail(str(e))
+    if track == "investigate":
+        return _fail("the track name 'investigate' is reserved for the investigator session")
     if not project.NAME_RE.fullmatch(track):
         return _fail(f"track name '{track}' must match [a-z0-9][a-z0-9_-]{{0,39}}")
     sid, cwd, target = opts["--session-id"], opts["--cwd"], opts["--tmux-target"]

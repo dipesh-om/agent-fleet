@@ -35,7 +35,7 @@ TEST_MODE = "auto"
 MARK_START, MARK_END = "<<<FLEET-REPORT", "FLEET-REPORT>>>"
 TAIL_BYTES = 3 * 1024 * 1024   # how much of the end of the transcript is searched for the final message
 # variables the session should not inherit: tokens and agents that could push or call GitHub
-SCRUB_PATTERN = re.compile(r".*(_TOKEN|_PASSWORD|_API_KEY|_SECRET.*)$")
+SCRUB_PATTERN = re.compile(r".*(_TOKEN|_PASSWORD|_API_KEY|_SECRET.*|_PAT|_KEY|_CREDENTIALS)$|^DATABASE_URL$", re.I)
 SCRUB_KEEP = re.compile(r"^(ANTHROPIC_|CLAUDE_)")   # Claude Code's own login
 SCRUB = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GIT_ASKPASS",
          "SSH_ASKPASS", "SSH_AUTH_SOCK", "GIT_SSH", "GIT_SSH_COMMAND", "NPM_TOKEN", "AWS_ACCESS_KEY_ID",
@@ -64,6 +64,16 @@ _HARDEN_GIT = (
 )
 
 
+# copied GIT_CONFIG entries that carry credentials or rewrite URLs are not passed on
+_DROP_GIT = re.compile(r"extraheader|credential|^url\..*insteadof", re.I)
+
+
+def refuse_adopted(old, everyone):
+    """supervisor.replace guard: never overwrite an adopted record that happens to share our name."""
+    if old is not None and old.get("adopted"):
+        raise InvestigateError(f"{old.get('name')} is an adopted session; fleet adopt --remove it first")
+
+
 def harden_env(environ=None) -> dict:
     """Env for the investigator. GIT_CONFIG_* entries already in `environ` come first, ours after."""
     environ = os.environ if environ is None else environ
@@ -71,15 +81,16 @@ def harden_env(environ=None) -> dict:
         n = int(environ.get("GIT_CONFIG_COUNT", "0"))
     except ValueError:
         n = 0
-    env = {}
+    env, kept = {}, []
     for i in range(max(0, min(n, 100))):
         k, v = environ.get(f"GIT_CONFIG_KEY_{i}"), environ.get(f"GIT_CONFIG_VALUE_{i}")
         if k is None or v is None:
-            n = i
             break
+        if not _DROP_GIT.search(k):
+            kept.append((k, v))
+    n = len(kept)
+    for i, (k, v) in enumerate(kept):
         env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
-    else:
-        n = max(0, min(n, 100))
     for j, (k, v) in enumerate(_HARDEN_GIT):
         env[f"GIT_CONFIG_KEY_{n + j}"], env[f"GIT_CONFIG_VALUE_{n + j}"] = k, v
     env["GIT_CONFIG_COUNT"] = str(n + len(_HARDEN_GIT))
@@ -299,7 +310,7 @@ def start(cfg, p, question, now=None, run_tests=False) -> dict:
             os.makedirs(os.path.dirname(brief), exist_ok=True)
             with paths.open_private(brief) as f:
                 f.write(render_brief(p, question, worktree, work_report, run_tests=run_tests))
-            rec = supervisor.replace(rec)
+            rec = supervisor.replace(rec, refuse_adopted)
         except BaseException:
             _remove_worktree(p.repo, worktree)
             raise
