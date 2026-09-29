@@ -1,0 +1,137 @@
+# Concepts
+
+## Tracks
+
+A **track** is one slice of a plan that a single Claude session (its
+*controller*) builds on its own branch. Tracks should not edit the same files.
+They are declared in `~/fleet/<project>/fleet.yaml`:
+
+```yaml
+repo: ~/work/myapp
+base: v3                       # branch tracks start from and merge into
+checks: [npm run typecheck, npm run lint, npm test]
+mergeOrder: [api, types, ui]
+tracks:
+  api:   { branch: v3-api,   brief: briefs/api.md }
+  types: { branch: v3-types, brief: briefs/types.md }
+  ui:    { branch: v3-ui,    brief: briefs/ui.md, after: [api] }
+```
+
+`after` lists tracks that must be merged into `base` before this one starts;
+until then `fleet status` shows it as `waiting` and the governor launches it
+when the time comes. `checks` are the commands a PR must pass.
+
+## Worktrees
+
+Each track runs in `<repo>/.claude/worktrees/<track>` on its own `branch`, so
+parallel sessions never touch the same files on disk. `fleet launch` creates the
+worktree (or reuses one), runs the optional per-track `setup` command with
+`FLEET_TRACK` and `FLEET_PORT_OFFSET` (0, 100, 200... by track order) so every
+track can run its own database on its own ports, then starts the session in tmux
+and sends the first message `Read and follow your brief: <path>`. The session id
+is recorded so a restart resumes that exact conversation. Re-running
+`fleet launch` after a partial failure reuses everything.
+
+## Briefs
+
+A brief (`~/fleet/<project>/briefs/<track>.md`, from `templates/brief.md`) is the
+track's whole instruction: what it builds, the files it owns, scope and stop
+point, how to work (tests first, one implementer and one reviewer subagent per
+task, one conventional commit per task, a ledger line in the plan), the rules
+(never edit other tracks' files, never touch the `forbidden` list, never merge),
+what to do when finished (push, open a draft PR) and, when unsure, to end the
+message with one clear question. `fleet plan <spec.md>` drafts them for you to
+review.
+
+## The governor
+
+The governor is one long-lived Claude session plus a non-AI scheduler
+(`fleet-tick`, every 2 minutes) that detects changes and wakes it only when
+something happened, so nothing thinks while nothing changes. It:
+
+| Event | What the governor does |
+|---|---|
+| stalled, hung, dead subagent | tells the session what is wrong and to redo the task; then nudges again; the third time it tells you |
+| routine question | answers from the brief and plan ("brief says stop after Task 6: open the PR") |
+| real decision | relays it to you once, with a small example, and passes your answer to affected sessions |
+| PR ready | runs `fleet-verify`; green and next in `mergeOrder` gives "#n ready to merge" with the `gh pr merge` command |
+| merged | tells the other tracks `base` moved and launches tracks that were waiting |
+| usage warning | tells you; at the pause threshold `fleet pause` pushes the work first |
+
+It talks to sessions with `fleet-say`. That helper only types when the input box
+is provably empty (or holds a placeholder), clears a real unsent draft and
+quotes it in the message, and never types into a dialog. Delivery is confirmed
+by finding the message in the session's transcript. Exit codes: `0` sent, `1`
+refused, `3` nudge cap (2 per session per hour), `4` `not delivered`, which the
+governor must report as a failure. `fleet-rebase` handles branches nobody is
+running (union-merging only shared notes files listed under `notes:`), and
+`fleet-verify` does the trial merge.
+
+It never merges, never force-pushes `base` or `main`, never decides product
+questions, never changes a model or effort setting without your yes in chat, and
+never accepts or changes a Claude Code settings dialog. `fleet govern --pause`
+stops events to it; `fleet stop governor` stops the session.
+
+## Models
+
+Roles: `controller` (a track's main session), `subagents` (implementers),
+`reviewer` (the review subagents), `governor` and `planner`. The config file
+`~/.config/fleet/config.yaml` holds the defaults, written by `fleet setup`:
+
+```yaml
+models: { controller: sonnet, subagents: sonnet, reviewer: opus, governor: sonnet, planner: opus }
+effort: { governor: medium }
+```
+
+Why these defaults:
+
+- Sonnet costs about half of Opus per token and is the everyday coding model,
+  so tracks, implementer subagents and the governor default to it.
+- Planning a whole project is a one-off, so Opus pays for itself there.
+- The reviewer role, judging whether a change is merge-ready without revision,
+  is where Opus is clearly stronger. It is the one role worth the Opus price.
+- Always aliases (`sonnet`, `opus`, `fable`), never pinned ids. Sessions then
+  follow the newest model after a Claude Code update. A pinned id is rejected
+  with `use an alias such as sonnet`.
+
+Resolution, most specific first: the track's own key (`model` for the
+controller, `subagents`, `reviewer`), then the project's `defaults.models`, then
+the config's `models`. So the reviewer for a track is `tracks.<name>.reviewer`,
+else `defaults.models.reviewer`, else `models.reviewer`. A hard track can move
+its controller to `opus`, and a cheap project can put its reviewer on `sonnet`:
+
+```yaml
+# ~/fleet/myapp/fleet.yaml
+defaults: { models: { reviewer: sonnet } }          # cheap project: every reviewer on sonnet
+tracks:
+  ui: { branch: v3-ui, brief: briefs/ui.md, model: opus, reviewer: opus }   # hard track
+```
+
+fleet passes `--model <alias>` to a session, `CLAUDE_CODE_SUBAGENT_MODEL` for its
+implementer subagents, and tells the controller (in the brief) to dispatch
+reviewer subagents with `model: <reviewer>`.
+
+**Effort.** `--effort <level>` is passed only when set: `low`, `medium`, `high`,
+`xhigh` or `max`, in config `effort`, project `defaults.effort` (roles
+`controller`, `governor`, `planner`) or a track's `effort` (its controller). No
+default is `max`; the only default is `governor: medium`. Higher is not always
+better: on a merge-ready coding benchmark Sonnet 5.5 scored lower at `max` than
+one level below because it over-reviewed beyond the task, so raise effort per
+role only when there is evidence.
+
+**When quality slips.** The governor counts a track's review fixes (ledger lines
+marked `review: fixes`) and PR check failures over 7 days. At 3 or more it
+suggests a model upgrade, at most once per track per week, for example:
+
+> Track ui: 3 reviews needed fixes and 1 PR check failed this week. Suggest
+> `tracks.ui.reviewer: opus` (or `tracks.ui.model: opus` for the controller).
+
+It only suggests. After you say yes, it (or you) runs:
+
+```console
+$ fleet set-model ui reviewer opus
+```
+
+which edits `fleet.yaml` and restarts the track on the same conversation. The
+illustrated version of this section is
+[track-roles-and-models](learn/track-roles-and-models.html).
