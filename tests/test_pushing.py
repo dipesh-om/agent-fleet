@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from tests.gitrepo import IDENT, GitRepo, commit_file, git as tgit
-from tests.helpers import FleetTestCase
+from tests.helpers import FleetTestCase, STUBS
 
 YAML = """\
 repo: {repo}
@@ -416,6 +416,18 @@ class UsageGuardTests(PauseResumeTests):
 
     def usage(self, s, w=10):
         self.reply(USAGE_OUT.format(s=s, w=w))
+
+    def test_usage_finds_claude_in_local_bin_off_path(self):
+        d = os.path.join(self.fleet.home, ".local", "bin")
+        os.makedirs(d)
+        path = os.path.join(d, "claude")
+        with open(path, "w") as f:
+            f.write('#!/bin/bash\nexec "%s" "$@"\n' % os.path.join(STUBS, "claude"))
+        os.chmod(path, 0o755)
+        self.usage(50)
+        with mock.patch.dict(os.environ, {"HOME": self.fleet.home, "PATH": "/usr/bin:/bin"}):
+            self.assertEqual(self.pushing._claude_usage(), 50)
+        self.assertEqual(len(self.claude_calls()), 1)
 
     def test_parse_usage(self):
         p = self.pushing._parse_usage

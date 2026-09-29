@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from . import project, secrets, supervisor
+from . import paths, project, secrets, supervisor
 
 SNAP_SUFFIX = "-wip-snap"
 USAGE_EVERY = 600
@@ -240,7 +240,7 @@ def _parse_usage(text):
 
 def _claude_usage():
     try:
-        r = subprocess.run(["claude", "-p", "/usage"], capture_output=True, text=True,
+        r = subprocess.run([paths.claude_cmd(), "-p", "/usage"], capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=USAGE_TIMEOUT)
     except FileNotFoundError:
         from . import tick  # tick imports this module; import late

@@ -53,7 +53,7 @@ def _yaml_ok():
 
 
 def check_packages(plat):
-    missing = [b for b in ("git", "tmux", "gh", "python3") if not shutil.which(b)]
+    missing = [b for b in ("git", "tmux", "gh", "python3") if not paths.find_bin(b)]
     if not _yaml_ok():
         missing.append("PyYAML")
     if plat == "mac":
@@ -76,30 +76,42 @@ def check_packages(plat):
                  fix, True, why)
 
 
+OFF_PATH_NOTE = ('found in ~/.local/bin, which is not on PATH; add to your shell profile: '
+                 'export PATH="$HOME/.local/bin:$PATH"')
+
+
+def _off_path(name):
+    return paths.find_bin(name) is not None and not paths.on_path(name)
+
+
 def check_claude():
-    if not shutil.which("claude"):
+    claude = paths.find_claude()
+    if not claude:
         def fix():
             return run_visible(CLAUDE_INSTALL, shell=True)
         return Check("claude", False, "claude: not installed", fix, True,
                      "downloads and runs the official installer: " + CLAUDE_INSTALL)
-    _, ver = out(["claude", "--version"])
+    note = f" ({OFF_PATH_NOTE})" if _off_path("claude") else ""
+    _, ver = out([claude, "--version"])
     m = re.search(r"\d+\.\d+(\.\d+)*", ver)
     label = "claude " + m.group(0) if m else "claude"
-    code, _ = out(["claude", "auth", "status"])
+    code, _ = out([claude, "auth", "status"])
     if code != 0:
-        return Check("claude-login", False, "claude: logged out — run: claude  then /login")
-    return Check("claude-login", True, label + ", logged in")
+        return Check("claude-login", False, "claude: logged out \u2014 run: claude  then /login" + note)
+    return Check("claude-login", True, label + ", logged in" + note)
 
 
 def check_gh():
-    if not shutil.which("gh"):
+    gh = paths.find_bin("gh")
+    if not gh:
         return Check("gh-login", False, "gh: not installed")
-    code, text = out(["gh", "auth", "status"])
+    code, text = out([gh, "auth", "status"])
     if code != 0:
-        return Check("gh-login", False, "gh: logged out — run: gh auth login")
+        return Check("gh-login", False, "gh: logged out \u2014 run: gh auth login")
     scopes = " ".join(re.findall(r"[Ss]copes?:(.*)", text))
     scoped = re.search(r"\brepo\b", scopes) is not None
-    return Check("gh-login", True, "gh logged in" + (" (repo scope)" if scoped else ""))
+    note = f" ({OFF_PATH_NOTE})" if _off_path("gh") else ""
+    return Check("gh-login", True, "gh logged in" + (" (repo scope)" if scoped else "") + note)
 
 
 def _share(*p):

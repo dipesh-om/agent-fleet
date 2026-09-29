@@ -1,10 +1,40 @@
 """All filesystem locations used by agent-fleet, derived from $HOME."""
 import os
 import re
+import shutil
 
 
 def home() -> str:
     return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+LOCAL_BIN = os.path.join(".local", "bin")
+
+
+def find_bin(name):
+    """Full path of `name`: on PATH, else in ~/.local/bin (where the claude installer puts it, and
+    a folder a timer or a minimal shell often lacks on PATH); None when neither has it."""
+    found = shutil.which(name)
+    if found:
+        return found
+    cand = os.path.join(home(), LOCAL_BIN, name)
+    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+
+
+def on_path(name):
+    return shutil.which(name) is not None
+
+
+def find_claude():
+    return find_bin("claude")
+
+
+def claude_cmd():
+    """What to run for claude: the bare name when PATH has it (or it is nowhere, so the caller's
+    not-found handling still applies), else the full ~/.local/bin path."""
+    if on_path("claude"):
+        return "claude"
+    return find_claude() or "claude"
 
 
 def config_path() -> str:

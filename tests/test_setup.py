@@ -171,6 +171,64 @@ class SetupTests(FleetTestCase):
         self.assertEqual(self.files(), [])
         self.assertEqual(self.fleet.stub_log("systemctl"), [])
 
+    def install_local(self, name="claude"):
+        d = os.path.join(self.fleet.home, ".local", "bin")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name)
+        with open(path, "w") as f:
+            f.write('#!/bin/bash\nexec "%s" "$@"\n' % os.path.join(STUBS, name))
+        os.chmod(path, 0o755)
+        return path
+
+    def test_claude_found_in_local_bin_with_a_path_note(self):
+        self.healthy()
+        self.fleet.env["PATH"] = self.tools_without_claude()
+        self.install_local()
+        r = self.setup_cmd("--check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("not installed", r.stdout)
+        self.assertIn("✓ claude 2.1.0, logged in", r.stdout)
+        self.assertIn("found in ~/.local/bin, which is not on PATH", r.stdout)
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', r.stdout)
+
+    def test_no_note_when_claude_is_on_path(self):
+        self.healthy()
+        self.install_local()
+        r = self.setup_cmd("--check")
+        self.assertNotIn("not on PATH", r.stdout)
+
+    def test_logged_out_claude_in_local_bin_is_still_found(self):
+        self.healthy()
+        self.restub("claude", "", code=1, when="auth status")
+        self.fleet.env["PATH"] = self.tools_without_claude()
+        self.install_local()
+        r = self.setup_cmd("--check")
+        self.assertIn("! claude: logged out", r.stdout)
+        self.assertNotIn("not installed", r.stdout)
+
+    def test_gh_found_in_local_bin(self):
+        self.healthy()
+        d = self.tools_without_claude()
+        os.unlink(os.path.join(d, "gh"))
+        self.fleet.env["PATH"] = d
+        self.install_local("gh")
+        self.install_local("claude")
+        r = self.setup_cmd("--check")
+        self.assertIn("✓ gh logged in (repo scope)", r.stdout)
+        self.assertNotIn("missing: gh", r.stdout)
+
+    def test_find_claude_helper(self):
+        from fleetlib import paths
+        self.fleet.env["PATH"] = self.tools_without_claude()
+        with mock.patch.dict(os.environ, {"HOME": self.fleet.home, "PATH": self.fleet.env["PATH"]}):
+            self.assertIsNone(paths.find_claude())
+            self.assertEqual(paths.claude_cmd(), "claude")
+            path = self.install_local()
+            self.assertEqual(paths.find_claude(), path)
+            self.assertEqual(paths.claude_cmd(), path)
+        with mock.patch.dict(os.environ, {"HOME": self.fleet.home, "PATH": STUBS + ":/usr/bin"}):
+            self.assertEqual(paths.claude_cmd(), "claude")
+
 
 class CliTests(FleetTestCase):
     def test_cli_lists_set_model(self):
