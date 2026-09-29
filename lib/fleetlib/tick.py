@@ -6,7 +6,6 @@ Steps 1 and 2 (supervisor sync, usage guard) run first and independently. Every 
 its own try/except that logs the traceback to tick.log and carries on, so one broken detector
 never stops restarts or the usage guard.
 """
-import contextlib
 import copy
 import fcntl
 import os
@@ -21,7 +20,6 @@ from . import (clock, config, detect, events, ghwatch, governor, paths, project,
 LOG_MAX = 1_000_000
 LOG_KEEP = 500_000
 PENDING_MAX = 500
-LOCK_WAIT = 60
 USAGE_CMD = "claude -p /usage"
 
 
@@ -68,29 +66,6 @@ def _lock_fd():
     return os.open(os.path.join(paths.state_dir(), "tick.lock"), os.O_CREAT | os.O_RDWR, 0o644)
 
 
-class LockBusy(Exception):
-    pass
-
-
-@contextlib.contextmanager
-def state_lock(wait=LOCK_WAIT):
-    """Exclusive lock on the tick state; raises LockBusy rather than letting a caller run unlocked."""
-    fd = _lock_fd()
-    end = time.time() + wait
-    try:
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.time() >= end:
-                    raise LockBusy("another fleet-tick holds the state lock; try again shortly")
-                time.sleep(0.1)
-        yield
-    finally:
-        os.close(fd)  # closing releases the lock
-
-
 def _step(label, fn, default=None):
     try:
         return fn()
@@ -101,7 +76,7 @@ def _step(label, fn, default=None):
 
 # -- detectors
 
-def _check_sessions(p, st, live, now):
+def _check_sessions(p, st, live, now, tz=None):
     """(event lines, a limit condition is new) for the registered, live tracks of one project."""
     conds, scope = [], set()
     for t in p.tracks.values():
@@ -113,7 +88,7 @@ def _check_sessions(p, st, live, now):
         def one(rec=rec, name=name):
             pane = tmux.capture(name)
             info = transcript.read(rec["cwd"], rec["session_id"])
-            return detect.session_conditions(name, pane, info, time.time())
+            return detect.session_conditions(name, pane, info, time.time(), tz)
         got = _step(f"{name} detectors", one)
         if got is None:
             continue
@@ -136,7 +111,7 @@ def _check_github(p, dry):
 
 def _check_project(cfg, p, st, live, now, dry):
     lines, limit = [], False
-    got = _step(f"{p.name} sessions", lambda: _check_sessions(p, st, live, now))
+    got = _step(f"{p.name} sessions", lambda: _check_sessions(p, st, live, now, cfg.get("timezone") or "UTC"))
     if got:
         lines += got[0]
         limit = got[1]

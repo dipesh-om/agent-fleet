@@ -5,8 +5,9 @@ No subprocess, no clock reads and no file access here; callers pass everything i
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
-from . import tmux
+from . import clock, tmux
 
 STALLED_IDLE = 1200   # 20 min
 HUNG_SILENT = 1800    # 30 min
@@ -30,8 +31,11 @@ class Condition:
     text: str
 
 
-def _hhmm(ts):
-    return time.strftime("%H:%M", time.localtime(ts))
+def _hhmm(ts, tz=None):
+    """HH:MM in the configured timezone (the same one the event header uses); machine-local if none given."""
+    if tz is None:
+        return time.strftime("%H:%M", time.localtime(ts))
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone(clock.zone(tz)).strftime("%H:%M")
 
 
 def _tail(text, n=QUOTE_MAX):
@@ -43,7 +47,7 @@ def _last_paragraph(text):
     return " ".join(paras[-1].split()) if paras else ""
 
 
-def session_conditions(name, pane, info, now):
+def session_conditions(name, pane, info, now, tz=None):
     out = []
 
     def add(kind, text):
@@ -66,17 +70,17 @@ def session_conditions(name, pane, info, now):
         live = any((not s.finished) and now - s.mtime < DEAD_SUB_SILENT for s in subs)
         if m and not live:
             add("stalled", 'stalled %dm ("%s"; agent log silent since %s)'
-                % (idle_s // 60, _tail(m.group(0)), _hhmm(newest)))
+                % (idle_s // 60, _tail(m.group(0)), _hhmm(newest, tz)))
 
     if busy and now - newest >= HUNG_SILENT:
         add("hung", "hung %dm (busy, no transcript write since %s)"
-            % ((now - newest) // 60, _hhmm(newest)))
+            % ((now - newest) // 60, _hhmm(newest, tz)))
 
     dead = [s for s in subs if (not s.finished) and now - s.mtime >= DEAD_SUB_SILENT]
     if dead:
         last = max(s.mtime for s in dead)
         add("dead-subagent", "dead subagent: %d listed as running, log silent %dm since %s"
-            % (len(dead), (now - last) // 60, _hhmm(last)))
+            % (len(dead), (now - last) // 60, _hhmm(last, tz)))
 
     if not busy and idle_s >= ASKING_IDLE and info.last_is_final and text.rstrip().endswith("?"):
         add("asking", 'asking: "%s"' % _tail(_last_paragraph(text)))

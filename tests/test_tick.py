@@ -532,23 +532,6 @@ class GovernTests(TickBase):
         self.govern("--resume")
         self.assertNotIn("events: paused", self.fleet.run(["fleet", "govern"]).stdout)
 
-    def test_state_lock_gives_up_instead_of_running_unlocked(self):
-        from fleetlib import tick
-        self.paths.state_dir()
-        fd = os.open(os.path.join(self.state, "tick.lock"), os.O_CREAT | os.O_RDWR)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            ran = []
-            with self.assertRaises(tick.LockBusy):
-                with tick.state_lock(wait=0.3):
-                    ran.append(1)
-            self.assertEqual(ran, [])
-        finally:
-            os.close(fd)
-        with tick.state_lock(wait=0.3):
-            ran.append(1)
-        self.assertEqual(ran, [1])
-
     def test_govern_pause_resume(self):
         self.start()
         self.stall_and_ask()
@@ -624,6 +607,16 @@ class SignalTests(TickBase):
         got = int(head.group(1)) * 60 + int(head.group(2))
         want = (now.hour * 60 + now.minute + 330) % 1440
         self.assertLessEqual(min(abs(got - want), 1440 - abs(got - want)), 3)
+
+    def test_silent_since_uses_configured_timezone(self):
+        self.write_config("timezone: America/New_York\n")
+        self.start()
+        self.stall_and_ask()
+        r = self.tick_ok("--dry-run")
+        head = re.search(r"\[event (\d\d):(\d\d)\]", r.stdout)
+        since = re.search(r"silent since (\d\d):(\d\d)\)", r.stdout)
+        gap = (int(head.group(1)) * 60 + int(head.group(2)) - int(since.group(1)) * 60 - int(since.group(2))) % 1440
+        self.assertTrue(15 <= gap <= 90, (head.group(0), since.group(0)))
 
     def test_limit_pane_triggers_usage_guard_now(self):
         self.start()

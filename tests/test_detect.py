@@ -96,6 +96,17 @@ class Stalled(unittest.TestCase):
             c = detect.session_conditions("myapp/api", pane("stalled"), i, now)[0]
             self.assertTrue(c.text.endswith("silent since 03:25)"), c.text)
 
+    def test_text_format_configured_timezone(self):
+        now = 86400 * 100 + 22 * 3600 + 40 * 60  # 22:40 UTC
+        i = Info(exists=True, mtime=now - 45 * 60, last_text=WAIT, last_is_final=False,
+                 subagents=[Sub("agent-1.jsonl", now - 45 * 60, True)])
+        with tz("IST-5:30"):  # the machine zone must not matter
+            c = detect.session_conditions("a", pane("stalled"), i, now, "UTC")[0]
+            self.assertTrue(c.text.endswith("silent since 21:55)"), c.text)
+        with tz("UTC0"):
+            c = detect.session_conditions("a", pane("stalled"), i, now, "Asia/Kolkata")[0]
+            self.assertTrue(c.text.endswith("silent since 03:25)"), c.text)
+
     def test_silent_since_uses_newest_of_transcript_and_subagents(self):
         now = 86400 * 100 + 22 * 3600 + 40 * 60
         i = Info(exists=True, mtime=now - 45 * 60, last_text=WAIT,
