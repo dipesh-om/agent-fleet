@@ -67,6 +67,10 @@ class SkillTests(unittest.TestCase):
         for line in NEVER:
             self.assertIn(line, body)
 
+    def test_never_verify_a_pr_that_is_not_a_tracks(self):
+        body = " ".join(read(GOVERNOR).split())
+        self.assertIn("never run `fleet-verify` on a PR that is not a track's", body)
+
     def test_no_pinned_ids_or_force(self):
         body = read(GOVERNOR)
         self.assertNotIn("claude-", body)

@@ -25,6 +25,10 @@ class PRNotFound(Exception):
     pass
 
 
+class NotTrackPR(LookupError):
+    """The PR head is not the head of a track branch on origin (a fork or a stranger's branch)."""
+
+
 @dataclass
 class Step:
     name: str
@@ -187,7 +191,7 @@ def _refs_left(repo, refs):
     return [r for r in refs if _git(repo, "rev-parse", "--verify", "--quiet", r).returncode == 0]
 
 
-def _fetch(p, pr, pr_ref, base_ref, steps):
+def _fetch(p, pr, pr_ref, base_ref, steps, track=None):
     """True when both refs are in place and the PR head is the one origin advertises."""
     repo = p.repo
     # --refmap= stops git's opportunistic update of refs/remotes/origin/*; nothing but the private refs moves
@@ -210,16 +214,21 @@ def _fetch(p, pr, pr_ref, base_ref, steps):
     if not sha or sha != advertised:
         steps.append(Step("fetch", False, f"PR #{pr} head changed while fetching; run again"))
         return None
+    owners = matching_tracks(p, sha)
+    if not owners or (track is not None and track not in owners):
+        # checks run the PR's code: only ever a track's own branch, never a fork or a stranger's
+        raise NotTrackPR(f"PR #{pr} is not a track's PR: its head is not the head of "
+                         + (f"track '{track}'" if track else "any track branch") + " on origin; refusing to run checks")
     steps.append(Step("fetch", True, sha[:12]))
     return sha
 
 
-def _steps(p, pr, steps):
+def _steps(p, pr, steps, track=None):
     repo = p.repo
     tag = f"{pr}-{os.getpid()}"
     pr_ref, base_ref = f"refs/fleet-verify/{tag}", f"refs/fleet-verify/{tag}-base"
     try:
-        sha = _fetch(p, pr, pr_ref, base_ref, steps)
+        sha = _fetch(p, pr, pr_ref, base_ref, steps, track)
         if sha is None:
             return
         tmp = os.path.join(paths.state_dir(), "verify", tag)
@@ -276,7 +285,7 @@ def _steps(p, pr, steps):
 def verify(p, pr, track=None) -> list:
     """Steps for PR `pr`; records the outcome in verify.jsonl. Raises PRNotFound for an unknown PR."""
     steps = []
-    _steps(p, pr, steps)
+    _steps(p, pr, steps, track)
     if track is None:
         track = track_of(p, pr)
     quality.record_verify(p.name, pr, track, all(s.ok for s in steps))

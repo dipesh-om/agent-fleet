@@ -1,10 +1,17 @@
 """One `gh pr list` per project per tick, diffed against the stored snapshot."""
 import json
 import os
+import re
 
 from . import github, paths
 
-FIELDS = "number,headRefName,isDraft,mergeable,headRefOid,state"
+FIELDS = "number,headRefName,isDraft,mergeable,headRefOid,state,isCrossRepository"
+
+
+def _clean(text, n=60):
+    """A branch name safe to put in an event line: no control characters or newlines, capped."""
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", str(text))
+    return text if len(text) <= n else text[:n - 1] + "…"
 
 
 def _track_of(p, branch):
@@ -23,8 +30,11 @@ def snapshot(p):
     for x in prs:
         if not isinstance(x, dict) or "number" not in x:
             return None
+        track = _track_of(p, x.get("headRefName"))
+        if x.get("isCrossRepository") or track is None:
+            continue  # a fork's or a stranger's PR is never watched (and never verified)
         entry = {k: x.get(k) for k in FIELDS.split(",")}
-        entry["track"] = _track_of(p, x.get("headRefName"))
+        entry["track"] = track
         out[str(x["number"])] = entry
     return out
 
@@ -35,7 +45,7 @@ def diff(p, old, new) -> list:
     lines = []
     for key in sorted(new, key=lambda k: int(k) if str(k).isdigit() else 0):
         cur, prev = new[key], old.get(key)
-        who = f"{p.name}/{_track_of(p, cur.get('headRefName')) or cur.get('headRefName')}"
+        who = f"{p.name}/{_track_of(p, cur.get('headRefName')) or _clean(cur.get('headRefName'))}"
         n = cur.get("number", key)
         what = []
         if prev is None:

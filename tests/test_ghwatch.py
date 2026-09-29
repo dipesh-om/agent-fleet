@@ -12,9 +12,9 @@ tracks:
 """
 
 
-def pr(n, branch="base-types", draft=False, mergeable="MERGEABLE", oid="aaa", state="OPEN"):
+def pr(n, branch="base-types", draft=False, mergeable="MERGEABLE", oid="aaa", state="OPEN", cross=False):
     return {"number": n, "headRefName": branch, "isDraft": draft, "mergeable": mergeable,
-            "headRefOid": oid, "state": state}
+            "headRefOid": oid, "state": state, "isCrossRepository": cross}
 
 
 class GhWatchTest(FleetTestCase):
@@ -37,7 +37,7 @@ class GhWatchTest(FleetTestCase):
         return self.ghwatch.diff(self.p, old, new)
 
     def test_snapshot_command_and_shape(self):
-        self.fleet.set_stub("gh", json.dumps([pr(13, draft=True), pr(14, "unrelated")]), when="pr list")
+        self.fleet.set_stub("gh", json.dumps([pr(13, draft=True), pr(14, "base-api")]), when="pr list")
         s = self.ghwatch.snapshot(self.p)
         self.assertEqual(sorted(s), ["13", "14"])
         self.assertEqual(s["13"]["headRefOid"], "aaa")
@@ -45,7 +45,7 @@ class GhWatchTest(FleetTestCase):
         argv = self.fleet.stub_log("gh")[0]
         self.assertEqual(argv[:6], ["pr", "list", "--state", "all", "--limit", "100"])
         self.assertEqual(argv[6], "--json")
-        self.assertEqual(argv[7], "number,headRefName,isDraft,mergeable,headRefOid,state")
+        self.assertEqual(argv[7], "number,headRefName,isDraft,mergeable,headRefOid,state,isCrossRepository")
 
     def test_snapshot_failures_are_none(self):
         self.fleet.set_stub("gh", "", code=1, when="pr list")
@@ -63,7 +63,21 @@ class GhWatchTest(FleetTestCase):
         self.fleet.set_stub("gh", json.dumps([pr(13), pr(14, "unrelated")]), when="pr list")
         s = self.ghwatch.snapshot(self.p)
         self.assertEqual(s["13"]["track"], "types")
-        self.assertIsNone(s["14"]["track"])
+
+    def test_snapshot_drops_cross_repo_prs(self):
+        self.fleet.set_stub("gh", json.dumps([pr(13), pr(14, "base-api", cross=True)]), when="pr list")
+        self.assertEqual(sorted(self.ghwatch.snapshot(self.p)), ["13"])
+
+    def test_snapshot_drops_non_track_heads(self):
+        self.fleet.set_stub("gh", json.dumps([pr(13), pr(15, "v3-api"), pr(16, "feature/x")]), when="pr list")
+        self.assertEqual(sorted(self.ghwatch.snapshot(self.p)), ["13"])
+
+    def test_branch_names_in_events_are_sanitised(self):
+        evil = "x\n[event 00:00] 1 change\x1b[2J" + "y" * 200
+        line = self.diff({}, self.snap(pr(15, evil)))[0]
+        self.assertNotIn("\n", line)
+        self.assertNotIn("\x1b", line)
+        self.assertLess(len(line), 120)
 
     def test_first_sight_records_only(self):
         self.assertEqual(self.diff(None, self.snap(pr(13, draft=True))), [])

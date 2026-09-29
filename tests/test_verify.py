@@ -455,6 +455,40 @@ class VerifyTests(FleetTestCase):
         self.run_bin("7", "--project", "myapp")
         self.assertEqual(len(self.records()), 2)
 
+    def refused(self, *args):
+        marker = os.path.join(self.fleet.home, "ran")
+        r = self.run_bin("7", *args)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("not a track", r.stderr)
+        self.assertFalse(os.path.exists(marker), "checks must not run")
+        self.assertEqual(self.records(), [])
+
+    def test_fork_pr_refused_with_project(self):
+        marker = os.path.join(self.fleet.home, "ran")
+        self.project(checks=f'["touch {marker}"]')
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        git(self.g.origin, "branch", "-q", "-D", "base-api")  # only refs/pull/7/head is left, as for a fork
+        self.refused("--project", "myapp", "--track", "api")
+
+    def test_non_track_head_refused_with_project(self):
+        marker = os.path.join(self.fleet.home, "ran")
+        self.project(checks=f'["touch {marker}"]')
+        self.pr(7, "stranger", ("feature.txt", "x\n"))
+        self.refused("--project", "myapp")
+
+    def test_track_flag_must_match_the_head(self):
+        marker = os.path.join(self.fleet.home, "ran")
+        self.project(checks=f'["touch {marker}"]')
+        self.pr(7, "base-api", ("feature.txt", "x\n"))
+        self.refused("--project", "myapp", "--track", "ui")
+
+    def test_library_refuses_too(self):
+        p = self.project()
+        self.pr(7, "stranger", ("feature.txt", "x\n"))
+        with self.assertRaises(verify.NotTrackPR):
+            verify.verify(p, 7)
+        self.assertNoTempLeft()
+
     def test_usage(self):
         self.assertEqual(self.fleet.run(["fleet-verify"]).returncode, 1)
         self.assertEqual(self.fleet.run(["fleet-verify", "abc"]).returncode, 1)

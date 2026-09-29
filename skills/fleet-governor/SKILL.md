@@ -81,8 +81,10 @@ work around it: tell the human instead.
 
 ### PR ready or updated
 
-Run `fleet-verify <n>` (add `--project P` or `--track T` if it cannot tell which track). It
-merges the PR into a throwaway copy, and prints one line per step: `✓ fetch`, `✓ worktree`,
+Run `fleet-verify <n>` (add `--project P` or `--track T` if it cannot tell which track), but
+never run `fleet-verify` on a PR that is not a track's (a fork's PR, or a branch that is not one of
+the project's track branches): it runs the PR's code. It refuses such a PR (`not a track's PR`); do
+not work around that, tell the human. It merges the PR into a throwaway copy, and prints one line per step: `✓ fetch`, `✓ worktree`,
 `✓ merge`, `✓ checks`, `✓ files (N)` with the changed files, `✓ secrets`, `✓ cleanup`. A failing step
 shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green.
 
