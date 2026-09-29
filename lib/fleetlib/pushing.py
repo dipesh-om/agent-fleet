@@ -238,6 +238,10 @@ def _claude_usage():
     try:
         r = subprocess.run(["claude", "-p", "/usage"], capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=USAGE_TIMEOUT)
+    except FileNotFoundError:
+        from . import tick  # tick imports this module; import late
+        tick.log("usage check skipped: claude not found on PATH (the timer's PATH may be too short)")
+        return None
     except (OSError, subprocess.TimeoutExpired):
         return None
     return _parse_usage(r.stdout) if r.returncode == 0 else None

@@ -474,6 +474,13 @@ class UsageGuardTests(PauseResumeTests):
             self.assertEqual(set(st.get("active", [])), set())
         self.assertIn("myapp/api", self.tmux.windows())
 
+    def test_missing_claude_is_logged_not_raised(self):
+        with mock.patch.object(self.pushing.subprocess, "run", side_effect=FileNotFoundError("claude")):
+            self.assertEqual(self.pushing.usage_guard(self.CFG, {}, 1000), [])
+        from fleetlib import paths
+        with open(os.path.join(paths.state_dir(), "tick.log")) as f:
+            self.assertIn("claude not found", f.read())
+
     def test_claude_timeout_is_60s_and_harmless(self):
         with mock.patch.object(self.pushing.subprocess, "run",
                                side_effect=subprocess.TimeoutExpired("claude", 60)) as m:

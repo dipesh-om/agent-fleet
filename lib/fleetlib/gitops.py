@@ -24,10 +24,35 @@ def worktrees(repo):
     return [os.path.realpath(l.split(" ", 1)[1]) for l in r.stdout.splitlines() if l.startswith("worktree ")]
 
 
+EXCLUDE_LINE = ".claude/worktrees/"
+
+
+def _exclude_worktrees(repo):
+    """Keep `git add -A` in the main checkout from adding the track worktrees (idempotent)."""
+    r = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if r.returncode != 0:
+        return
+    path = os.path.join(r.stdout.strip(), "info", "exclude")
+    try:
+        try:
+            with open(path) as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        if EXCLUDE_LINE in text.splitlines():
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(("\n" if text and not text.endswith("\n") else "") + EXCLUDE_LINE + "\n")
+    except OSError:
+        pass
+
+
 def ensure_worktree(p, t):
     """(path, created). Reuses a valid worktree; never removes anything."""
     from .project import worktree_path
     repo, path = p.repo, worktree_path(p, t)
+    _exclude_worktrees(repo)
     git(repo, "fetch", "origin")  # offline or no origin: carry on with what is local
     if os.path.lexists(path):
         if os.path.realpath(path) in worktrees(repo):

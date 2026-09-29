@@ -20,7 +20,7 @@ rm -rf "$LIB/fleetlib"
 cp -R "$SRC/lib/fleetlib" "$LIB/fleetlib"
 find "$LIB/fleetlib" -name __pycache__ -type d -prune -exec rm -rf {} +
 
-for d in systemd launchd templates; do
+for d in systemd launchd templates skills; do
   if [ -d "$SRC/$d" ]; then
     rm -rf "${SHARE:?}/$d"
     cp -R "$SRC/$d" "$SHARE/$d"

@@ -342,6 +342,16 @@ class RebaseTests(FleetTestCase):
         self.no_rebase_state(wt)
         self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
 
+    def test_worktrees_dir_is_excluded_once(self):
+        p = self.project()
+        gitops.ensure_worktree(p, p.tracks["api"])
+        gitops.ensure_worktree(p, p.tracks["types"])
+        gitops.ensure_worktree(p, p.tracks["api"])
+        with open(os.path.join(self.repo, ".git", "info", "exclude")) as f:
+            self.assertEqual(f.read().splitlines().count(".claude/worktrees/"), 1)
+        git(self.repo, "add", "-A")
+        self.assertEqual(git(self.repo, "status", "--porcelain").stdout, "")
+
     def failing_check_worktree(self, shell):
         self.branch("base-api", ("feature.txt", "x\n"))
         self.advance_base("other.txt", "y\n")

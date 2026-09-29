@@ -5,15 +5,31 @@
 # you did not vet.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: fleet-trust <dir>"; exit 1; }
-D=$(cd "$1" && pwd)
+D=$(cd "$1" 2>/dev/null && pwd) || { echo "fleet-trust: no such directory: $1" >&2; exit 1; }
 python3 - "$D" <<'PY'
-import json, sys, os
+import fcntl, json, os, sys, tempfile
 p = os.path.expanduser("~/.claude.json")
-d = json.load(open(p))
-d.setdefault("projects", {}).setdefault(sys.argv[1], {})["hasTrustDialogAccepted"] = True
-tmp = p + ".tmp"
-json.dump(d, open(tmp, "w"), indent=2)
-os.replace(tmp, p)
-os.chmod(p, 0o600)
+if not os.path.isfile(p):
+    sys.exit(f"fleet-trust: {p} not found; start `claude` once (log in) so it exists, then run this again")
+with open(p + ".fleet-lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with open(p) as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as e:
+        sys.exit(f"fleet-trust: cannot read {p} ({e}); left it untouched")
+    d.setdefault("projects", {}).setdefault(sys.argv[1], {})["hasTrustDialogAccepted"] = True
+    fd, tmp = tempfile.mkstemp(prefix=".claude.json.", dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 print("trusted:", sys.argv[1])
 PY
