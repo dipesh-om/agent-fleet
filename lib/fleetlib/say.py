@@ -4,7 +4,7 @@ Safe by default: when the state of the input box is not provable, nothing is
 sent and any draft is left (or put back) exactly as it was.
 
 Refused before anything is touched (exit 1, `<target> is busy / showing a
-dialog — not sending`): the pane shows "esc to interrupt", has no `❯` prompt
+dialog — not sending`; checked again right before typing): the pane shows "esc to interrupt", has no `❯` prompt
 line, or the prompt line looks like a selection option (`❯ 1. Yes`, or numbered
 option lines around it). Also refused before touching: an empty message; a
 message that, flattened and with the draft prefix, exceeds 4000 characters
@@ -21,8 +21,11 @@ success only when the box is then empty or a placeholder. "Unchanged" is never
 taken as "cleared". Otherwise the draft is typed back (a partial remainder is
 cleared first) and nothing is sent. The draft is also restored when the send or
 Enter fails (waiting for the typed text to show before removing it). A restore
-that cannot finish within RESTORE_BUDGET seconds gives up and says `draft
-restore incomplete`, so the lock is never held for long. Limits: a pane that
+that cannot finish within RESTORE_BUDGET seconds (per phase: clearing what we
+typed, then clearing a remainder, each bounded) gives up and says `draft
+restore incomplete (draft was: "...")`, so the draft text is never lost. Nothing
+is ever typed or cleared in a dialog, and text that is not ours (neither the
+draft nor a piece of what we typed) is never erased. Limits: a pane that
 redraws later than CHANGE_WAIT can make the restore misjudge; a draft that
 literally reads `Try "..."` is taken as a placeholder; leading spaces of a
 draft are kept, trailing blanks cannot be read from a screen and are lost;
@@ -36,15 +39,20 @@ leading whitespace) with `/`, `!`, `#`, `?` or `@` gets "Message from the
 governor: " in front so the TUI never sees a command, bash mode, memory note,
 help or file mention.
 
-Delivery is confirmed: the message text must show up in the target session's
-transcript (registry session id, `fleetlib.transcript`) within DELIVERY_WAIT
-seconds. If not, one retry: a last look for a late arrival, Escape only when the
-pane shows a KNOWN_DIALOGS dialog (never Enter, arrows or digits: a dialog is
-never accepted or changed), our own unsent copy is cleared, the text is retyped
-and awaited again. Still absent: our text is removed, the draft put back and the
-result is code "undelivered" (exit 4, `not delivered ...`) so the caller reports
-a failure. A session with no registry record cannot be confirmed and counts as
-sent. The retry is not a second nudge. Limit: the retry only runs when the box
+Delivery is confirmed: a user (or queued) record starting with the message text
+must show up in the target session's transcript (registry session id,
+`fleetlib.transcript`) within DELIVERY_WAIT seconds. If not, one retry: a last
+look for a late arrival, Escape only when the visible screen shows a known dialog
+by structure (a KNOWN_DIALOGS phrase together with an option line, or a footer
+line such as "Esc to cancel"; never while the agent is busy; never Enter, arrows
+or digits, so a dialog is never accepted or changed), our own unsent copy is
+cleared, the text is retyped and awaited again; an Escape that leaves the dialog
+open ends the attempt. Still absent: our text is removed, the draft put back and
+the result is code "undelivered" (exit 4, `not delivered ...`) so the caller
+reports a failure. A session with no registry record, or whose transcript file
+does not exist, cannot be confirmed: it is reported as `sent (unconfirmed: ...)`,
+exit 0, and is not retyped. Every attempt that typed text and Enter counts once
+against the nudge cap, delivered or not; a retry is not a second nudge. Limit: the retry only runs when the box
 is empty or holds a single line that is a prefix of our own text.
 
 Nudges are capped at 2 per session per rolling hour (`say.json`, one sender per
@@ -72,9 +80,13 @@ CHANGE_WAIT = 2.0
 MAX_TEXT = 4000
 DELIVERY_WAIT = 30.0  # seconds to wait for the message to show up in the session transcript
 SETTLE = 2.0          # extra look for a late arrival before retyping
-# Lower-case fragments of Claude Code dialogs that may swallow typed input. Only these get an Escape.
+# Lower-case phrases of Claude Code dialogs that may swallow typed input. A phrase alone is not
+# enough (agent output can say the same words): it must come with a numbered or selected option
+# line. A dialog footer ("Enter to confirm", "Esc to cancel") on a line of its own also counts.
 KNOWN_DIALOGS = ("do you trust", "trust this folder", "trust the files", "do you want to",
-                 "enter to confirm", "esc to cancel", "help improve claude", "how is claude doing")
+                 "help improve claude", "how is claude doing")
+_SELECTED = re.compile(r"^❯\s*(?:\d+[.)]\s|yes\b|no\b)", re.I)
+_FOOTER = re.compile(r"^(?:enter to confirm|esc to cancel|press enter to continue)\b", re.I)
 PREFIX = "Message from the governor: "
 SPECIAL = ("/", "!", "#", "?", "@")
 PLACEHOLDERS = (re.compile(r'^Try ".*"$'),)
@@ -102,6 +114,7 @@ def _flock(fname):
 
 def _locked(name):
     """One sender per session at a time (cap check, send, confirm, record); other sessions are free."""
+    # the name is a window name such as "myapp/api": make it a safe file name
     return _flock("say-" + re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".lock")
 
 
@@ -200,6 +213,7 @@ class Pane:
     """What the input area looks like right now."""
 
     def __init__(self, name):
+        self.name = name
         raw = tmux.capture(name, escapes=True)
         self.plain = _ANSI.sub("", raw)
         self.lines = self.plain.splitlines()
@@ -232,8 +246,14 @@ class Pane:
         return self.text == "" or self.placeholder
 
     @property
+    def dialog(self):
+        """No prompt line, a selection option, or a known dialog on the visible screen: never type into it."""
+        return (self.idx is None or _is_menu(self.lines, self.idx)
+                or _known_dialog(tmux.capture(self.name, lines=0)))
+
+    @property
     def unsafe(self):
-        return (self.idx is None or tmux.is_busy(self.plain.rstrip()) or _is_menu(self.lines, self.idx))
+        return self.dialog or tmux.is_busy(self.plain.rstrip())
 
 
 def _wait_change(name, before):
@@ -277,15 +297,25 @@ def _clear(name, box, tries, budget=None):
     return None
 
 
-def _restore(name, draft):
-    """Put the draft back exactly (clearing any partial remainder first). True when done."""
+def _ours(text, draft, sent):
+    """Is `text` (what the box shows) only a piece of the draft or of what we typed?"""
+    return draft.startswith(text) or bool(sent) and sent.startswith(text[:80])
+
+
+def _restore(name, draft, sent=""):
+    """Put the draft back exactly (clearing a remainder of our own first). True when done.
+
+    Never types or clears in a dialog, and never erases text that is not ours (`draft`
+    or the `sent` message): an operator may have typed meanwhile.
+    """
     p = Pane(name)
-    if p.idx is None:
+    if p.dialog:
         return False
     if p.text == draft and not p.placeholder:
         return True
-    if not p.empty and not _clear(name, p.text, RESTORE_TRIES, RESTORE_BUDGET):
-        return False
+    if not p.empty:
+        if not _ours(p.text, draft, sent) or _clear(name, p.text, RESTORE_TRIES, RESTORE_BUDGET) is None:
+            return False
     return tmux.send_literal(name, draft).returncode == 0
 
 
@@ -328,22 +358,44 @@ def _say(name, msg, now, cap):
         if before is None:
             restored = _restore(name, draft)
             return False, "draft", (f"could not clear the unsent draft in {name}; "
-                                    + ("draft restored" if restored else f'draft restore incomplete (it was: "{draft}")')
+                                    + ("draft restored" if restored else _lost(draft)[2:])
                                     + ", nothing sent")
+    if Pane(name).unsafe:  # something opened while we were clearing
+        restored = not draft or _restore(name, draft)
+        return False, "busy", f"{name} is busy / showing a dialog — not sending" + ("" if restored else _lost(draft))
     path = _transcript_path(name)
     off = transcript.size(path) if path else 0
     lit = tmux.send_literal(name, text)
     if lit.returncode != 0 or tmux.send_keys(name, "Enter").returncode != 0:
-        undone = _undo(name, draft, before.text, lit.returncode == 0)
-        return False, "failed", f"send to {name} failed" + ("" if undone else "; draft restore incomplete")
-    if path and not _seen(path, off, text[:80], DELIVERY_WAIT) and not _retry(name, text, path, off):
-        undone = _undo(name, draft, "", False)
+        undone = _undo(name, draft, before.text, lit.returncode == 0, text)
+        return False, "failed", f"send to {name} failed" + ("" if undone else _lost(draft))
+    if cap:  # an attempt that typed text counts, delivered or not (a retry is still one nudge)
+        _record(name, now)
+    if path is None:
+        return True, "sent", "sent (unconfirmed: no registry record)"
+    res = _confirm(name, text, path, off)
+    if res == "nofile":
+        return True, "sent", "sent (unconfirmed: transcript not found)"
+    if res == "fail":
+        undone = _undo(name, draft, "", False, text)
         return False, "undelivered", (f"not delivered: {name} did not show the message after a retry; "
                                       "report this as a failure, do not assume it was received"
-                                      + ("" if undone else "; draft restore incomplete"))
-    if cap:
-        _record(name, now)
+                                      + ("" if undone else _lost(draft)))
     return True, "sent", ""
+
+
+def _lost(draft):
+    """Note suffix when the draft could not be put back: the text itself, so it is never lost."""
+    return f'; draft restore incomplete (draft was: "{draft}")' if draft else "; box not restored"
+
+
+def _confirm(name, text, path, off):
+    """"ok", "nofile" (no transcript file to look at: cannot confirm, do not retype) or "fail"."""
+    if _seen(path, off, text[:80], DELIVERY_WAIT):
+        return "ok"
+    if not os.path.exists(path):
+        return "nofile"
+    return "ok" if _retry(name, text, path, off) else "fail"
 
 
 def _transcript_path(name):
@@ -354,19 +406,23 @@ def _transcript_path(name):
 
 
 def _seen(path, off, needle, wait):
-    """Did a user record containing `needle` appear after byte `off` within `wait` seconds?"""
+    """Did a user record starting with `needle` appear after byte `off` within `wait` seconds?"""
     end = time.time() + wait
     while True:
-        if any(needle in t for t in transcript.user_texts_since(path, off)):
+        if any(t.strip().startswith(needle) for t in transcript.user_texts_since(path, off)):
             return True
         if time.time() >= end:
             return False
         time.sleep(0.1)
 
 
-def _known_dialog(plain):
-    low = plain.lower()
-    return any(k in low for k in KNOWN_DIALOGS)
+def _known_dialog(screen):
+    """A known dialog by structure: phrase plus option line, or a footer line of its own."""
+    lines = [l.strip() for l in screen.splitlines() if l.strip()]
+    if any(_FOOTER.match(l) for l in lines):
+        return True
+    has_option = any(_SELECTED.match(l) or _OPTION.match(l) for l in lines)
+    return has_option and any(k in l.lower() for l in lines for k in KNOWN_DIALOGS)
 
 
 def _retry(name, text, path, off):
@@ -380,7 +436,8 @@ def _retry(name, text, path, off):
     needle = text[:80]
     if _seen(path, off, needle, SETTLE):
         return True
-    if _known_dialog(tmux.capture(name, lines=0)):  # the visible screen only, not old scrollback
+    screen = tmux.capture(name, lines=0)  # the visible screen only, not old scrollback
+    if _known_dialog(screen) and not tmux.is_busy(screen.rstrip()):  # Escape would interrupt a working agent
         if tmux.send_keys(name, "Escape").returncode != 0:
             return False
         end = time.time() + SETTLE
@@ -399,23 +456,29 @@ def _retry(name, text, path, off):
     return _seen(path, off, needle, DELIVERY_WAIT)
 
 
-def _undo(name, draft, before, typed):
-    """After a failed send: remove what was typed and put the draft back. True when clean.
+def _undo(name, draft, before, typed, sent):
+    """After a failed send: remove what we typed and put the draft back. True when clean.
 
     `before` is the box text before typing; when text was typed, wait (up to
     CHANGE_WAIT) for the redraw to show it so it is not mistaken for the old box.
+    Nothing is sent into a dialog, and text that is not ours (neither the draft nor a
+    piece of `sent`) is never erased.
     """
     p = _settled(name, _wait_change(name, before)) if typed else Pane(name)
+    if p.dialog:
+        return False
     ok = True
-    if typed and p.idx is not None and p.empty:
+    if typed and p.empty:
         # The redraw may simply be late. Keys are handled in order, so one more C-u
         # removes the typed text whenever it lands, before the draft is typed back.
         tmux.send_keys(name, "C-u")
         p = _settled(name, Pane(name))
-    if p.idx is not None and not p.empty and p.text != draft:
+    if not p.empty and p.text != draft:
+        if not _ours(p.text, draft, sent):
+            return False
         ok = _clear(name, p.text, RESTORE_TRIES, RESTORE_BUDGET) is not None
     if draft and ok:
-        ok = _restore(name, draft)
+        ok = _restore(name, draft, sent)
     return ok
 
 
@@ -454,7 +517,7 @@ def main(argv):
         return 1
     ok, code, note = say_ex(name, pos[1], time.time(), "--no-cap" not in seen)
     if ok:
-        print(f"sent to {name}")
+        print(f"{name}: {note}" if note else f"sent to {name}")
         return 0
     print(f"fleet-say: {note}", file=sys.stderr)
     return {"cap": 3, "undelivered": 4}.get(code, 1)

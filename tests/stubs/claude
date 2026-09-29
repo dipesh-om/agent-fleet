@@ -18,15 +18,22 @@ for a in "$@"; do
 done
 # A received line goes to the input log and, like the real CLI, to the session transcript
 # ($HOME/.claude/projects/<cwd with non-alphanumerics as ->/<session id>.jsonl).
+tdir() { printf '%s' "$HOME/.claude/projects/$(printf '%s' "${PWD%/}" | sed 's/[^A-Za-z0-9]/-/g')"; }
+# STUB_TRANSCRIPT=1: like the real CLI, a started session already has its transcript file
+if [ -n "$sid" ] && [ -n "$STUB_TRANSCRIPT" ]; then mkdir -p "$(tdir)"; : >> "$(tdir)/$sid.jsonl"; fi
 record() {
   if [ -n "$sid" ]; then
-    d="$HOME/.claude/projects/$(printf '%s' "${PWD%/}" | sed 's/[^A-Za-z0-9]/-/g')"
+    d="$(tdir)"
     mkdir -p "$d"
-    python3 -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}, ensure_ascii=False))' "$1" >> "$d/$sid.jsonl"
+    if [ -n "$STUB_QUEUE" ]; then  # a message typed while the agent works is queued first
+      python3 -c 'import json,sys; print(json.dumps({"type":"queue-operation","operation":"enqueue","content":sys.argv[1]}, ensure_ascii=False))' "$1" >> "$d/$sid.jsonl"
+    else
+      python3 -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}, ensure_ascii=False))' "$1" >> "$d/$sid.jsonl"
+    fi
   fi
   printf '%s\n' "$1" >> "$HOME/.stub/claude.input"
 }
-if [ -n "$STUB_RAW$STUB_PLACEHOLDER$STUB_SLOWCLEAR$STUB_DIALOG$STUB_SLOWREDRAW$STUB_IGNORE_CU$STUB_BUSY$STUB_DIALOG_ONCE$STUB_DROP$STUB_DELAY$STUB_NOENTER" ]; then
+if [ -n "$STUB_RAW$STUB_PLACEHOLDER$STUB_SLOWCLEAR$STUB_DIALOG$STUB_SLOWREDRAW$STUB_IGNORE_CU$STUB_BUSY$STUB_DIALOG_ONCE$STUB_DROP$STUB_DELAY$STUB_NOENTER$STUB_NOTE$STUB_CU_LIMIT" ]; then
   # TUI-like mode: char-at-a-time input, the screen is the input box only. Modes (env):
   #   STUB_PLACEHOLDER=1|text  an empty box shows 'Try "fix the tests"'
   #   STUB_PLACEHOLDER=dim     an empty box shows dim (SGR faint) text without any Try
@@ -39,13 +46,26 @@ if [ -n "$STUB_RAW$STUB_PLACEHOLDER$STUB_SLOWCLEAR$STUB_DIALOG$STUB_SLOWREDRAW$S
   #   STUB_DROP=<n>            the first n submitted lines are silently lost (99: all of them)
   #   STUB_DELAY=<secs>        a submitted line reaches the transcript this much later
   #   STUB_NOENTER=1           Enter does nothing (the text stays in the box)
+  #   STUB_DIALOG_ONCE=other   the swallowing dialog has no known phrase
+  #   STUB_DIALOG=footer / STUB_DIALOG_ONCE=footer  a dialog with an empty prompt line and an 'Enter to confirm' footer
+  #   STUB_DIALOG_STICKY=1     Esc does not close that dialog
+  #   STUB_CU_LIMIT=<n>        C-u works n times, then does nothing
+  #   STUB_NOTE=<text>         a line of ordinary output is shown above the box
+  #   STUB_QUEUE=1             received lines reach the transcript as queue-operation records
   #   STUB_RAW=1               plain raw mode; the character ¶ in the input starts a continuation line
   # Every received key is appended to $HOME/.stub/claude.keys (Enter as <CR>).
   stty -echo -icanon
-  buf=""; dlg=0; drops="${STUB_DROP:-0}"; once="$STUB_DIALOG_ONCE"
+  buf=""; dlg=0; drops="${STUB_DROP:-0}"; once="$STUB_DIALOG_ONCE"; cu_left="${STUB_CU_LIMIT:-999999}"
   draw() {
     printf '\033[H\033[2J\033[3J'
-    if [ -n "$STUB_DIALOG" ] || [ "$dlg" = 1 ]; then printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n'; return; fi
+    if [ -n "$STUB_DIALOG" ] || [ "$dlg" = 1 ]; then
+      if [ "$STUB_DIALOG" = footer ] || { [ "$STUB_DIALOG_ONCE" = footer ] && [ "$dlg" = 1 ]; }; then
+        printf 'Some settings\n❯ \nEnter to confirm · Esc to cancel\n'
+      elif [ "$STUB_DIALOG_ONCE" = other ]; then printf 'Something unfamiliar\n❯ 1. Yes\n  2. No\n'
+      else printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n'; fi
+      return
+    fi
+    [ -n "$STUB_NOTE" ] && printf '%s\n' "$STUB_NOTE"
     if [ -z "$buf" ] && [ "$STUB_PLACEHOLDER" = dim ]; then printf '❯ \033[2mask me anything\033[0m\n'
     elif [ -z "$buf" ] && [ -n "$STUB_PLACEHOLDER" ]; then printf '❯ Try "fix the tests"\n'
     else
@@ -65,7 +85,7 @@ if [ -n "$STUB_RAW$STUB_PLACEHOLDER$STUB_SLOWCLEAR$STUB_DIALOG$STUB_SLOWREDRAW$S
     printf '%s' "${c:-<CR>}" >> "$HOME/.stub/claude.keys"
     if [ -n "$STUB_DIALOG" ]; then continue; fi
     if [ "$dlg" = 1 ]; then
-      [ "$c" = $'\x1b' ] && dlg=0
+      [ "$c" = $'\x1b' ] && [ -z "$STUB_DIALOG_STICKY" ] && dlg=0
       draw; continue
     fi
     if [ -z "$c" ]; then
@@ -78,8 +98,9 @@ if [ -n "$STUB_RAW$STUB_PLACEHOLDER$STUB_SLOWCLEAR$STUB_DIALOG$STUB_SLOWREDRAW$S
         buf=""
       fi
     elif [ "$c" = $'\x15' ]; then
-      if [ -n "$STUB_SLOWCLEAR" ]; then buf="${buf%?}"
-      elif [ -z "$STUB_IGNORE_CU" ]; then buf=""; fi
+      if [ "$cu_left" -le 0 ]; then :
+      elif [ -n "$STUB_SLOWCLEAR" ]; then cu_left=$((cu_left - 1)); buf="${buf%?}"
+      elif [ -z "$STUB_IGNORE_CU" ]; then cu_left=$((cu_left - 1)); buf=""; fi
       [ -n "$STUB_SLOWREDRAW" ] && sleep "$STUB_SLOWREDRAW"
     else
       buf="$buf$c"

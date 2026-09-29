@@ -29,6 +29,7 @@ class SayTests(FleetTestCase):
         with open(os.path.join(pdir, "fleet.yaml"), "w") as f:
             f.write(PROJECT.format(repo=self.repo))
         self.inp = os.path.join(self.fleet.home, ".stub", "claude.input")
+        os.environ["STUB_TRANSCRIPT"] = "1"  # sessions have their transcript file from the start
 
     def start(self, name="myapp/api"):
         self.sup.register({"name": name, "cwd": self.repo, "prompt": "first"})
@@ -579,7 +580,7 @@ class SayTests(FleetTestCase):
         self.assertIn("not delivered", err.getvalue())
         self.assertEqual(self.keys().count("hello there<CR>"), 2)  # first try and exactly one retry
         self.assertEqual((self.box(), self.lines()), ("", []))
-        self.assertNotIn("myapp/api", self.read_say())
+        self.assertEqual(len(self.read_say()["myapp/api"]), 1)  # the attempt counts, once
 
     def test_not_delivered_puts_the_draft_back(self):
         os.environ["STUB_NOENTER"] = "1"  # Enter does nothing: the message just sits in the box
@@ -590,7 +591,7 @@ class SayTests(FleetTestCase):
         self.assertEqual((ok, code), (False, "undelivered"))
         self.assertIn("not delivered", note)
         self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
-        self.assertNotIn("myapp/api", self.read_say())
+        self.assertEqual(len(self.read_say()["myapp/api"]), 1)
         msg = '(Your unsent draft was: "half typed") / hello there'
         keys = self.keys()
         self.assertEqual(keys.count(msg), 2)  # one retry, and its own unsent copy was cleared first
@@ -609,7 +610,9 @@ class SayTests(FleetTestCase):
         self.tmux.new_window("myapp/ui", self.repo, "claude")
         self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/ui")))
         self.assertTrue(wait_for(lambda: "❯" in self.tmux.capture("myapp/ui")))
-        self.assertEqual(self.say.say_ex("myapp/ui", "hello there", 5.0), (True, "sent", ""))
+        self.assertEqual(self.say.say_ex("myapp/ui", "hello there", 5.0),
+                         (True, "sent", "sent (unconfirmed: no registry record)"))
+        self.assertEqual(self.say.say("myapp/ui", "again", 6.0), (True, "sent (unconfirmed: no registry record)"))
 
     def test_transcript_reader_ignores_old_and_partial_lines(self):
         from fleetlib import transcript
@@ -630,21 +633,235 @@ class SayTests(FleetTestCase):
 
     def test_a_long_confirmation_wait_does_not_block_other_sessions(self):
         import threading
-        os.environ["STUB_DELAY"] = "1.5"
+        from unittest import mock
         self.start()
         self.start("myapp/ui")
-        done = {}
+        release, started, out = threading.Event(), threading.Event(), {}
+        real_seen = self.say._seen
 
-        def slow():
-            with self.fast(wait=3.0, settle=0.2):
-                done["a"] = self.say.say_ex("myapp/api", "slow one", 5.0)
-        t = threading.Thread(target=slow)
-        t.start()
-        time.sleep(0.4)
-        t0 = time.time()
-        with self.fast(wait=3.0, settle=0.2):
-            r = self.say.say_ex("myapp/ui", "other", 5.0)
-        self.assertEqual(r[:2], (True, "sent"))
-        t.join()
-        self.assertEqual(done["a"][:2], (True, "sent"))
-        self.assertLess(time.time() - t0, 2.2)  # a global lock would add the other session's wait
+        def seen(path, off, needle, wait):
+            if needle.startswith("slow one"):
+                started.set()
+                release.wait(30)
+                return True
+            return real_seen(path, off, needle, wait)
+
+        def run(key, name, msg):
+            out[key] = self.say.say_ex(name, msg, 5.0)
+        with mock.patch.object(self.say, "_seen", seen):
+            a = threading.Thread(target=run, args=("a", "myapp/api", "slow one"))
+            a.start()
+            self.assertTrue(started.wait(10))  # the first sender is now parked in its confirmation wait
+            b = threading.Thread(target=run, args=("b", "myapp/ui", "other"))
+            b.start()
+            b.join(15)
+            still_waiting = a.is_alive()
+            done_b = not b.is_alive()
+            release.set()
+            a.join(15)
+            b.join(15)
+        self.assertTrue(done_b and still_waiting, "another session had to wait for the first one's confirmation")
+        self.assertEqual((out["a"][:2], out["b"][:2]), ((True, "sent"), (True, "sent")))
+
+    # ---- fix round 5 ----
+
+    def test_plain_output_with_a_dialog_phrase_gets_no_escape(self):
+        os.environ["STUB_NOTE"] = "Do you want to proceed?"  # ordinary agent output, not a dialog
+        os.environ["STUB_DROP"] = "1"
+        self.start()
+        with self.fast():
+            self.assertEqual(self.say.say_ex("myapp/api", "hello there", 5.0), (True, "sent", ""))
+        self.assertEqual(self.keys(), "hello there<CR>hello there<CR>")
+
+    def test_an_unknown_dialog_gets_no_escape_and_no_retype(self):
+        os.environ["STUB_DIALOG_ONCE"] = "other"
+        self.start()
+        with self.fast():
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual((ok, code), (False, "undelivered"))
+        self.assertEqual(self.keys(), "hello there<CR>")  # not even a C-u into the dialog
+
+    def test_escape_that_does_not_close_the_dialog_ends_the_retry(self):
+        os.environ["STUB_DIALOG_ONCE"] = "1"
+        os.environ["STUB_DIALOG_STICKY"] = "1"
+        self.start()
+        self.draft("half typed")
+        with self.fast():
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual((ok, code), (False, "undelivered"))
+        self.assertEqual(self.keys(), 'half typed\x15(Your unsent draft was: "half typed") / hello there<CR>\x1b')
+        self.assertIn('draft was: "half typed"', note)  # it could not be put back, so it is quoted here
+
+    def test_no_escape_while_busy(self):
+        from unittest import mock
+        os.environ["STUB_DIALOG_ONCE"] = "1"
+        self.start()
+        real = self.tmux.is_busy
+        with self.fast(), mock.patch.object(self.tmux, "is_busy", lambda pane: "\x1b" not in self.keys() and
+                                            "<CR>" in self.keys() or real(pane)):
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual(code, "undelivered")
+        self.assertNotIn("\x1b", self.keys())
+
+    def test_foreign_text_in_the_box_is_never_erased(self):
+        from unittest import mock
+        os.environ["STUB_DROP"] = "99"
+        self.start()
+        self.draft("half typed")
+        real_seen = self.say._seen
+        typed = []
+
+        def seen(*a):
+            if not typed:
+                typed.append(1)
+                self.tmux.send_literal("myapp/api", "operator typing")
+                wait_for(lambda: self.box() == "operator typing")
+            return False
+        with self.fast(), mock.patch.object(self.say, "_seen", seen):
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual((ok, code), (False, "undelivered"))
+        self.assertEqual(self.box(), "operator typing")
+        self.assertEqual(self.keys().count("\x15"), 1)  # only the one that cleared the draft
+        self.assertIn('draft was: "half typed"', note)
+
+    def test_leftover_text_that_will_not_clear_prints_the_draft(self):
+        os.environ["STUB_NOENTER"] = "1"
+        os.environ["STUB_CU_LIMIT"] = "1"  # the first C-u clears the draft, later ones do nothing
+        self.start()
+        self.draft("half typed")
+        with self.fast():
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual((ok, code), (False, "undelivered"))
+        self.assertIn('draft restore incomplete (draft was: "half typed")', note)
+
+    def test_failed_send_with_incomplete_restore_quotes_the_draft(self):
+        from unittest import mock
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half typed")
+        real_lit = self.tmux.send_literal
+
+        def lit(name, text):
+            if "go on" in text:
+                return __import__("subprocess").CompletedProcess([], 1, "", "boom")
+            return real_lit(name, text)
+        with mock.patch.object(self.tmux, "send_literal", lit), \
+                mock.patch.object(self.say, "_restore", lambda *a, **k: False):
+            ok, code, note = self.say.say_ex("myapp/api", "go on", 9.0)
+        self.assertEqual((ok, code), (False, "failed"))
+        self.assertIn('draft was: "half typed"', note)
+
+    def test_unsafe_pane_right_before_typing_restores_the_draft(self):
+        from unittest import mock
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half typed")
+        real_clear, real_pane = self.say._clear, self.say.Pane
+        armed = []
+
+        def clear(*a, **k):
+            r = real_clear(*a, **k)
+            armed.append(1)
+            return r
+
+        class P(real_pane):
+            @property
+            def unsafe(self):
+                if armed and not getattr(P, "used", False):
+                    P.used = True
+                    return True
+                return super().unsafe
+        with mock.patch.object(self.say, "_clear", clear), mock.patch.object(self.say, "Pane", P):
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 9.0)
+        self.assertEqual((ok, code), (False, "busy"))
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+        self.assertEqual((self.keys(), self.lines()), ("half typed\x15half typed", []))
+
+    def test_missing_transcript_file_is_unconfirmed_not_retyped(self):
+        self.tmux.ensure_server()
+        self.sup.register({"name": "myapp/ui", "cwd": self.repo})  # a session id, but its file never appears
+        self.tmux.new_window("myapp/ui", self.repo, "claude")
+        self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/ui")))
+        self.assertTrue(wait_for(lambda: "❯" in self.tmux.capture("myapp/ui")))
+        with self.fast():
+            self.assertEqual(self.say.say_ex("myapp/ui", "hello there", 5.0),
+                             (True, "sent", "sent (unconfirmed: transcript not found)"))
+        self.assertEqual(self.wait_lines(1), ["hello there"])  # typed once, never twice
+        self.assertEqual(len(self.read_say()["myapp/ui"]), 1)
+
+    def test_unconfirmed_is_printed_and_exits_zero(self):
+        import io
+        import contextlib
+        self.sup.register({"name": "myapp/ui", "cwd": self.repo})
+        self.tmux.ensure_server()
+        self.tmux.new_window("myapp/ui", self.repo, "claude")
+        self.assertTrue(wait_for(lambda: "❯" in self.tmux.capture("myapp/ui")))
+        out = io.StringIO()
+        with self.fast(), contextlib.redirect_stdout(out):
+            rc = self.say.main(["myapp/ui", "hello there"])
+        self.assertEqual(rc, 0)
+        self.assertIn("unconfirmed: transcript not found", out.getvalue())
+
+    def test_a_queued_message_confirms_delivery(self):
+        os.environ["STUB_QUEUE"] = "1"
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "hello there").returncode, 0)
+        with open(self.transcript_path()) as f:
+            self.assertEqual(json.loads(f.read().splitlines()[-1])["type"], "queue-operation")
+
+    def test_matching_is_by_start_of_the_text_not_anywhere_in_it(self):
+        from fleetlib import transcript
+        p = os.path.join(self.fleet.home, "t2.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "quoting: hello there is what I said"}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"content": "  hello there and more \n"}}) + "\n")
+        self.assertTrue(self.say._seen(p, 0, "hello there", 0))  # the second record starts with it
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "quoting: hello there is what I said"}}) + "\n")
+        self.assertFalse(self.say._seen(p, 0, "hello there", 0))
+        self.assertEqual(transcript.size(p) > 0, True)
+
+    def test_dialog_structure_needs_more_than_a_phrase(self):
+        from fleetlib import say
+        yes = ("Do you want to proceed?\n❯ 1. Yes\n  2. No\n", "Do you trust the files in this folder?\n ❯ Yes\n   No\n",
+               "Some settings\n\nEnter to confirm · Esc to cancel\n", "  Esc to cancel\n")
+        no = ("I asked: Do you want to proceed?\n❯ \n", "Do you want to proceed?\n", "please press enter to confirm it\n",
+              "the docs say esc to cancel a request\n", "Something unfamiliar\n❯ 1. Yes\n  2. No\n")
+        for pane in yes:
+            self.assertTrue(say._known_dialog(pane), pane)
+        for pane in no:
+            self.assertFalse(say._known_dialog(pane), pane)
+
+    def test_restore_and_undo_never_type_into_a_dialog(self):
+        os.environ["STUB_DIALOG"] = "footer"  # an empty prompt line, but a dialog all the same
+        self.start()
+        self.assertTrue(wait_for(lambda: "Enter to confirm" in self.tmux.capture("myapp/api")))
+        self.assertFalse(self.say._restore("myapp/api", "half typed"))
+        self.assertFalse(self.say._undo("myapp/api", "half typed", "", False, "msg"))
+        self.assertFalse(self.say._undo("myapp/api", "", "", True, "msg"))  # not even a blind C-u
+        self.assertEqual(self.keys(), "")
+
+    def test_a_footer_dialog_that_stays_open_is_left_alone(self):
+        os.environ["STUB_DIALOG_ONCE"] = "footer"
+        os.environ["STUB_DIALOG_STICKY"] = "1"
+        self.start()
+        with self.fast():
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual((ok, code), (False, "undelivered"))
+        self.assertEqual(self.keys(), "hello there<CR>\x1b")  # one Escape; no retype, no C-u
+
+    def test_restore_will_not_erase_text_that_is_not_ours(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("operator typing")
+        self.assertFalse(self.say._restore("myapp/api", "half typed"))
+        self.assertEqual((self.box(), self.keys()), ("operator typing", "operator typing"))
+        self.assertFalse(self.say._restore("myapp/api", "half typed", "the message we sent"))
+        self.assertEqual(self.keys(), "operator typing")
+
+    def test_restore_clears_a_remainder_of_the_draft_it_is_restoring(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("half")
+        self.assertTrue(self.say._restore("myapp/api", "half typed"))
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
