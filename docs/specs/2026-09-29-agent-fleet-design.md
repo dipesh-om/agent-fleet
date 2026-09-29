@@ -330,6 +330,7 @@ Rules:
 - writing a track's code (it steers; tracks build);
 - changing any model or effort setting without the human's yes in chat (it may only suggest);
 - accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only Escape on a known dialog inside fleet-say's single retry is allowed);
+- running `fleet-trust` or editing `~/.claude.json` (trusting a repo is the human's decision: it tells the human);
 - working around an action Claude's safety checks refused: it tells the human.
 
 ### Style towards the human

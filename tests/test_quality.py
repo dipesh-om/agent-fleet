@@ -96,6 +96,29 @@ class LedgerTest(QualityBase):
                 f.write(line + "\n")
             self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), want, line)
 
+    def test_shared_plan_counts_only_this_tracks_lines(self):
+        root = os.path.join(self.fleet.home, "shared")
+        g = gitrepo.GitRepo(root, base="main")
+        lines = []
+        for i in range(3):  # track A's fixes, already merged into base
+            sha = gitrepo.commit_file_at(g.clone, f"a{i}.txt", str(i), f"a{i}", NOW - DAY)
+            lines.append(f"- Task {i + 1} - {sha[:10]} - review: fixes - a")
+        gitrepo.commit_file_at(g.clone, "PLAN.md", "\n".join(lines) + "\n", "plan", NOW - DAY)
+        gitrepo.git(g.clone, "push", "-q", "origin", "main")
+        for name in ("ui", "api"):
+            wt = project_worktree(self.p, name)
+            gitrepo.git(root, "clone", "-q", g.origin, wt)
+            gitrepo.git(wt, "checkout", "-q", "-b", "base-" + name)
+        ui, api = project_worktree(self.p, "ui"), project_worktree(self.p, "api")
+        sha = gitrepo.commit_file_at(ui, "u.txt", "u", "u", NOW - DAY)
+        with open(os.path.join(ui, "PLAN.md"), "a") as f:
+            f.write(f"- Task 4 - {sha[:10]} - review: fixes - mine\n")
+        gitrepo.git(ui, "commit", "-q", "-am", "ledger")
+        with open(os.path.join(ui, "PLAN.md"), "a") as f:  # not committed yet: still this track's
+            f.write(f"- Task 5 - {sha[:10]} - review: fixes - mine too\n")
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 2)
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["api"], NOW), 0)
+
     def test_plan_file_is_public_and_worktree_based(self):
         from fleetlib import status
         wt = self.worktree("ui")

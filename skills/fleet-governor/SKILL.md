@@ -42,7 +42,7 @@ An entry is `<project>/<track>: <text>`. The texts you will see:
 - `dead subagent: 1 listed as running, log silent 32m since 21:55`.
 - `asking: "..."`: idle and the last message is a question. `finished: "..."`: it says it is done.
 - `hit the usage limit`; `usage: 82% (warn at 80)`; `usage: 96% — paused 3 tracks, pushed api, ui; resume: fleet resume`.
-- `PR #13 opened`, `draft→ready`, `new commits`, `now conflicting`, `mergeable again`, `merged`.
+- `PR #13 opened`, `opened (draft)`, `draft→ready`, `new commits`, `new commits (draft)`, `now conflicting`, `mergeable again`, `merged`. Only PRs whose head is one of the project's track branches are reported.
 - `quality: 3 reviews needed fixes and 1 PR check failed this week; suggest tracks.ui.model: opus (controller) or tracks.ui.reviewer: opus`.
 - `digest 10:00` (a digest time), and `created` / `restarted` (a session was started again).
 
@@ -59,7 +59,7 @@ no events until `fleet govern --resume`, so use `fleet status` when asked).
 | stalled, hung, dead subagent | Say what is wrong and ask the track to redo the in-flight task, tests first, then review: `fleet-say <track> "Your Task 5 agent died (log silent 45m). Redo Task 5: tests first, then review."` Second time for the same problem: nudge again. Third time: tell the human. |
 | asking, routine | Answer from the track's brief and plan, e.g. `fleet-say --no-cap <track> "Brief says stop after Task 6: open the PR."`, and log it in `state.md`. |
 | asking, real decision | Relay it to the human (see Style) and wait. When they answer, pass the answer to EVERY affected session with `fleet-say --no-cap`. |
-| PR ready / updated | Run `fleet-verify <n>`. See below. |
+| PR ready / updated | Depends on the text, see below: verify only for `draft→ready` and `new commits`. |
 | merged | See below. |
 | usage warning / pause | Tell the human. After a pause say what was pushed (the event lists it) and how to continue: `fleet resume`. |
 | quality | See below. |
@@ -81,16 +81,23 @@ work around it: tell the human instead.
 
 ### PR ready or updated
 
+Verify only on `draft→ready` and on `new commits` to a PR that is not a draft. `opened (draft)` and
+`new commits (draft)` are notes only: record them in `state.md`, do not verify. A PR that shows
+plain `opened` (no draft tag) is ready: verify it. For
+`now conflicting`: do not verify, ask the track to rebase with `fleet-say` (for example
+`fleet-say <track> "PR #n conflicts with base. Rebase at a safe point and push."`);
+`mergeable again` needs nothing.
+
 Run `fleet-verify <n>` (add `--project P` or `--track T` if it cannot tell which track), but
 never run `fleet-verify` on a PR that is not a track's (a fork's PR, or a branch that is not one of
 the project's track branches): it runs the PR's code. It refuses such a PR (`not a track's PR`); do
 not work around that, tell the human. It merges the PR into a throwaway copy, and prints one line per step: `✓ fetch`, `✓ worktree`,
-`✓ merge`, `✓ checks`, `✓ files (N)` with the changed files, `✓ secrets`, `✓ cleanup`. A failing step
-shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green.
+`✓ merge`, then one line per check command (`✓ <the command>`), `✓ files (N)` with the changed files, `✓ secrets`, `✓ cleanup`. A failing step
+shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green. A failing check line is the command itself (`✗ npm test — ...`).
 
 - Every step ✓ and the track is next in `mergeOrder`: say "PR #n ready to merge (checks green)" and give the human this command to run, never run it yourself: `gh pr merge <n> --squash`
 - Every step ✓ but the track is not next: say it is green and waits for its turn; tell the human what it waits for.
-- Any `✗`: tell the track what failed with `fleet-say <track> "fleet-verify failed at checks: <line>. Fix it and push."`
+- Any `✗`: tell the track what failed with `fleet-say <track> "fleet-verify failed at <step or check command>: <line>. Fix it and push."`
 
 ### Merged
 
@@ -102,9 +109,9 @@ shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — no
 ### Quality
 
 One message to the human, once, with a small example, for instance: "Track ui: 3 reviews needed
-fixes and 1 PR check failed this week. I suggest a stronger model for its controller (the session that writes the code) or for its reviewer. Want me to switch the reviewer to opus?" Then wait. Only after the human says yes in chat,
+fixes and 1 PR check failed this week. I suggest a stronger model for its controller (the session that writes the code) or for its reviewer. Want me to switch the reviewer to opus?" Then wait. Suggest at most once per track per 7 days, and do not raise it again after a no until a new quality event. If the event says `already on opus for both, look at the brief instead`, there is no model to raise: tell the human the track's brief or plan may need work. Only after the human says yes in chat,
 run `fleet set-model <track> <controller|reviewer|subagents> <alias>` (an alias such as `opus`, never an id).
-It prints what changed. After a `reviewer` change it also prints a `fleet-say <project>/<track> "reviewer model is now X, re-read your brief"` line: run exactly that. A controller or subagents change restarts the track. Record the suggestion and the answer in `state.md`. Never change a model or effort on your own.
+It prints what changed. If the line ends with `(file only — brief not updated)`, the reviewer alias changed in `fleet.yaml` but the track's brief has no marker to update: tell the human, the track will not see the new reviewer model. After a `reviewer` change it also prints a `fleet-say <project>/<track> "reviewer model is now X, re-read your brief"` line: run exactly that. A controller or subagents change restarts the track. Record the suggestion and the answer in `state.md`. Never change a model or effort on your own.
 
 ### Digest
 
@@ -137,6 +144,7 @@ answer, accept or change a dialog yourself; every attempt counts against the nud
 - writing a track's code (it steers; tracks build);
 - changing any model or effort setting without the human's yes in chat (it may only suggest);
 - accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only the Escape that `fleet-say` sends on its single retry to a known dialog is allowed);
+- running `fleet-trust` or editing `~/.claude.json` (trusting a repo is the human's decision: it tells the human);
 - working around an action Claude's safety checks refused: it tells the human.
 
 I.e. you never merge: the human runs `gh pr merge` themselves. If a tool call is refused, stop

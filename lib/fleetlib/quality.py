@@ -59,6 +59,37 @@ def _commit_time(cwd, sha):
         return None
 
 
+def _git(cwd, *args):
+    try:
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _own_lines(wt, plan, base, lines):
+    """The plan lines this track added on top of origin/<base> (committed or not).
+
+    Tracks may share one plan file, and a rebased copy contains the lines other tracks already
+    merged; those are not this track's fixes. When the baseline cannot be determined (no
+    origin/<base>, a plan outside the worktree, an untracked plan) every line counts.
+    """
+    rel = os.path.relpath(plan, wt)
+    if rel.startswith(".."):
+        return lines
+    mb = _git(wt, "merge-base", f"origin/{base}", "HEAD")
+    if mb is None or mb.returncode != 0 or not mb.stdout.strip():
+        return lines
+    tracked = _git(wt, "ls-files", "--error-unmatch", "--", rel)
+    if tracked is None or tracked.returncode != 0:
+        return lines
+    r = _git(wt, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0",
+             mb.stdout.strip(), "--", rel)
+    if r is None or r.returncode != 0:
+        return lines
+    return [x[1:] for x in r.stdout.splitlines() if x.startswith("+") and not x.startswith("+++")]
+
+
 def ledger_fixes(p, t, now, days=7) -> int:
     plan = status.plan_file(p, t)
     if not plan:
@@ -71,6 +102,7 @@ def ledger_fixes(p, t, now, days=7) -> int:
     wt = project.worktree_path(p, t)
     if not os.path.isdir(wt):
         return 0
+    lines = _own_lines(wt, plan, p.base, lines)
     n = 0
     for line in lines:
         m = LEDGER_RE.match(line)

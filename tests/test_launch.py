@@ -254,7 +254,7 @@ class LaunchTests(FleetTestCase):
         os.unlink(os.path.join(self.fleet.home, ".claude.json"))
         r = self.fleet_run("api")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("api: repo not trusted — run: fleet-trust " + self.repo, r.stdout)
+        self.assertIn("api: repo not trusted — ask the human to run: fleet-trust " + self.repo, r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.fleet.home, ".local/state/fleet/sessions.json"))
                          and "myapp/api" in self.sessions())
 

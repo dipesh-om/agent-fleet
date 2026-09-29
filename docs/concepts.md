@@ -119,9 +119,9 @@ better: on a merge-ready coding benchmark Sonnet 5.5 scored lower at `max` than
 one level below because it over-reviewed beyond the task, so raise effort per
 role only when there is evidence.
 
-**When quality slips.** The governor counts a track's review fixes (ledger lines
-marked `review: fixes`) and PR check failures over 7 days. At 3 or more it
-suggests a model upgrade, at most once per track per week, for example:
+**When quality slips.** `fleet-tick` counts a track's review fixes (ledger lines
+marked `review: fixes`) and PR check failures over 7 days. At 3 or more
+the governor suggests a model upgrade, at most once per track per week, for example:
 
 > Track ui: 3 reviews needed fixes and 1 PR check failed this week. Suggest
 > `tracks.ui.reviewer: opus` (or `tracks.ui.model: opus` for the controller).

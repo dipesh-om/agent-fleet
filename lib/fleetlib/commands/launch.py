@@ -73,7 +73,7 @@ def _launch(p, t, cfg, merged_cache=None):
         note = "; merge state unknown \u2014 gh unavailable" if unknown else ""
         return WAITING, f"{t.name}: waiting (after: {', '.join(pending)}{note})"
     if not is_trusted(p.repo):
-        return FAILED, f"{t.name}: repo not trusted \u2014 run: fleet-trust {p.repo}"
+        return FAILED, f"{t.name}: repo not trusted \u2014 ask the human to run: fleet-trust {p.repo}"
     try:
         path, _created = gitops.ensure_worktree(p, t)
     except gitops.GitError as e:

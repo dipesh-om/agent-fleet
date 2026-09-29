@@ -60,7 +60,7 @@ def diff(p, old, new) -> list:
             if prev.get("isDraft") and not cur.get("isDraft"):
                 what.append("draft→ready")
             if prev.get("headRefOid") != cur.get("headRefOid"):
-                what.append("new commits")
+                what.append("new commits (draft)" if cur.get("isDraft") else "new commits")
             if prev.get("mergeable") != "CONFLICTING" and cur.get("mergeable") == "CONFLICTING":
                 what.append("now conflicting")
             elif prev.get("mergeable") == "CONFLICTING" and cur.get("mergeable") == "MERGEABLE":

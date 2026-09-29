@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import re
 import shutil
 import tempfile
 
@@ -204,6 +205,22 @@ class ProjectTests(FleetTestCase):
         self.assertIn("model: <!-- fleet:reviewer -->sonnet<!-- /fleet:reviewer -->", out)
         self.assertEqual(out.count("<!-- fleet:reviewer -->"), 1)
         self.assertEqual(out.count("<!-- /fleet:reviewer -->"), 1)
+
+    def test_brief_ledger_line_is_exact_and_parses(self):
+        from fleetlib import quality
+        p = self.load()
+        out = self.project.render_brief(p, p.tracks["api"])
+        self.assertIn("- Task 3 - abc1234 - review: fixes - <note>", out)
+        self.assertIn("- Task 3 - abc1234 - review: clean", out)
+        self.assertTrue(quality.LEDGER_RE.match("- Task 3 - abc1234 - review: fixes - <note>"))
+        self.assertFalse(quality.LEDGER_RE.match("- Task 3 - abc1234 - review: clean"))
+
+    def test_brief_markers_are_not_in_a_code_span(self):
+        p = self.load()
+        out = self.project.render_brief(p, p.tracks["api"])
+        self.assertEqual(out.count("<!-- fleet:reviewer -->"), 1)
+        for span in re.findall(r"`[^`\n]*`", out):
+            self.assertNotIn("fleet:reviewer", span)
 
     def test_fleet_brief_command(self):
         r = self.fleet.run(["fleet-brief", "myapp", "api"])

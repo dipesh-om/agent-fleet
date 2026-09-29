@@ -103,6 +103,10 @@ class GhWatchTest(FleetTestCase):
         self.assertEqual(self.diff(self.snap(pr(13)), self.snap(pr(13, oid="bbb"))),
                          ["myapp/types: PR #13 new commits"])
 
+    def test_new_commits_on_a_draft_say_draft(self):
+        self.assertEqual(self.diff(self.snap(pr(13, draft=True)), self.snap(pr(13, draft=True, oid="bbb"))),
+                         ["myapp/types: PR #13 new commits (draft)"])
+
     def test_conflicting_and_back(self):
         self.assertEqual(self.diff(self.snap(pr(13)), self.snap(pr(13, mergeable="CONFLICTING"))),
                          ["myapp/types: PR #13 now conflicting"])

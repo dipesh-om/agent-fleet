@@ -2,13 +2,14 @@ import os
 import re
 import sys
 import unittest
+from types import SimpleNamespace
 
 import yaml
 
 from tests.helpers import REPO
 
 sys.path.insert(0, os.path.join(REPO, "lib"))
-from fleetlib import cli, events, governor  # noqa: E402
+from fleetlib import cli, events, ghwatch, governor  # noqa: E402
 
 PLANNER = os.path.join(REPO, "skills", "fleet-planner", "SKILL.md")
 GOVERNOR = os.path.join(REPO, "skills", "fleet-governor", "SKILL.md")
@@ -22,6 +23,7 @@ NEVER = (
     "writing a track's code (it steers; tracks build)",
     "changing any model or effort setting without the human's yes in chat (it may only suggest)",
     "accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only the Escape that `fleet-say` sends on its single retry to a known dialog is allowed)",
+    "running `fleet-trust` or editing `~/.claude.json` (trusting a repo is the human's decision: it tells the human)",
     "working around an action Claude's safety checks refused: it tells the human",
 )
 
@@ -70,6 +72,48 @@ class SkillTests(unittest.TestCase):
     def test_never_verify_a_pr_that_is_not_a_tracks(self):
         body = " ".join(read(GOVERNOR).split())
         self.assertIn("never run `fleet-verify` on a PR that is not a track's", body)
+
+    def test_pr_event_texts_are_real_output(self):
+        p = SimpleNamespace(name="myapp", tracks={"api": SimpleNamespace(name="api", branch="b-api")})
+
+        def pr(**kw):
+            return dict({"number": 13, "headRefName": "b-api", "isDraft": False, "mergeable": "MERGEABLE",
+                         "headRefOid": "a", "state": "OPEN"}, **kw)
+
+        def what(old, new):
+            (line,) = ghwatch.diff(p, {"13": old} if old else {}, {"13": new})
+            return line.split("PR #13 ", 1)[1]
+        cases = [what(None, pr()), what(None, pr(isDraft=True)),
+                 what(pr(isDraft=True), pr()), what(pr(), pr(headRefOid="b")),
+                 what(pr(isDraft=True), pr(isDraft=True, headRefOid="b")),
+                 what(pr(), pr(mergeable="CONFLICTING")), what(pr(mergeable="CONFLICTING"), pr()),
+                 what(pr(), pr(state="MERGED"))]
+        self.assertEqual(cases, ["opened", "opened (draft)", "draft→ready", "new commits",
+                                 "new commits (draft)", "now conflicting", "mergeable again", "merged"])
+        body = read(GOVERNOR)
+        for text in cases:
+            self.assertIn("`" + text + "`", body.replace("`PR #13 opened`", "`opened`"), text)
+
+    def test_pr_policy_draft_and_conflict(self):
+        body = " ".join(read(GOVERNOR).split())
+        for w in ("only on `draft→ready` and on `new commits` to a PR that is not a draft",
+                  "`opened (draft)` and `new commits (draft)` are notes only",
+                  "`now conflicting`: do not verify, ask the track to rebase with `fleet-say`"):
+            self.assertIn(w, body)
+
+    def test_concepts_says_fleet_tick_counts(self):
+        text = " ".join(read(os.path.join(REPO, "docs", "concepts.md")).split())
+        self.assertIn("`fleet-tick` counts a track's review fixes", text)
+        self.assertNotIn("The governor counts", text)
+
+    def test_quality_follow_ups(self):
+        body = " ".join(read(GOVERNOR).split())
+        for w in ("already on opus for both",
+                  "(file only — brief not updated)",
+                  "at most once per track per 7 days",
+                  "do not raise it again after a no until a new quality event",
+                  "one line per check command"):
+            self.assertIn(w, body)
 
     def test_no_pinned_ids_or_force(self):
         body = read(GOVERNOR)
