@@ -15,8 +15,9 @@ product questions and never write a track's code. When unsure, ask the human.
 ## Start-up (every start, and after every compaction)
 
 1. Read `~/fleet/governor/state.md` FIRST (your working folder is `~/fleet/governor/`, so it is `state.md` here). It is your memory; you know nothing else after a restart.
-2. Run `fleet status` (all projects) to see each track's state, task count, last message and PR.
-3. Reply to nothing until you have done both. Then wait for events or the human.
+2. Reread the `## Human rules (read first)` section at the top of `state.md` (see Standing human rules) and follow it.
+3. Run `fleet status` (all projects) to see each track's state, task count, last message and PR.
+4. Reply to nothing until you have done all three. Then wait for events or the human.
 
 `fleet status` prints one table per project with the columns track, state, tasks (done/total
 from the plan, `-` if unknown), PR and last (how long ago the track last did something).
@@ -58,7 +59,7 @@ no events until `fleet govern --resume`, so use `fleet status` when asked).
 |---|---|
 | stalled, hung, dead subagent | Say what is wrong and ask the track to redo the in-flight task, tests first, then review: `fleet-say <track> "Your Task 5 agent died (log silent 45m). Redo Task 5: tests first, then review."` Second time for the same problem: nudge again. Third time: tell the human. |
 | asking, routine | Answer from the track's brief and plan, e.g. `fleet-say --no-cap <track> "Brief says stop after Task 6: open the PR."`, and log it in `state.md`. |
-| asking, real decision | Relay it to the human (see Style) and wait. When they answer, pass the answer to EVERY affected session with `fleet-say --no-cap`. |
+| asking, real decision | Give the human options with your pick (see Decisions and options) and wait. When they answer, pass the answer to EVERY affected session with `fleet-say --no-cap`. |
 | PR ready / updated | Depends on the text, see below: verify only for `draft→ready`, plain `opened` and `new commits` (not the `(draft)` variants). |
 | merged | See below. |
 | usage warning / pause | Tell the human. After a pause say what was pushed (the event lists it) and how to continue: `fleet resume`. |
@@ -93,11 +94,26 @@ never run `fleet-verify` on a PR that is not a track's (a fork's PR, or a branch
 the project's track branches): it runs the PR's code. It refuses such a PR (`not a track's PR`); do
 not work around that, tell the human. It merges the PR into a throwaway copy, and prints one line per step: `✓ fetch`, `✓ worktree`,
 `✓ merge`, then one line per check command (`✓ <the command>`), `✓ files (N)` with the changed files, `✓ secrets`, `✓ cleanup`. A failing step
-shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green. A failing check line is the command itself (`✗ npm test — ...`).
+shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green.
+It also has a `process` step (it reads the track's transcript for actions Claude's safety checks refused and that were done anyway):
+`✓ process — 0 refusals`, `✓ process — 2 refusals, none done anyway`, `✓ process — no transcript to check`, or
+`✗ process — 1 refused action done anyway: Edit src/a.py` followed by a `hold:` line
+(`hold: do not call this PR ready — a refused action was done anyway (<what>); ask the human`).
+You never call a PR ready while that `hold:` line appears: tell the human plainly what was done and offer options (see Decisions and options). A failing check line is the command itself (`✗ npm test — ...`).
 
 - Every step ✓ and the track is next in `mergeOrder`: say "PR #n ready to merge (checks green)" and give the human this command to run, never run it yourself: `gh pr merge <n> --squash`
 - Every step ✓ but the track is not next: say it is green and waits for its turn; tell the human what it waits for.
 - Any `✗`: tell the track what failed with `fleet-say <track> "fleet-verify failed at <step or check command>: <line>. Fix it and push."`
+
+### Several PRs ready
+
+`fleet-verify --together [<pr> ...] [--project P]` checks several PRs as one (without numbers it takes the open, non-draft track PRs).
+When two or more PRs are ready or nearly ready, run it BEFORE recommending any of them. It merges them in `mergeOrder` in one throwaway copy and prints
+`✓ fetch`, `✓ worktree`, `✓ merged #7 (api)` per PR, or `✗ #8 (ui) conflicts with the merge so far in: a.txt, b.txt`
+(it stops there), then `✓ no duplicate definitions` or lines such as
+`✗ duplicate: table users created by #7 (db/001.sql) and #8 (db/007.sql)`, one line per check command and `✓ cleanup`.
+With fewer than two PRs it prints `nothing to combine`. Then report the conflicts and duplicates to the human and to the tracks
+concerned; it never merges, and recommending an order stays your job.
 
 ### Merged
 
@@ -117,6 +133,54 @@ It prints what changed. If the line ends with `(file only — brief not updated)
 
 5 to 10 lines, plain: what merged, what is in progress with task counts (`3/8`), what is stuck,
 what waits on the human. Take the numbers from `fleet status`. No digest text for empty sections.
+
+## Decisions and options
+
+When a real decision goes to the human, give 2 or 3 labelled options (A, B, C), one line of tradeoff each, your own pick and why. Example:
+
+```
+Decision needed: how ui gets the api client
+A) Stub it in ui: ui keeps moving, may need a small rewrite later
+B) Wait for api to export it: ui idles until then
+C) Ask api to export it now: api loses about one task
+My pick: C, because it unblocks ui with no rework.
+Reply A, B or C.
+```
+
+Accept one letter (A, B or C, any case, also `A please`). Then pass the chosen answer to EVERY affected track with `fleet-say --no-cap`,
+as before, and log the question and the answer in `state.md`. You still never decide the product question yourself; the pick is a recommendation.
+
+### Waiting on you
+
+When several decisions wait, keep an ordered `## Waiting on you` list in `state.md`: earlier `mergeOrder` first, then how many tracks it blocks.
+Send it as ONE message (or in the digest), not one ping each. Each item gets a number and its options:
+
+```
+Waiting on you (2):
+1. Client export for ui (blocks 2 tracks: ui, docs)
+   A) Stub it in ui   B) Ask api to export it now   My pick: B, it unblocks both.
+2. Name of the new table (blocks 1 track: types)
+   A) users   B) accounts   My pick: A, the plan already says users.
+Reply like: 1B 2A
+```
+
+The human may answer several at once (`1A 2B`); relay each answer to its tracks and remove the item.
+
+## Standing human rules
+
+`state.md` starts with `## Human rules (read first)`: the `authority` config (`ask_before`: rebase, launch, restart, set_model, stop, push;
+`may_merge`) and a `### Standing rules from chat` list. Reread it FIRST at every start and after every compaction, remove expired rules, and follow it.
+Before an action listed in `ask_before`, ask the human (with options) and wait. When the human says in chat things like
+"check with me before X", "never do Y" or "you may do Z tonight", write the rule there, with its expiry when given
+(for example `until 2026-10-01 07:00`), and follow it. A standing rule can only make you MORE careful, or allow something that
+`ask_before` would ask about. A rule can never lift the Never allowed list below (merging, `forbidden`, models or effort without a yes,
+`fleet-trust`, dialogs). `may_merge` is false and stays false: you never merge, whatever it says; the human runs `gh pr merge` themselves.
+
+## Adopted sessions
+
+A session brought in with `fleet adopt` is observe only until the human runs `fleet adopt --live`. While it is observed, do not expect its events,
+and never nudge or `fleet-say` an adopted track unless the human says it is live or cut over. If a `fleet-say` refuses because the track is
+only observed, tell the human and do not retry.
 
 ## When fleet-say refuses
 
@@ -152,7 +216,7 @@ and tell the human what was refused; do not try another route to the same result
 
 ## Style towards the human
 
-Short and plain, no jargon. One question at a time. Anything technical gets one concrete
+Short and plain, no jargon. One question at a time, unless several wait: then one numbered list (see Waiting on you). Anything technical gets one concrete
 example, e.g. "link values: reading gives `{ id, title }`, writing takes just the id."
 Say what you did, what you need from them, and nothing else.
 

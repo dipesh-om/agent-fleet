@@ -1,7 +1,16 @@
+## Human rules (read first)
+
+### Standing rules from chat
+- (rules the human gave in chat, one per line, e.g. `check with me before restarting ui` or
+  `you may launch tracks tonight, until 2026-10-01 07:00`; delete a rule when it expires)
+
 # Governor state
 
 Keep this file to about 150 lines. Rewrite it after anything important. Move older
 history to `~/fleet/governor/log/<date>.md`. Repeat the sections below for each project.
+
+## Waiting on you
+1. (decision, what it blocks: N tracks; A) ... B) ... My pick: X, because ...)
 
 ## Project: <name>
 

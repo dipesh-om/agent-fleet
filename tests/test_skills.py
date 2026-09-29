@@ -9,7 +9,10 @@ import yaml
 from tests.helpers import REPO
 
 sys.path.insert(0, os.path.join(REPO, "lib"))
-from fleetlib import cli, events, ghwatch, governor  # noqa: E402
+from fleetlib import cli, config, events, ghwatch, governor, process, verify  # noqa: E402
+from tests.helpers import FleetTestCase  # noqa: E402
+from tests.test_together import TogetherTests, gh_pr  # noqa: E402
+from tests.test_verify import VerifyBase  # noqa: E402
 
 PLANNER = os.path.join(REPO, "skills", "fleet-planner", "SKILL.md")
 GOVERNOR = os.path.join(REPO, "skills", "fleet-governor", "SKILL.md")
@@ -130,7 +133,7 @@ class SkillTests(unittest.TestCase):
         body = read(GOVERNOR).split("\n---\n", 1)[1]  # the frontmatter names the skill, not a command
         subs =set(re.findall(r"`fleet ([a-z][a-z-]*)", body))
         self.assertTrue(subs)
-        for sub in subs:
+        for sub in subs - {"adopt"}:  # `fleet adopt` is merged separately; its wording is checked in the adopted test
             self.assertIn(sub, cli.COMMANDS, sub)
         for helper in set(re.findall(r"\bfleet-[a-z]+\b", body)):
             self.assertTrue(os.path.exists(os.path.join(REPO, "bin", helper)), helper)
@@ -155,6 +158,179 @@ class SkillTests(unittest.TestCase):
     def test_governor_reads_template_and_prompt_names_skill(self):
         self.assertEqual(governor._header(), read(TEMPLATE))
         self.assertIn("Use the fleet-governor skill.", read(os.path.join(REPO, "lib", "fleetlib", "governor.py")))
+
+
+HEADING = "## Human rules (read first)"
+SAMPLE = """Decision needed: how ui gets the api client
+A) Stub it in ui: ui keeps moving, may need a small rewrite later
+B) Wait for api to export it: ui idles until then
+C) Ask api to export it now: api loses about one task
+My pick: C, because it unblocks ui with no rework.
+Reply A, B or C."""
+QUEUE = """Waiting on you (2):
+1. Client export for ui (blocks 2 tracks: ui, docs)
+   A) Stub it in ui   B) Ask api to export it now   My pick: B, it unblocks both.
+2. Name of the new table (blocks 1 track: types)
+   A) users   B) accounts   My pick: A, the plan already says users.
+Reply like: 1B 2A"""
+
+
+def flat(path=GOVERNOR):
+    return " ".join(read(path).split())
+
+
+class DecisionOptionTests(unittest.TestCase):
+    def test_sample_message_is_in_the_skill_and_follows_the_format(self):
+        self.assertIn(SAMPLE, read(GOVERNOR))
+        lines = SAMPLE.splitlines()
+        self.assertRegex(lines[0], r"^Decision needed: .+")
+        opts = [x for x in lines if re.match(r"^[ABC]\) ", x)]
+        self.assertIn(len(opts), (2, 3))
+        for o in opts:
+            self.assertRegex(o, r"^[ABC]\) [^:]+: [^:]+$")  # one line: option, then its tradeoff
+        self.assertRegex(lines[-2], r"^My pick: [ABC], because .+\.$")
+        self.assertEqual(lines[-1], "Reply A, B or C.")
+
+    def test_option_rules_stated(self):
+        b = flat()
+        for w in ("2 or 3 labelled options (A, B, C)", "one line of tradeoff each",
+                  "your own pick and why", "one letter (A, B or C, any case, also `A please`)",
+                  "pass the chosen answer to EVERY affected track with `fleet-say --no-cap`",
+                  "log the question and the answer in `state.md`"):
+            self.assertIn(w, b)
+
+    def test_queue_example_and_rules(self):
+        self.assertIn(QUEUE, read(GOVERNOR))
+        b = flat()
+        for w in ("keep an ordered `## Waiting on you` list in `state.md`",
+                  "earlier `mergeOrder` first", "how many tracks it blocks",
+                  "ONE message (or in the digest), not one ping each",
+                  "`1A 2B`", "relay each answer"):
+            self.assertIn(w, b)
+        self.assertLess(QUEUE.index("blocks 2 tracks"), QUEUE.index("blocks 1 track"))
+
+
+class StandingRulesTests(FleetTestCase):
+    def test_skill_text(self):
+        b = flat()
+        for w in ("`## Human rules (read first)`", "Reread it FIRST at every start and after every compaction",
+                  "check with me before X", "never do Y", "you may do Z tonight",
+                  "until 2026-10-01 07:00", "remove expired rules", "Standing rules from chat",
+                  "can only make you MORE careful",
+                  "can never lift the Never allowed list",
+                  "`authority`", "`ask_before`", "`may_merge`"):
+            self.assertIn(w, b)
+
+    def test_every_action_is_named_and_real(self):
+        b = read(GOVERNOR)
+        for a in config.AUTHORITY_ACTIONS:
+            self.assertIn(a, b)
+        self.assertEqual(config.authority_for(config.load_config()),
+                         {"ask_before": ["rebase", "launch", "restart", "set_model"], "may_merge": False})
+        self.assertIn("rebase, launch, restart, set_model", flat())
+
+    def test_may_merge_wording(self):
+        b = flat()
+        self.assertIn("`may_merge` is false and stays false: you never merge", b)
+        self.assertNotIn("never run `gh pr merge` yourself unless", b)
+
+    def test_template_has_both_sections_and_rules_first(self):
+        t = read(TEMPLATE)
+        self.assertTrue(t.startswith(HEADING + "\n"))
+        self.assertEqual(t.count(HEADING), 1)
+        self.assertIn("### Standing rules from chat", t)
+        self.assertIn("## Waiting on you", t)
+
+    def test_created_state_has_config_lines_and_chat_list_once(self):
+        governor.ensure_governor(config.load_config())
+        with open(os.path.join(self.fleet.home, "fleet", "governor", "state.md")) as f:
+            text = f.read()
+        self.assertTrue(text.startswith(HEADING + "\n- ask before: rebase, launch, restart, set_model\n"), text[:200])
+        self.assertIn("- may merge PRs: no", text)
+        self.assertEqual(text.count(HEADING), 1)
+        self.assertLess(text.index("### Standing rules from chat"), text.index("## Waiting on you"))
+        self.assertLess(text.index("- may merge PRs"), text.index("### Standing rules from chat"))
+
+
+class ProcessAndTogetherTextTests(unittest.TestCase):
+    def test_process_lines_are_real_output(self):
+        cases = [process.Result(files=1), process.Result(files=1, refusals=2),
+                 process.Result(files=0),
+                 process.Result(files=1, refusals=1, done_anyway=["Edit src/a.py"])]
+        out = []
+        for r in cases:
+            ok, text = process.line(r)
+            out += verify.render([verify.Step("process", ok, text, "" if ok else process.hold_note(r))])
+        self.assertEqual(out[:3], ["\u2713 process \u2014 0 refusals",
+                                   "\u2713 process \u2014 2 refusals, none done anyway",
+                                   "\u2713 process \u2014 no transcript to check"])
+        body = read(GOVERNOR)
+        for line in out[:4]:
+            self.assertIn("`" + line + "`", body)
+        hold = process.hold_note(process.Result(files=1, refusals=1, done_anyway=["<what>"]))
+        self.assertIn("`" + hold + "`", body)
+        self.assertEqual(out[4], process.hold_note(cases[3]))
+
+    def test_hold_rule_stated(self):
+        b = flat()
+        for w in ("never call a PR ready while that `hold:` line appears",
+                  "tell the human plainly what was done", "offer options"):
+            self.assertIn(w, b)
+
+    def test_together_rules_stated(self):
+        b = flat()
+        for w in ("`fleet-verify --together [<pr> ...] [--project P]`",
+                  "When two or more PRs are ready or nearly ready, run it BEFORE recommending any of them",
+                  "report the conflicts and duplicates", "`nothing to combine`",
+                  "it never merges"):
+            self.assertIn(w, b)
+
+    def test_adopted_paragraph(self):
+        b = flat()
+        for w in ("## Adopted sessions", "`fleet adopt`", "observe only", "`fleet adopt --live`",
+                  "never nudge or `fleet-say` an adopted track", "do not retry"):
+            self.assertIn(w, b)
+
+
+class TogetherOutputTests(VerifyBase):
+    project = TogetherTests.project
+    listing = TogetherTests.listing
+
+    def run_t(self, *args):
+        r = self.run_bin("--together", *args)
+        return r.stdout.splitlines()
+
+    def test_quoted_lines_are_real(self):
+        body = read(GOVERNOR)
+        self.project(checks='["test -f a.txt"]')
+        self.pr(7, "base-api", ("a.txt", "a\n"), ("db/001.sql", "CREATE TABLE users (id int);\n"))
+        self.pr(8, "feat/ui", ("b.txt", "b\n"), ("db/007.sql", "create table users (id int);\n"))
+        lines = self.run_t("7", "8", "--project", "myapp")
+        for want in ("\u2713 fetch", "\u2713 worktree", "\u2713 merged #7 (api)",
+                     "\u2717 duplicate: table users created by #7 (db/001.sql) and #8 (db/007.sql)",
+                     "\u2713 test -f a.txt", "\u2713 cleanup"):
+            self.assertIn(want, lines)
+            if "test -f" not in want:
+                self.assertIn("`" + want + "`", body, want)
+
+    def test_clean_and_conflict_lines(self):
+        body = read(GOVERNOR)
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("a.txt", "one\n"), ("b.txt", "one\n"))
+        self.pr(8, "feat/ui", ("a.txt", "two\n"), ("b.txt", "two\n"))
+        lines = self.run_t("7", "8", "--project", "myapp")
+        want = "\u2717 #8 (ui) conflicts with the merge so far in: a.txt, b.txt"
+        self.assertIn(want, lines)
+        self.assertIn("`" + want + "`", body)
+        self.pr(9, "base-db", ("c.txt", "c\n"))
+        self.assertIn("\u2713 no duplicate definitions", self.run_t("7", "9", "--project", "myapp"))
+        self.assertIn("`\u2713 no duplicate definitions`", body)
+
+    def test_nothing_to_combine(self):
+        self.project()
+        self.pr(7, "base-api", ("a.txt", "a\n"))
+        self.assertEqual(self.run_t("7", "--project", "myapp"), ["nothing to combine"])
+        self.assertIn("`nothing to combine`", read(GOVERNOR))
 
 
 class SayDeliveryTests(unittest.TestCase):
