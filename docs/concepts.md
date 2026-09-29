@@ -43,6 +43,20 @@ what to do when finished (push, open a draft PR) and, when unsure, to end the
 message with one clear question. `fleet plan <spec.md>` drafts them for you to
 review.
 
+### The plan and "tasks n/m"
+
+`fleet status` shows `done/total` from the track's plan. Set `plan:` on a track, or
+`defaults.plan` for every track: a file, or a folder (relative to the track's worktree, or
+absolute). For a folder, the track's file is `<track>.md` or `track-<letter>-<track>.md`
+(a `-suffix` is fine), else the alphabetically first `.md` whose name contains the track
+name as whole words. With no `plan:` it uses the newest `docs/**/plans/*.md`.
+
+Total is the number of distinct task ids, from headings such as `### Task 12a: title` and
+from ledger lines; done is the number with a ledger line such as
+`- Task 12a - abc1234 - review: clean` (`-`, en dash, em dash or `:` all work as
+separators, and the middle part may be any note). Plans with no task ids fall back to
+`- [x]` / `- [ ]` checkboxes.
+
 ## The governor
 
 The governor is one long-lived Claude session plus a non-AI scheduler

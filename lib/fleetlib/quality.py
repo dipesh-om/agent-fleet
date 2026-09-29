@@ -9,12 +9,12 @@ import re
 import subprocess
 import time
 
-from . import ghwatch, paths, project, status
+from . import ghwatch, paths, project, status, tasks
 
 DAY = 86400
 THRESHOLD = 3
 SHA_RE = r"[0-9a-f]{7,40}"
-LEDGER_RE = re.compile(r"^\s*(?:- )?Task \d+ - (" + SHA_RE + r"(?:,\s*" + SHA_RE + r")*) - review: fixes")
+LEDGER_RE = tasks.FIXES_RE  # one ledger grammar for quality and `fleet status` (see tasks.py)
 KEEP_VERIFY_DAYS = 30
 
 

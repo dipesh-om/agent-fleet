@@ -11,7 +11,7 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 TRACK_KEYS = ("branch", "brief", "after", "setup", "stopAfter", "mode", "model", "subagents",
               "reviewer", "effort", "compactAt", "plan")
 TOP_KEYS = ("repo", "base", "checks", "mergeOrder", "forbidden", "notes", "defaults", "tracks")
-DEFAULTS_KEYS = ("mode", "models", "effort", "compactAt")
+DEFAULTS_KEYS = ("mode", "models", "effort", "compactAt", "plan")
 
 
 class ProjectError(Exception):
@@ -170,6 +170,8 @@ def load_project(name_or_path: str, cfg=None) -> Project:
         if not os.path.isabs(brief):
             brief = os.path.join(pdir, brief)
         stop = raw.get("stopAfter")
+        plan = raw.get("plan") or defaults.get("plan")
+        plan = str(plan) if plan else None
         tracks[tname] = Track(
             name=tname, branch=str(raw["branch"]), brief=os.path.abspath(brief),
             after=_list(raw, "after", k("after")),
@@ -178,7 +180,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
             mode=str(raw.get("mode", defaults.get("mode", "auto"))),
             model=controller, subagent_model=subagents, reviewer_model=reviewer,
             effort=effort, compact_at=compact,
-            plan=str(raw["plan"]) if raw.get("plan") else None,
+            plan=plan,
             port_offset=100 * i)
 
     seen = {}

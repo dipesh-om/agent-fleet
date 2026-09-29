@@ -290,3 +290,21 @@ class SuggestionTest(QualityBase):
         with open(self.yaml_path) as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(os.stat(self.yaml_path).st_mtime_ns, mtime)
+
+
+class LongLedgerTest(QualityBase):
+    def test_review_fixes_from_a_realistic_ledger(self):
+        wt = self.worktree("ui")
+        sha = gitrepo.commit_file_at(wt, "a.txt", "a", "a", NOW - DAY)
+        with open(os.path.join(REPO, "tests", "fixtures", "ledger_long.md")) as f:
+            text = f.read().replace("@SHA@", sha[:12])
+        with open(os.path.join(wt, "PLAN.md"), "w") as f:
+            f.write(text)
+        # 8 fixes lines carry a sha (any of - : en/em dash); "see next commit" lines cannot be dated
+        self.assertEqual(self.quality.ledger_fixes(self.p, self.p.tracks["ui"], NOW), 8)
+
+    def test_letter_ids_and_separators(self):
+        m = self.quality.LEDGER_RE.match
+        for sep in ("-", "–", "—", ":"):
+            self.assertTrue(m(f"- Task 12a {sep} abc1234 {sep} review: fixes {sep} x"), sep)
+        self.assertFalse(m("- Task 12a - abc1234 - review: clean"))

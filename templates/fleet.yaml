@@ -10,6 +10,8 @@ defaults:
   models: { controller: sonnet, subagents: sonnet, reviewer: opus }   # aliases only
   # effort: { controller: high }      # optional: low, medium, high, xhigh, max
   compactAt: 50
+  # plan: docs/plans                  # optional default plan for "tasks n/m": a file, or a folder (the track's
+  #                                   # track-<letter>-<track>.md is picked); relative to the track worktree
 tracks:
   api:
     branch: v3-api
@@ -18,7 +20,7 @@ tracks:
     # setup is optional: runs in the worktree with FLEET_TRACK and FLEET_PORT_OFFSET, on every launch
     # of a track that is not running, so it must be safe to run again (idempotent).
     setup: ./scripts/track-db.sh up
-    # plan: docs/plans/api.md         # optional: checklist used for "tasks n/m"
+    # plan: docs/plans/api.md         # optional: file or folder for "tasks n/m" (overrides defaults.plan)
   types: { branch: v3-types, brief: briefs/types.md }
   ui:    { branch: v3-ui, brief: briefs/ui.md, after: [api], model: opus }  # after: merged first; a hard track's controller on opus
   # per-track keys: model (controller), subagents, reviewer, effort, mode, compactAt

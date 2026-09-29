@@ -331,3 +331,113 @@ class StopStartTests(StatusBase):
             r = self.run_cmd(cmd, "types")
             self.assertEqual(r.returncode, 1, cmd)
             self.assertIn("fleet launch", r.stderr)
+
+
+LONG = os.path.join(os.path.dirname(__file__), "fixtures", "ledger_long.md")
+
+
+class TaskCountTests(StatusBase):
+    def wt(self, t="api"):
+        return os.path.join(self.repo, ".claude", "worktrees", t)
+
+    def put(self, rel, text, t="api"):
+        path = os.path.join(self.wt(t), rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def tasks(self, track="api"):
+        from fleetlib import status
+        self.gh([])
+        return {r["track"]: r for r in status.track_rows(self.load()[1])}[track]["tasks"]
+
+    def defaults_plan(self, value):
+        with open(os.path.join(self.pdir, "fleet.yaml"), "a") as f:
+            f.write(f"defaults:\n  plan: {value}\n")
+
+    def test_long_ledger_fixture_is_25_of_25(self):
+        with open(LONG) as f:
+            self.put("PLAN.md", f.read())
+        self.assertEqual(self.tasks(), "25/25")
+
+    def test_headings_without_ledger_are_none_done(self):
+        self.put("PLAN.md", "### Task 1: a\n- [x] step\n## Task 2a — b\n# Task 3\n")
+        self.assertEqual(self.tasks(), "0/3")
+
+    def test_partial_ledger_and_duplicate_lines(self):
+        self.put("PLAN.md", "### Task 1: a\n### Task 2: b\n### Task 3: c\n"
+                 "- Task 1 - abc1234 - review: clean\n- Task 1 - abc1234 - review: fixes\n"
+                 "- Task 2 — see next commit — review: fixes: long, (notes)\n")
+        self.assertEqual(self.tasks(), "2/3")
+
+    def test_each_separator_and_letter_ids(self):
+        from fleetlib import tasks
+        for sep in ("-", "–", "—", ":"):
+            self.assertEqual(tasks.count(f"- Task 12a {sep} abc1234 {sep} review: clean\n"), (1, 1), sep)
+        self.assertEqual(tasks.count("Task 4 - abc1234 - review: clean\n"), (1, 1))
+
+    def test_brief_template_ledger_lines_parse(self):
+        from fleetlib import tasks
+        with open(os.path.join(os.path.dirname(__file__), "..", "templates", "brief.md")) as f:
+            lines = [x for x in f.read().splitlines() if x.strip().startswith("- Task 3 - abc1234 - review:")]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertEqual(tasks.count(line), (1, 1), line)
+
+    def test_checkboxes_count_when_no_task_ids(self):
+        self.put("PLAN.md", "- [x] a\n- [ ] b\n")
+        self.assertEqual(self.tasks(), "1/2")
+
+    def test_checkbox_steps_under_task_headings_are_ignored(self):
+        self.put("PLAN.md", "### Task 1: a\n- [x] s1\n- [x] s2\n### Task 2: b\n- [ ] s\n"
+                 "- Task 1 - abc1234 - review: clean\n")
+        self.assertEqual(self.tasks(), "1/2")
+
+    def test_defaults_plan_file(self):
+        self.put("docs/all.md", "### Task 1: a\n### Task 2: b\n- Task 1 - abc1234 - review: clean\n", "types")
+        self.defaults_plan("docs/all.md")
+        self.assertEqual(self.tasks("types"), "1/2")
+        self.assertEqual(self.tasks("ui"), "-")
+
+    def test_track_plan_beats_defaults_plan(self):
+        self.put("PLAN.md", "- [x] a\n- [x] b\n")
+        self.put("docs/all.md", "### Task 1: a\n")
+        self.defaults_plan("docs/all.md")
+        self.assertEqual(self.tasks("api"), "2/2")
+
+    def test_absolute_defaults_plan(self):
+        path = os.path.join(self.fleet.home, "elsewhere.md")
+        with open(path, "w") as f:
+            f.write("### Task 1: a\n### Task 2: b\n")
+        self.defaults_plan(path)
+        self.assertEqual(self.tasks("ui"), "0/2")
+
+    def test_defaults_plan_folder_picks_the_tracks_file(self):
+        for name in ("track-a-api.md", "track-b-types.md", "overview.md", "notes-types.md"):
+            self.put("docs/plans/" + name, "### Task 1: a\n### Task 2: b\n" + (
+                "- Task 1 - abc1234 - review: clean\n" if name == "track-b-types.md" else ""), "types")
+        self.put("docs/plans/overview.md", "### Task 1: a\n", "ui")
+        self.defaults_plan("docs/plans")
+        self.assertEqual(self.tasks("types"), "1/2")
+        self.assertEqual(self.tasks("ui"), "-")
+
+    def test_plan_folder_matching_rules(self):
+        from fleetlib import tasks
+        d = os.path.join(self.fleet.home, "plans")
+        os.makedirs(d)
+        for n in ("zz-api-notes.md", "track-b-api.md", "track-a-apix.md", "api.md", "readme.txt"):
+            open(os.path.join(d, n), "w").close()
+        for name in ("api.md", "track-b-api.md", "zz-api-notes.md"):
+            self.assertEqual(os.path.basename(tasks.pick_in_folder(d, "api")), name)
+            os.unlink(os.path.join(d, name))
+        self.assertIsNone(tasks.pick_in_folder(d, "api"))
+        self.assertIsNone(tasks.pick_in_folder(os.path.join(d, "nope"), "api"))
+
+    def test_track_plan_may_be_a_folder(self):
+        self.put("plans/track-a-api.md", "### Task 1: a\n")
+        p = os.path.join(self.pdir, "fleet.yaml")
+        with open(p) as f:
+            text = f.read().replace("plan: PLAN.md", "plan: plans")
+        with open(p, "w") as f:
+            f.write(text)
+        self.assertEqual(self.tasks("api"), "0/1")

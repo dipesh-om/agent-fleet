@@ -4,14 +4,13 @@ import os
 import re
 import time
 
-from . import detect, github, project, supervisor, tmux, transcript
+from . import detect, github, project, supervisor, tasks, tmux, transcript
 
 # (p, track, rec, info, pane) -> state name or None. `fleet status` installs detect_state;
 # library callers (and tests) leave it unset and see plain "running".
 STATE_HOOK = None
 
 COLUMNS = (("track", "track"), ("state", "state"), ("tasks", "tasks"), ("pr", "PR"), ("last", "last"))
-_BOX = re.compile(r"^\s*- \[([ xX])\]", re.M)
 
 
 def ago(seconds) -> str:
@@ -28,24 +27,23 @@ def ago(seconds) -> str:
 def plan_file(p, t):
     wt = project.worktree_path(p, t)
     if t.plan:
-        return t.plan if os.path.isabs(t.plan) else os.path.join(wt, t.plan)
+        return tasks.resolve(t.plan, t.name, wt)
     found = glob.glob(os.path.join(wt, "docs", "**", "plans", "*.md"), recursive=True)
     found = [f for f in found if os.path.isfile(f)]
     return max(found, key=os.path.getmtime) if found else None
 
 
 def _tasks(p, t):
+    """"done/total" for the track's plan (rules in tasks.count), or "-"."""
     path = plan_file(p, t)
     if not path:
         return "-"
     try:
         with open(path, errors="replace") as f:
-            boxes = _BOX.findall(f.read())
+            got = tasks.count(f.read())
     except OSError:
         return "-"
-    if not boxes:
-        return "-"
-    return f"{sum(1 for b in boxes if b in 'xX')}/{len(boxes)}"
+    return f"{got[0]}/{got[1]}" if got else "-"
 
 
 def fetch_prs(p):
