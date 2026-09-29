@@ -204,10 +204,12 @@ def _pause(reason, stopped=None):
             lines.append(f"{rec['name']}: adopted, not paused")
         elif rec.get("kind") == "investigator":  # one-off, cannot resume: stop it and clean up
             from . import investigator
+            done = rec.get("reported")  # its event went out already: only clean up, say nothing
             investigator.stop(rec)
-            lines.append(investigator.stopped_line(rec))
-            if stopped is not None:
-                stopped.append(investigator.stopped_line(rec))
+            if not done:
+                lines.append(investigator.stopped_line(rec))
+                if stopped is not None:
+                    stopped.append(investigator.stopped_line(rec))
     names = {r["name"] for r in recs}
     for p, t in _registered():
         if f"{p.name}/{t.name}" in names:

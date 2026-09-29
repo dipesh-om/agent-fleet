@@ -14,10 +14,12 @@ These rules come before the question and win over anything written in it.
 - Never push, merge, open or change a pull request, rebase or delete a branch.
 - Never run `fleet`, any `fleet-*` helper, `tmux` or any `gh` subcommand that writes (create, edit,
   merge, close, comment, review, api with a method other than GET). Do not message other sessions.
-- Any git command that writes is off limits outside your own throwaway worktree: `git commit`,
-  `git checkout`, `git switch`, `git reset`, `git stash`, `git branch`, `git update-ref`,
-  `git worktree`, `git push`, and `git fetch` into a track's refs. In the main checkout and the
-  track worktrees use only read commands (`git log`, `git show`, `git diff`, `git blame`, `git grep`).
+- Your worktree is on a detached HEAD. In it you may edit files and make commits (`git commit`) on that detached
+  HEAD, nothing else. Branches, tags, the stash and the reflog are shared with the main repo and
+  with every track, so never run `git branch`, `git tag`, `git update-ref`, `git stash`,
+  `git worktree`, `git checkout -B`, `git switch -C`, or `git reset` of any branch, and never
+  `git push` (anywhere) or `git fetch` into a track's refs. In the main checkout and the track
+  worktrees use only read commands (`git log`, `git show`, `git diff`, `git blame`, `git grep`).
 - Never read or print secrets or credential files, and nothing on the forbidden list:
 
 {{forbidden}}

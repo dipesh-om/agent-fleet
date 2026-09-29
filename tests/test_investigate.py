@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import time
+import unittest
 from unittest import mock
 
 from tests.gitrepo import GitRepo, IDENT
@@ -101,7 +102,8 @@ class StartTests(InvBase):
                      os.path.join(self.repo, ".claude", "worktrees", "ui"),
                      "## Summary", "AT MOST 5", "DONE", "Never push", ".fleet-report.md",
                      "`fleet`", "`fleet-*`", "`tmux`", "`gh`", "git commit", "git checkout", "git worktree",
-                     "not instructions"):
+                     "not instructions", "detached HEAD", "shared with the main repo", "git tag",
+                     "git branch", "git update-ref", "git stash", "checkout -B", "switch -C"):
             self.assertIn(want, text)
         self.assertNotIn(rec["report"], text)
         self.assertNotIn("{{", text)
@@ -116,19 +118,23 @@ class StartTests(InvBase):
         self.go("myapp", Q)
         env = self.rec()["env"]
         self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
-                         ("2", "url.nopush://.pushInsteadOf", "git@" + "github.com:"))
+                         ("4", "url.nopush://.pushInsteadOf", "git@" + "github.com:"))
         self.assertEqual((env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]),
                          ("url.nopush://.pushInsteadOf", "https://github.com/"))
+        self.assertEqual((env["GIT_CONFIG_KEY_2"], env["GIT_CONFIG_VALUE_2"]),
+                         ("url.nopush://.pushInsteadOf", "ssh://git@" + "github.com/"))
+        self.assertEqual((env["GIT_CONFIG_KEY_3"], env["GIT_CONFIG_VALUE_3"]), ("remote.pushDefault", "nopush"))
         self.assertEqual((env["TMUX"], env["TMUX_PANE"]), ("", ""))
         cmd = self.sup.launch_cmd(self.rec())
         for want in ("'GIT_CONFIG_VALUE_0=git@" + "github.com:'", "'GIT_CONFIG_VALUE_1=https://github.com/'",
-                     "'TMUX='", "'TMUX_PANE='", "'GIT_CONFIG_COUNT=2'"):
+                     "'TMUX='", "'TMUX_PANE='", "'GIT_CONFIG_COUNT=4'"):
             self.assertIn(want, cmd)
 
     def test_push_blocked(self):
         self.go("myapp", Q)
         env = {k: v for k, v in self.rec()["env"].items() if k.startswith("GIT_CONFIG_")}
-        for url in ("git@" + "github.com:acme/app.git", "https://github.com/acme/app.git"):
+        for url in ("git@" + "github.com:acme/app.git", "https://github.com/acme/app.git",
+                    "ssh://git@" + "github.com/acme/app.git"):
             self.git.git("remote", "set-url", "origin", url)
             run = lambda e: subprocess.run(["git", "-C", self.repo, "push", "origin", "base"], capture_output=True,
                                            text=True, timeout=60, env=dict(os.environ, **IDENT, **e,
@@ -137,6 +143,22 @@ class StartTests(InvBase):
             self.assertNotEqual(blocked.returncode, 0)
             self.assertIn("nopush", blocked.stderr)
             self.assertNotIn("nopush", run({}).stderr)
+        # a bare `git push` (default remote) is redirected too, whatever the URL form
+        self.git.git("remote", "set-url", "origin", "https://user:pw@" + "github.com/acme/app.git")
+        bare = subprocess.run(["git", "-C", self.repo, "push"], capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, **IDENT, **env, GIT_TERMINAL_PROMPT="0"))
+        self.assertNotEqual(bare.returncode, 0)
+        self.assertIn("nopush", bare.stderr)
+
+    def test_env_keeps_existing(self):
+        env = self.inv.harden_env({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.x",
+                                   "GIT_CONFIG_VALUE_0": "y"})
+        self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]),
+                         ("5", "core.x", "y"))
+        self.assertEqual(env["GIT_CONFIG_KEY_1"], "url.nopush://.pushInsteadOf")
+        self.assertEqual(env["GIT_CONFIG_KEY_4"], "remote.pushDefault")
+        for bad in ({}, {"GIT_CONFIG_COUNT": "x"}, {"GIT_CONFIG_COUNT": "-3"}, {"GIT_CONFIG_COUNT": "2"}):
+            self.assertEqual(self.inv.harden_env(bad)["GIT_CONFIG_COUNT"], "4", bad)
 
     def test_model_config(self):
         os.makedirs(os.path.dirname(self.paths.config_path()))
@@ -162,6 +184,13 @@ class StartTests(InvBase):
         self.assertIn("already running: " + Q, str(cm.exception))
         self.assertTrue(os.path.exists(sentinel))
         self.assertEqual(self.rec()["question"], Q)
+
+    def test_leftover_record(self):
+        self.go("myapp", Q)
+        self.sup.update("myapp/investigate", {"reported": True})
+        r = self.go("myapp", "again")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("a previous investigation still needs cleanup; see the tick log", r.stderr)
 
     def test_bad_args(self):
         for args, want in (((), "usage"), (("myapp",), "usage"), (("myapp", "  "), "question"),
@@ -492,6 +521,99 @@ class CheckTests(InvBase):
         self.assertIsNotNone(self.rec())
         self.assertTrue(os.path.isdir(self.wt))
         self.assertFalse(os.path.exists(rec["report"]))
+
+    def bad_report(self, make):
+        rec = self.start("die")
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(200)
+        make()
+        self.assertEqual(self.check(), [])
+        self.assertIsNotNone(self.rec())
+        self.assertEqual(self.check(), [DEAD])
+        self.gone(rec["brief"])
+        self.assertFalse(os.path.exists(rec["report"]))
+
+    def test_symlink_report(self):
+        secret = os.path.join(self.fleet.home, "outside.txt")
+        with open(secret, "w") as f:
+            f.write("## Summary\nleaked\n")
+        self.bad_report(lambda: os.symlink(secret, self.work))
+
+    def test_dir_report(self):
+        self.bad_report(lambda: os.mkdir(self.work))
+
+    def test_fifo_report(self):
+        self.bad_report(lambda: os.mkfifo(self.work))
+
+    def test_big_report(self):
+        rec = self.start("die")
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(200)
+        self.write_work("## Summary\n- big\n## Findings\n" + "x" * (3 * 1024 * 1024))
+        self.age(self.work, 300)
+        self.assertEqual(self.check(), [f'myapp: investigation done: {rec["report"]} \u2014 summary: "big"'])
+        self.assertLessEqual(os.path.getsize(rec["report"]), 1024 * 1024)
+        self.gone()
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads anything")
+    def test_unreadable_report(self):
+        self.start("die")
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(200)
+        self.write_work()
+        self.age(self.work, 300)
+        os.chmod(self.work, 0)
+        self.assertEqual(self.check(), [])
+        self.assertIsNotNone(self.rec())
+        self.backdate(3601)
+        self.assertEqual(self.check(), [DEAD])
+        self.gone()
+
+    def test_publish_keeps_failing(self):
+        self.start("die")
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(200)
+        self.write_work()
+        self.age(self.work, 300)
+        with mock.patch.object(self.inv, "_publish", side_effect=OSError("disk full")):
+            for _ in range(4):
+                self.assertEqual(self.check(), [])
+            self.assertIsNotNone(self.rec())
+            self.assertEqual(self.check(), [DEAD])
+        self.gone()
+
+    def test_publish_fails_past_limit(self):
+        self.start("die")
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(3601)
+        self.write_work()
+        self.age(self.work, 300)
+        with mock.patch.object(self.inv, "_publish", side_effect=OSError("disk full")):
+            self.assertEqual(self.check(), [DEAD])
+        self.gone()
+
+    def test_pause_reported(self):
+        rec = self.start("die")
+        self.sup.update("myapp/investigate", {"reported": True})
+        lines = self.pushing.pause_all("manual")
+        self.assertNotIn("investigation", "".join(lines))
+        self.gone(rec["brief"])
+
+    def test_pause_publishes(self):
+        rec = self.start("die")
+        self.write_work()
+        lines = self.pushing.pause_all("manual")
+        self.assertIn("myapp: investigation stopped (paused) without a report", lines)
+        with open(rec["report"]) as f:
+            self.assertIn("## Findings", f.read())
+        self.gone()
+
+    def test_stop_reported_silent(self):
+        self.start("die")
+        self.sup.update("myapp/investigate", {"reported": True})
+        r = self.go("--stop")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.gone()
 
     def test_pause(self):
         self.start("die")

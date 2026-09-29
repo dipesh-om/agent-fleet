@@ -16,7 +16,7 @@ def _stop() -> int:
         print(f"{rec['name']}: stopped, but its worktree could not be removed; the next fleet-tick retries",
               file=sys.stderr)
         return 1
-    print(f"{rec['name']}: stopped (no report is written)")
+    print(f"{rec['name']}: stopped")
     return 0
 
 

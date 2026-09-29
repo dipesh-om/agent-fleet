@@ -13,7 +13,7 @@ import contextlib
 import fcntl
 import os
 import re
-import shutil
+import stat
 import time
 import uuid
 
@@ -32,13 +32,44 @@ REPORT_SETTLE = 60     # a report this old counts as final even while the sessio
 SUMMARY_LINES = 5
 SUMMARY_LINE_MAX = 160
 WORK_REPORT = ".fleet-report.md"
-# git push to github fails (url.nopush:// has no transport); TMUX blanked so it cannot reach our server.
-HARDEN_ENV = {
-    "GIT_CONFIG_COUNT": "2",
-    "GIT_CONFIG_KEY_0": "url.nopush://.pushInsteadOf", "GIT_CONFIG_VALUE_0": "git@" + "github.com:",
-    "GIT_CONFIG_KEY_1": "url.nopush://.pushInsteadOf", "GIT_CONFIG_VALUE_1": "https://github.com/",
-    "TMUX": "", "TMUX_PANE": "",
-}
+REPORT_CAP = 1024 * 1024   # bytes of the report that are read and copied
+PUBLISH_TRIES = 5          # copy failures before the investigation is given up on
+# Makes a plain `git push` to the usual GitHub URLs fail (url.nopush:// has no transport) and points
+# a bare `git push` at a remote that does not exist. It is not a wall: other URL forms (userinfo in
+# an https URL, another host, a remote set with a config file) still push. TMUX is blanked, which
+# only removes the implicit current-session target of tmux; it does not stop `tmux -L ...` reaching
+# the fleet server.
+_NOPUSH = "url.nopush://.pushInsteadOf"
+_HARDEN_GIT = (
+    (_NOPUSH, "git@" + "github.com:"),
+    (_NOPUSH, "https://github.com/"),
+    (_NOPUSH, "ssh://git@" + "github.com/"),
+    ("remote.pushDefault", "nopush"),
+)
+
+
+def harden_env(environ=None) -> dict:
+    """Env for the investigator. GIT_CONFIG_* entries already in `environ` come first, ours after."""
+    environ = os.environ if environ is None else environ
+    try:
+        n = int(environ.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        n = 0
+    env = {}
+    for i in range(max(0, min(n, 100))):
+        k, v = environ.get(f"GIT_CONFIG_KEY_{i}"), environ.get(f"GIT_CONFIG_VALUE_{i}")
+        if k is None or v is None:
+            n = i
+            break
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+    else:
+        n = max(0, min(n, 100))
+    for j, (k, v) in enumerate(_HARDEN_GIT):
+        env[f"GIT_CONFIG_KEY_{n + j}"], env[f"GIT_CONFIG_VALUE_{n + j}"] = k, v
+    env["GIT_CONFIG_COUNT"] = str(n + len(_HARDEN_GIT))
+    env["TMUX"] = env["TMUX_PANE"] = ""
+    return env
+
 
 # control characters, bidi overrides and isolates, zero-width characters and the BOM
 _CTRL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩﻿]")
@@ -91,6 +122,12 @@ def running():
     return next(iter(_records()), None)
 
 
+def _busy(rec):
+    if rec.get("reported"):
+        return InvestigateError("a previous investigation still needs cleanup; see the tick log")
+    return InvestigateError(f"an investigation is already running: {rec.get('question')}")
+
+
 def worktree_of(p) -> str:
     return project.worktree_path(p, SUFFIX)
 
@@ -112,7 +149,7 @@ def _make_worktree(p) -> str:
     repo, path = p.repo, worktree_of(p)
     busy = next(iter(_records()), None)
     if busy:  # checked again here, on the records themselves: never touch a live run's folder
-        raise InvestigateError(f"an investigation is already running: {busy.get('question')}")
+        raise _busy(busy)
     gitops.exclude_line(repo, gitops.EXCLUDE_LINE)
     gitops.exclude_line(repo, WORK_REPORT)
     gitops.git(repo, "fetch", "origin")  # offline or no origin: carry on with what is local
@@ -120,7 +157,7 @@ def _make_worktree(p) -> str:
         if os.path.realpath(path) not in gitops.worktrees(repo):
             raise InvestigateError(f"{path} exists but is not a worktree of {repo}; move it away, "
                                    "nothing was deleted")
-        gitops.git(repo, "worktree", "remove", "--force", path)
+        gitops.git(repo, "worktree", "remove", "-f", "-f", path)
         gitops.git(repo, "worktree", "prune")
     ref = next((r for r in (f"origin/{p.base}", p.base) if gitops._ref_exists(repo, r)), None)
     if ref is None:
@@ -137,9 +174,10 @@ def _remove_worktree(repo, path):
     """Remove our throwaway worktree; raises OSError if it is still there afterwards."""
     if not path or not repo:
         return
-    gitops.git(repo, "worktree", "remove", "--force", path)
+    gitops.git(repo, "worktree", "remove", "-f", "-f", path)
     if os.path.isdir(path) and os.path.basename(path) == SUFFIX and \
             os.path.basename(os.path.dirname(path)) == "worktrees":
+        import shutil
         shutil.rmtree(path, ignore_errors=True)
     gitops.git(repo, "worktree", "prune")
     if os.path.lexists(path):
@@ -175,7 +213,7 @@ def start(cfg, p, question, now=None) -> dict:
     with _lock():
         other = running()
         if other:
-            raise InvestigateError(f"an investigation is already running: {other.get('question')}")
+            raise _busy(other)
         if _usage_paused():
             raise InvestigateError("usage is paused; not starting an investigation (run: fleet resume "
                                    "once usage has recovered)")
@@ -190,7 +228,7 @@ def start(cfg, p, question, now=None) -> dict:
         rec = {
             "name": name_for(p), "cwd": worktree, "rc": SUFFIX, "mode": MODE, "model": model, "effort": effort,
             "env": {"CLAUDE_CODE_SUBAGENT_MODEL": config.model_for(cfg, "subagents", p.default_models),
-                    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(cfg["compactAt"]), **HARDEN_ENV},
+                    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(cfg["compactAt"]), **harden_env()},
             "prompt": "Read and follow your brief: " + brief,
             "kind": KIND, "project": p.name, "question": question, "report": report,
             "work_report": work_report, "brief": brief, "repo": p.repo,
@@ -239,8 +277,16 @@ def cleanup(rec) -> bool:
 
 
 def stop(rec) -> bool:
-    """End it now, no report: mark it reported (so a retry is silent) and clean up."""
-    supervisor.update(rec["name"], {"reported": True})
+    """End it now. A report that is already finished is kept (published) first; nothing else is written.
+
+    Once its event went out (`reported`) this is just the cleanup."""
+    if not rec.get("reported"):
+        try:
+            if _regular(rec.get("work_report") or "").st_size > 0:
+                _publish(rec)
+        except OSError:
+            pass
+        supervisor.update(rec["name"], {"reported": True})
     return cleanup(rec)
 
 
@@ -267,10 +313,36 @@ def summary_of(text) -> list:
     return out
 
 
+def _regular(path):
+    """os.lstat of `path`, only if it is a regular file (not a symlink, directory, fifo...)."""
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{path} is not a regular file")
+    return st
+
+
+def _read_report(path) -> bytes:
+    """Up to REPORT_CAP bytes of a regular file, opened without following a link (checked on the
+    descriptor, so a swap after the lstat does not help)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        chunks, left = [], REPORT_CAP
+        while left > 0:
+            b = os.read(fd, min(left, 65536))
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _read(path):
     try:
-        with open(path, errors="replace") as f:
-            return f.read(64 * 1024)
+        return _read_report(path)[:64 * 1024].decode("utf-8", "replace")
     except OSError:
         return ""
 
@@ -296,7 +368,7 @@ def _outcome(rec, live, now):
     """(event line, publish the report) once the investigation is over, else None."""
     work, proj = rec.get("work_report") or "", rec.get("project")
     try:
-        st = os.stat(work)
+        st = _regular(work)
         has_report, settled = st.st_size > 0, now - st.st_mtime >= REPORT_SETTLE
     except OSError:
         has_report = settled = False
@@ -316,11 +388,14 @@ def _outcome(rec, live, now):
 
 
 def _publish(rec):
-    """Copy the worktree's report to the reports folder, atomically."""
+    """Copy (at most REPORT_CAP bytes of) the worktree's report to the reports folder, atomically."""
     final = rec["report"]
+    data = _read_report(rec["work_report"])
     os.makedirs(os.path.dirname(final), exist_ok=True)
     tmp = final + ".tmp"
-    shutil.copyfile(rec["work_report"], tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
     os.replace(tmp, final)
 
 
@@ -347,8 +422,13 @@ def check(cfg, now, live=_LIST) -> list:
             try:
                 _publish(rec)
             except OSError as e:
-                tick.log(f"investigator: cannot write {rec['report']}: {e}; will retry")
-                continue
+                fails = int(rec.get("publish_fails") or 0) + 1
+                supervisor.update(rec["name"], {"publish_fails": fails})
+                tick.log(f"investigator: cannot publish {rec['work_report']} to {rec['report']}: {e} "
+                         f"(try {fails} of {PUBLISH_TRIES})")
+                if fails < PUBLISH_TRIES and now - (rec.get("started") or now) <= MAX_RUNTIME:
+                    continue  # retried next tick; past the limit it ends as "without a report"
+                line = f"{rec.get('project')}: investigation ended without a report"
         supervisor.update(rec["name"], {"reported": True})
         cleanup(rec)
         lines.append(line)

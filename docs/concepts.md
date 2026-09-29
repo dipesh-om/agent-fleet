@@ -136,8 +136,12 @@ investigator: `fleet investigate myapp "why does the cache return stale rows for
   as data below them: read code, transcripts and commit history; run tests only in its throwaway
   worktree; never edit a track, push, merge, run `fleet`, `tmux` or a writing `gh` command, or
   touch `fleet.yaml`, the registry or the config), its folder being a worktree of its own, an
-  environment that makes `git push` to GitHub fail and blanks `TMUX`, and it being one short
-  session. Treat a report as advice, and do not point it at a repo you would not let a new
+  environment that makes a plain `git push` to the usual GitHub URLs fail (not a wall: an https
+  URL with a user name, another host or a config file still pushes; a bare `git push` is pointed
+  at a remote that does not exist) and blanks `TMUX` (which only drops tmux's implicit
+  current-session target, not access to the fleet server), and it being one short
+  session. Git settings already in your environment (`GIT_CONFIG_COUNT` and its keys) are kept
+  and ours are added after them. Treat a report as advice, and do not point it at a repo you would not let a new
   teammate read.
 - Its last step is to write `.fleet-report.md` in its throwaway worktree (ignored by git) with
   `## Summary` (at most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`, then
@@ -147,7 +151,10 @@ investigator: `fleet investigate myapp "why does the cache return stale rows for
   the file is a minute old) and tells the governor `myapp: investigation done: <path> — summary:
   "line | line | line"` (the summary is at most 5 lines, so the governor can pass it to you as it
   is). Then its window is killed, its worktree removed and it is unregistered, last, so a failed
-  step is retried on the next tick. If it dies (two ticks in a row with no Claude in its window),
+  step is retried on the next tick. The report must be a regular file (a link or a folder is
+  ignored) and at most 1 MB of it is copied; if copying keeps failing it ends as "without a
+  report". If it dies (two ticks in a row with no Claude in its window, or at once when its
+  transcript is older than 5 minutes),
   or runs over 60 minutes, the event says so (`investigation ended without a report`,
   `investigation timed out after 60 min without a report`) and the same cleanup runs. The
   supervisor never restarts it.

@@ -59,7 +59,8 @@ class DocsTests(unittest.TestCase):
         t = read("docs/concepts.md")
         for w in ("The investigator", "models.investigator", "reports/", "read-only", "one at a time",
                   "ask_before", "investigate", "throwaway", "## Summary", "NOT ENFORCED",
-                  "always asks", "Human rules", ".fleet-report.md"):
+                  "always asks", "Human rules", ".fleet-report.md", "older than 5 minutes",
+                  "not a wall", "not access to the fleet server"):
             self.assertIn(w, t)
         self.assertIn("NOT ENFORCED", read("README.md"))
         self.assertNotIn("makes that a standing rule", t)
