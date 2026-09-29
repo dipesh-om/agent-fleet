@@ -400,8 +400,8 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - `tests/test_demo_e2e.py` copies the demo into a temp git origin, installs its project folder into the temp `~/fleet/demo`, then: `fleet launch` (core starts, cli waiting) → `fleet status` → a fake finished transcript for core + gh stub PR ready → `fleet-tick --dry-run` shows `PR #1 opened`/`finished` lines → `fleet-verify 1` passes → gh stub reports merged → `fleet launch` starts cli. It writes each command's real output to `examples/demo/screens/*.txt` when `FLEET_WRITE_SCREENS=1`.
 - `examples/demo/README.md` walks `plan → launch → govern → merge → the waiting track starts` using those screen files.
 
-- [ ] **Step 1: Failing test** → **Step 2** fail → **Step 3** build the demo → **Step 4** pass, then run once with `FLEET_WRITE_SCREENS=1`, commit the screens → leak check.
-- [ ] **Step 5: Commit** — `docs: two-track demo with an end-to-end test`
+- [x] **Step 1: Failing test** → **Step 2** fail → **Step 3** build the demo → **Step 4** pass, then run once with `FLEET_WRITE_SCREENS=1`, commit the screens → leak check.
+- [x] **Step 5: Commit** — `docs: two-track demo with an end-to-end test`
 
 ### Task 17: README and docs
 
@@ -438,3 +438,4 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 13 - 14524a0 33b636b 23ad0a8 d5d0485 - review: fixes - fleet-verify: secret scan hardened (user git config, timeouts), no vacuous green, fetch leaves main repo refs alone, redaction of PEM/PGP/prefixed secrets; round 3 (mechanical regex) verified by controller, not re-reviewed
 - Task 12 - 1ff4e66 940dce5 52022ea fdadbd8 8f4bdf4 bf19ab3 9950fcb - review: fixes - fleet-say: safe draft handling, refuse unless box provably empty, transcript delivery confirmation (exit 4), structural dialog detection, attempts count against cap; 6 fix rounds
 - Task 15 - 36bd9a8 - review: passed - fleet-governor skill + state template; follow-up: exit 4/dialog rule and allow-list removal
+- Task 16 - 712d0f0 dc67f41 - review: fixes - demo + e2e (real commands, screens compared and embedded in README); README setup step fixed (plan targets spec's own repo); fix round verified by controller, not re-reviewed
