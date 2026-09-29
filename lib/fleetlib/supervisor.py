@@ -125,7 +125,7 @@ def launch_cmd(rec):
     env = rec.get("env") or {}
     if env:
         parts.append("env " + " ".join(sq(f"{k}={v}") for k, v in env.items()))
-    parts.append("claude")
+    parts.append("claude" if paths.claude_cmd() == "claude" else sq(paths.claude_cmd()))
     if rec.get("model"):
         parts.append("--model " + sq(rec["model"]))
     if rec.get("effort"):

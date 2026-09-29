@@ -5,7 +5,9 @@ How `fleet status` computes "tasks done/total" (count):
     heading level) and from ledger lines (`- Task 12a - <sha or note> - review: clean|fixes`);
   * total = distinct task ids (headings and ledger lines together); done = distinct ids that have a
     ledger line. A task with two ledger lines counts once;
-  * separators in a ledger line may be `-`, en dash, em dash or `:`; ids may carry a letter (12a);
+  * a ledger line ends its review part with `review: clean` or `review: fixes` (anything else, such as
+    `review: pending`, is not done). Separators may be `-`, en dash, em dash or `:`; ids may carry a
+    letter (12a) and are case-insensitive; a list marker (`-`, `1.`, `- [x]`) may precede `Task`;
   * a plan without any task id falls back to checkboxes: done = `- [x]`, total = all `- [ ]`/`- [x]`.
     Once task ids exist, checkboxes (the steps under each task) are ignored;
   * no ids and no checkboxes gives None (shown as "-").
@@ -15,21 +17,27 @@ The recommended ledger line is the one templates/brief.md prescribes: `- Task 3 
 import os
 import re
 
-SEP = r"\s*[-–—:]\s*"
+SEP = r"[ \t]*[-\u2013\u2014:][ \t]*"
 ID = r"(\d+[a-z]?)"
 SHA_RE = r"[0-9a-f]{7,40}"
-LEDGER_LINE = re.compile(r"^\s*(?:[-*]\s+)?Task\s+" + ID + SEP + r"(.+?)" + SEP + r"review:\s*\w+", re.M)
-HEADING = re.compile(r"^#{1,6}\s+Task\s+" + ID + r"(?![0-9a-z])", re.M)
+# an optional list marker (`-`, `*`, `+`, `1.`), optionally with a checkbox, before `Task N`
+_PREFIX = r"^[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?)?Task[ \t]+"
+_REVIEW = r"review:[ \t]*"
+LEDGER_LINE = re.compile(_PREFIX + ID + SEP + r"(.+?)" + SEP + _REVIEW + r"(?:clean|fixes)\b", re.M | re.I)
+HEADING = re.compile(r"^#{1,6}[ \t]+Task[ \t]+" + ID + r"(?![0-9a-z])", re.M | re.I)
 BOX = re.compile(r"^\s*- \[([ xX])\]", re.M)
+FENCE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
 # quality: a `review: fixes` ledger line with one or more shas (used to date the fix)
-FIXES_RE = re.compile(r"^\s*(?:[-*]\s+)?Task\s+\d+[a-z]?" + SEP + "(" + SHA_RE + r"(?:,\s*" + SHA_RE + r")*)"
-                      + SEP + r"review:\s*fixes\b")
+FIXES_RE = re.compile(_PREFIX + r"\d+[a-z]?" + SEP + "(" + SHA_RE + r"(?:,[ \t]*" + SHA_RE + r")*)"
+                      + SEP + _REVIEW + r"fixes\b", re.I)
 
 
 def count(text):
-    """(done, total) for a plan's text, or None when it has no tasks or checkboxes. See the module docstring."""
-    ledger = {m.group(1) for m in LEDGER_LINE.finditer(text)}
-    ids = ledger | {m.group(1) for m in HEADING.finditer(text)}
+    """(done, total) for a plan's text, or None when it has no tasks or checkboxes. See the module docstring.
+    Fenced code blocks (``` or ~~~) are ignored; ids are case-insensitive (12A is 12a)."""
+    text = FENCE.sub("", text)
+    ledger = {m.group(1).lower() for m in LEDGER_LINE.finditer(text)}
+    ids = ledger | {m.group(1).lower() for m in HEADING.finditer(text)}
     if ids:
         return len(ledger), len(ids)
     boxes = BOX.findall(text)
@@ -40,8 +48,9 @@ def count(text):
 
 def pick_in_folder(folder, track):
     """The markdown file in `folder` for track `track`, or None. Deterministic, in order:
-    1. `<track>.md` or `track-<letter>-<track>.md` (also with a `-suffix`, e.g. track-a-api-core.md);
-    2. any other .md whose name, split on non-alphanumerics, contains the track name's words in a row.
+    1. exactly `<track>.md` or `track-<letter>-<track>.md`;
+    2. the same with a `-suffix` (api-v2.md, track-a-api-core.md);
+    3. any other .md whose name, split on non-alphanumerics, contains the track name's words in a row.
     Ties go to the alphabetically first file name."""
     try:
         names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".md")
@@ -49,21 +58,18 @@ def pick_in_folder(folder, track):
     except OSError:
         return None
     want = [w for w in re.split(r"[^a-z0-9]+", track.lower()) if w]
-    strict = re.compile(r"^(?:track-[a-z0-9]+-)?" + re.escape(track.lower()) + r"(?:-.*)?$")
-    best = None
-    for rank in (0, 1):
+    base = r"^(?:track-[a-z0-9]+-)?" + re.escape(track.lower())
+    matchers = (re.compile(base + "$"), re.compile(base + "-.+$"))
+    for rank in range(3):
         for n in names:
             stem = n[:-3].lower()
-            words = [w for w in re.split(r"[^a-z0-9]+", stem) if w]
-            if rank == 0:
-                ok = bool(strict.match(stem))
+            if rank < 2:
+                ok = bool(matchers[rank].match(stem))
             else:
-                ok = any(words[i:i + len(want)] == want for i in range(len(words))) if want else False
+                words = [w for w in re.split(r"[^a-z0-9]+", stem) if w]
+                ok = bool(want) and any(words[i:i + len(want)] == want for i in range(len(words)))
             if ok:
-                best = os.path.join(folder, n)
-                break
-        if best:
-            return best
+                return os.path.join(folder, n)
     return None
 
 

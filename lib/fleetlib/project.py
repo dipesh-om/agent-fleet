@@ -170,8 +170,10 @@ def load_project(name_or_path: str, cfg=None) -> Project:
         if not os.path.isabs(brief):
             brief = os.path.join(pdir, brief)
         stop = raw.get("stopAfter")
-        plan = raw.get("plan") or defaults.get("plan")
-        plan = str(plan) if plan else None
+        for where, val in ((k("plan"), raw.get("plan")), ("defaults.plan", defaults.get("plan"))):
+            if val is not None and not isinstance(val, str):
+                raise ProjectError(f"{where}: expected a path (a file or a folder)")
+        plan = raw.get("plan") or defaults.get("plan") or None
         tracks[tname] = Track(
             name=tname, branch=str(raw["branch"]), brief=os.path.abspath(brief),
             after=_list(raw, "after", k("after")),

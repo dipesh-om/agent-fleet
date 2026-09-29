@@ -195,6 +195,8 @@ class SetupTests(FleetTestCase):
         self.healthy()
         self.install_local()
         r = self.setup_cmd("--check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("\u2713 claude", r.stdout)
         self.assertNotIn("not on PATH", r.stdout)
 
     def test_logged_out_claude_in_local_bin_is_still_found(self):
@@ -228,6 +230,35 @@ class SetupTests(FleetTestCase):
             self.assertEqual(paths.claude_cmd(), path)
         with mock.patch.dict(os.environ, {"HOME": self.fleet.home, "PATH": STUBS + ":/usr/bin"}):
             self.assertEqual(paths.claude_cmd(), "claude")
+
+    def test_launch_cmd_uses_local_bin_claude_off_path(self):
+        from fleetlib import supervisor
+        rec = {"name": "myapp/api", "cwd": self.fleet.home, "session_id": "s1", "prompt": "hi"}
+        with mock.patch.dict(os.environ, {"HOME": self.fleet.home, "PATH": "/usr/bin:/bin"}):
+            self.assertIn(" claude ", supervisor.launch_cmd(rec) + " ")
+            path = self.install_local()
+            self.assertIn("'%s'" % path, supervisor.launch_cmd(rec))
+        with mock.patch.dict(os.environ, {"HOME": self.fleet.home, "PATH": STUBS + ":/usr/bin"}):
+            self.assertNotIn(path, supervisor.launch_cmd(rec))
+
+    def test_plan_runs_claude_from_local_bin_off_path(self):
+        import subprocess
+        from tests.helpers import REPO
+        from tests.gitrepo import GitRepo
+        repo = GitRepo(os.path.join(self.fleet.home, "work"), clone_name="myapp").clone
+        spec = os.path.join(repo, "spec.md")
+        with open(spec, "w") as f:
+            f.write("# spec\n")
+        bindir = os.path.join(self.fleet.home, "onlygit")
+        os.makedirs(bindir)
+        for n in ("git", "basename", "dirname", "env", "grep", "sort", "mkdir", "python3", "bash", "sed"):
+            os.symlink(shutil.which(n, path="/usr/bin:/bin"), os.path.join(bindir, n))
+        self.install_local()
+        env = dict(self.fleet.env, PATH=bindir)
+        r = subprocess.run(["/usr/bin/python3", os.path.join(REPO, "bin", "fleet"), "plan", spec],
+                           env=env, input="", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.fleet.stub_log("claude")), 1)
 
 
 class CliTests(FleetTestCase):

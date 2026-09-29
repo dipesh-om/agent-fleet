@@ -13,7 +13,7 @@ from . import ghwatch, paths, project, status, tasks
 
 DAY = 86400
 THRESHOLD = 3
-SHA_RE = r"[0-9a-f]{7,40}"
+SHA_RE = tasks.SHA_RE
 LEDGER_RE = tasks.FIXES_RE  # one ledger grammar for quality and `fleet status` (see tasks.py)
 KEEP_VERIFY_DAYS = 30
 

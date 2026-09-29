@@ -49,7 +49,7 @@ review.
 `defaults.plan` for every track: a file, or a folder (relative to the track's worktree, or
 absolute). For a folder, the track's file is `<track>.md` or `track-<letter>-<track>.md`
 (a `-suffix` is fine), else the alphabetically first `.md` whose name contains the track
-name as whole words. With no `plan:` it uses the newest `docs/**/plans/*.md`.
+name as whole words; a folder with no match shows "-". With no `plan:` it uses the newest `docs/**/plans/*.md`.
 
 Total is the number of distinct task ids, from headings such as `### Task 12a: title` and
 from ledger lines; done is the number with a ledger line such as

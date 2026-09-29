@@ -441,3 +441,58 @@ class TaskCountTests(StatusBase):
         with open(p, "w") as f:
             f.write(text)
         self.assertEqual(self.tasks("api"), "0/1")
+
+    def test_folder_prefers_exact_over_suffix_and_words(self):
+        from fleetlib import tasks
+        d = os.path.join(self.fleet.home, "pl")
+        os.makedirs(d)
+        for n in ("track-a-api-core.md", "track-b-api.md"):
+            open(os.path.join(d, n), "w").close()
+        self.assertEqual(os.path.basename(tasks.pick_in_folder(d, "api")), "track-b-api.md")
+        os.unlink(os.path.join(d, "track-b-api.md"))
+        self.assertEqual(os.path.basename(tasks.pick_in_folder(d, "api")), "track-a-api-core.md")
+        d2 = os.path.join(self.fleet.home, "pl2")
+        os.makedirs(d2)
+        for n in ("api-v2.md", "api.md"):
+            open(os.path.join(d2, n), "w").close()
+        self.assertEqual(os.path.basename(tasks.pick_in_folder(d2, "api")), "api.md")
+
+    def test_only_clean_or_fixes_reviews_are_done(self):
+        from fleetlib import tasks
+        for line in ("- Task 5 - abc1234 - review: pending", "Task 6: depends on Task 5 - review: after 5 lands"):
+            self.assertIsNone(tasks.count(line + "\n"), line)
+        self.assertEqual(tasks.count("- Task 5 - abc1234 - review: fixes\n"), (1, 1))
+        self.assertEqual(tasks.count("### Task 5\n- Task 5 - abc1234 - review: pending\n"), (0, 1))
+
+    def test_fenced_blocks_are_ignored(self):
+        from fleetlib import tasks
+        text = "### Task 1: a\n```\n### Task 2: x\n- Task 1 - abc1234 - review: clean\n```\n~~~md\n- [x] q\n~~~\n"
+        self.assertEqual(tasks.count(text), (0, 1))
+        self.assertEqual(tasks.count("### Task 1: a\n```\n### Task 2: never closed\n"), (0, 1))
+
+    def test_ids_lowercase_headings_and_list_prefixes(self):
+        from fleetlib import tasks
+        self.assertEqual(tasks.count("### Task 12a: x\n- Task 12A - abc1234 - review: clean\n"), (1, 1))
+        self.assertEqual(tasks.count("## task 3 - x\n"), (0, 1))
+        self.assertEqual(tasks.count("- [x] Task 1 - abc1234 - review: clean\n1. Task 2 - abc1234 - review: fixes\n"),
+                         (2, 2))
+
+    def test_separator_does_not_span_lines(self):
+        from fleetlib import tasks
+        self.assertIsNone(tasks.count("Task 1 -\n abc1234 - review: clean\n"))
+
+    def test_plan_must_be_a_string(self):
+        from fleetlib import project
+        p = os.path.join(self.pdir, "fleet.yaml")
+        with open(p) as f:
+            text = f.read()
+        with open(p, "w") as f:
+            f.write(text.replace("plan: PLAN.md", "plan: [a, b]"))
+        with self.assertRaises(project.ProjectError) as cm:
+            self.load()
+        self.assertIn("tracks.api.plan", str(cm.exception))
+        with open(p, "w") as f:
+            f.write(text + "defaults:\n  plan: 5\n")
+        with self.assertRaises(project.ProjectError) as cm:
+            self.load()
+        self.assertIn("defaults.plan", str(cm.exception))

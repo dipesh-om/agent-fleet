@@ -1,7 +1,6 @@
 """fleet plan <spec.md> [--project P] [--force]: open the interactive planning session."""
 import os
 import re
-import shutil
 import subprocess
 import sys
 
@@ -76,7 +75,8 @@ def run(args) -> int:
         hint = "" if proj is not None else f" (from repo folder '{os.path.basename(repo)}'); pass --project <name>"
         print(f"fleet plan: {e}{hint}", file=sys.stderr)
         return 1
-    if shutil.which("claude") is None:
+    claude = paths.find_claude()
+    if claude is None:
         print("fleet plan: claude not found on PATH", file=sys.stderr)
         return 1
     pdir = os.path.join(paths.projects_dir(cfg), proj)
@@ -87,6 +87,6 @@ def run(args) -> int:
     prompt = (f"Use the fleet-planner skill. Spec: {spec}. Repo: {repo}. Write {pdir}/fleet.yaml and "
               f"{pdir}/briefs/ (the project folder, not the repo) from {os.path.join(paths.share_dir(), 'templates')}. Ask me before writing.")
     os.chdir(repo)
-    argv = ["claude", "--model", model, *(["--effort", effort] if effort else []), prompt]
+    argv = [claude, "--model", model, *(["--effort", effort] if effort else []), prompt]
     sys.stdout.flush()
-    os.execvp("claude", argv)
+    os.execv(claude, argv)
