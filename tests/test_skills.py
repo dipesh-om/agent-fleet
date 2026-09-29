@@ -110,7 +110,7 @@ class SkillTests(unittest.TestCase):
 
 
 class SayDeliveryTests(unittest.TestCase):
-    def test_skill_tells_the_governor_what_exit_4_means(self):
+    def test_skill_explains_exit_four(self):
         body = read(GOVERNOR)
         self.assertIn("Exit 4", body)
         self.assertIn("not delivered", body)
