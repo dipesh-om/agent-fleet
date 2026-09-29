@@ -235,7 +235,7 @@ class Round2Tests(AdoptBase):
         r = self.fleet.run(["fleet-say", "myapp/a", "hi"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("observing", r.stderr)
-        self.assertRegex(self.fleet.run(["fleet", "status"]).stdout, r"observing")
+        self.assertRegex(self.fleet.run(["fleet", "status"]).stdout, r"adopted \(watch-only\)")
 
     def test_say_refusal_wording(self):
         self.legacy()
