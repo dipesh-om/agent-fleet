@@ -85,7 +85,7 @@ def _announce(seen, project, key, label, cmds):
 def _save_seen(seen):
     try:
         tmp = _seen_path() + ".tmp"
-        with open(tmp, "w") as f:
+        with paths.open_private(tmp) as f:
             json.dump(seen, f)
         os.replace(tmp, _seen_path())
     except OSError:

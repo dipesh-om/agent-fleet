@@ -2,8 +2,10 @@
 # fleet-trust <dir> — mark a directory as trusted for Claude Code, so --worktree works
 # without running `claude` interactively there first. Only do this for repos you
 # put there deliberately; the trust prompt exists to stop Claude running in code
-# you did not vet.
+# you did not vet. Trusting a folder lets Claude Code load that repo's own project settings,
+# hooks and MCP server config, so treat it like running the repo's code.
 set -euo pipefail
+umask 077
 [ $# -eq 1 ] || { echo "usage: fleet-trust <dir>"; exit 1; }
 D=$(cd "$1" 2>/dev/null && pwd) || { echo "fleet-trust: no such directory: $1" >&2; exit 1; }
 python3 - "$D" <<'PY'

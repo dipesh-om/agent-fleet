@@ -3,6 +3,8 @@
 import os
 import sys
 
+os.umask(0o077)  # state, reports and briefs are for this user only
+
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
 

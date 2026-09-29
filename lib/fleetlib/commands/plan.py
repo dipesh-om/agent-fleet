@@ -83,6 +83,7 @@ def run(args) -> int:
     if os.path.exists(os.path.join(pdir, "fleet.yaml")) and not force:
         print(f"fleet plan: {proj} is already planned — edit it or pass --force", file=sys.stderr)
         return 1
+    paths.private_dir(pdir)
     os.makedirs(os.path.join(pdir, "briefs"), exist_ok=True)
     prompt = (f"Use the fleet-planner skill. Spec: {spec}. Repo: {repo}. Write {pdir}/fleet.yaml and "
               f"{pdir}/briefs/ (the project folder, not the repo) from {os.path.join(paths.share_dir(), 'templates')}. Ask me before writing.")

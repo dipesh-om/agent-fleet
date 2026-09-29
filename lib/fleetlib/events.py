@@ -30,7 +30,7 @@ def set_paused(on: bool) -> None:
     p = paused_path()
     if on:
         tmp = f"{p}.{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
+        with paths.open_private(tmp) as f:
             f.write("paused\n")
         os.replace(tmp, p)
     else:
@@ -59,7 +59,7 @@ def load_state() -> dict:
 def save_state(st) -> None:
     p = paths.tick_path()
     tmp = f"{p}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
+    with paths.open_private(tmp) as f:
         json.dump(st, f, indent=2)
     os.replace(tmp, p)
 

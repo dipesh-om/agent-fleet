@@ -87,6 +87,6 @@ def load_snapshot(project):
 def save_snapshot(project, snap) -> None:
     p = _path(project)
     tmp = f"{p}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
+    with paths.open_private(tmp) as f:
         json.dump(snap, f)
     os.replace(tmp, p)

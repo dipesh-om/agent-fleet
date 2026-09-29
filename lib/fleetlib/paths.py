@@ -41,10 +41,28 @@ def config_path() -> str:
     return os.path.join(home(), ".config", "fleet", "config.yaml")
 
 
+def private_dir(path) -> str:
+    """Create `path` (mode 0700) and tighten it if it already exists and is ours: state, reports and
+    the governor's folder can quote session transcripts, so other users on the host get no access."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        st = os.stat(path)
+        if st.st_uid == os.getuid() and st.st_mode & 0o077:
+            os.chmod(path, 0o700)
+    except OSError:
+        pass
+    return path
+
+
+def open_private(path, mode="w"):
+    """open() that creates the file 0600 whatever the umask ('w', 'wb' or 'a')."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode.startswith("a") else os.O_TRUNC)
+    fd = os.open(path, flags, 0o600)
+    return os.fdopen(fd, mode)
+
+
 def state_dir() -> str:
-    d = os.path.join(home(), ".local", "state", "fleet")
-    os.makedirs(d, exist_ok=True)
-    return d
+    return private_dir(os.path.join(home(), ".local", "state", "fleet"))
 
 
 def sessions_path() -> str:

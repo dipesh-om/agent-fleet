@@ -297,7 +297,7 @@ def start(cfg, p, question, now=None, run_tests=False) -> dict:
         }
         try:
             os.makedirs(os.path.dirname(brief), exist_ok=True)
-            with open(brief, "w") as f:
+            with paths.open_private(brief) as f:
                 f.write(render_brief(p, question, worktree, work_report, run_tests=run_tests))
             rec = supervisor.replace(rec)
         except BaseException:
@@ -569,9 +569,9 @@ def _publish(rec, data=None):
     final = rec["report"]
     if data is None:
         data = _clean_bytes(_read_report(rec["work_report"])) or b""
-    os.makedirs(os.path.dirname(final), exist_ok=True)
+    paths.private_dir(os.path.dirname(final))
     tmp = final + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     os.replace(tmp, final)

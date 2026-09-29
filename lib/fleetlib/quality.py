@@ -45,7 +45,7 @@ def record_verify(project_name, pr, track, ok, ts=None) -> None:
             pass
         kept.append(json.dumps(rec))
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
+        with paths.open_private(tmp) as f:
             f.write("\n".join(kept) + "\n")
         os.replace(tmp, path)
 

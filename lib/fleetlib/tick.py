@@ -39,7 +39,7 @@ def _trim_log(p):
         nl = data.find(b"\n")
         data = data[nl + 1:] if nl >= 0 else b""
         tmp = f"{p}.{os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
+        with paths.open_private(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, p)
     except OSError:
@@ -56,14 +56,14 @@ def log(msg):
     try:
         p = _log_path()
         _trim_log(p)
-        with open(p, "a") as f:
+        with paths.open_private(p, "a") as f:
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {str(msg).rstrip()}\n")
     except OSError:
         pass
 
 
 def _lock_fd():
-    return os.open(os.path.join(paths.state_dir(), "tick.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+    return os.open(os.path.join(paths.state_dir(), "tick.lock"), os.O_CREAT | os.O_RDWR, 0o600)
 
 
 def _step(label, fn, default=None):

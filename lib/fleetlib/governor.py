@@ -100,7 +100,7 @@ def _sig(path):
 def _write_atomic(path, text, mode=None):
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
-        with open(tmp, "w") as f:
+        with paths.open_private(tmp) as f:
             f.write(text)
         if mode is not None:
             os.chmod(tmp, mode)
@@ -144,7 +144,8 @@ def update_state(state, cfg, tries=3):
 def ensure_governor(cfg) -> str:
     """Register the governor if it is missing, make sure its files exist, enable it and sync."""
     gdir = paths.governor_dir()
-    os.makedirs(os.path.join(gdir, "log"), exist_ok=True)
+    paths.private_dir(gdir)
+    paths.private_dir(os.path.join(gdir, "log"))
     state = os.path.join(gdir, "state.md")
     update_state(state, cfg)  # only the auto rules span is ours
     if supervisor.get(NAME) is None:
