@@ -60,6 +60,10 @@ def _restore_or_drop(wt, path, env):
     entry = r.stdout.split("\0")[0]
     if entry:
         meta = entry.split("\t", 1)[0].split()
+        if meta[1] == "tree":
+            # HEAD has a directory here: a tree can't be a cacheinfo entry (it corrupts the snapshot tree).
+            # Drop the new file; the directory's own files come back one by one.
+            return _git(wt, "--literal-pathspecs", "rm", "--cached", "-q", "-f", "--", path, env=env)
         return _git(wt, "update-index", "--add", "--cacheinfo", f"{meta[0]},{meta[2]},{path}", env=env)
     return _git(wt, "--literal-pathspecs", "rm", "--cached", "-q", "-f", "--", path, env=env)
 

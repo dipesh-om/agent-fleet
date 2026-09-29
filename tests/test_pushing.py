@@ -166,6 +166,20 @@ class PushTrackTests(PushBase):
         snap = self.origin_sha("refs/heads/base-api-wip-snap")
         self.assertEqual(self.origin("show", snap + ":.env").stdout, "OLD=1\n")
 
+    def test_secret_file_replacing_a_committed_dir(self):
+        self.commit(".env/notes.txt", "kept\n")
+        os.unlink(os.path.join(self.wt, ".env", "notes.txt"))
+        os.rmdir(os.path.join(self.wt, ".env"))
+        self.write(".env", "TOKEN=abc\n")
+        self.write("notes.md", "ideas\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        self.assertFalse(any("failed" in l for l in lines), lines)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        self.assertIsNotNone(snap)
+        self.assertEqual(self.origin("show", snap + ":.env/notes.txt").stdout, "kept\n")
+        self.assertEqual(self.origin("ls-tree", "-r", "--name-only", snap).stdout.split(),
+                         [".env/notes.txt", "README.md", "notes.md"])
+
     def test_change_to_only_a_tracked_secret_makes_no_snapshot(self):
         self.commit(".env", "OLD=1\n")
         self.write(".env", "NEW=2\n")
