@@ -4,6 +4,7 @@ $ fleet-verify 1
 ✓ merge
 ✓ python3 -m unittest -q
 ✓ secrets
+✓ process — 0 refusals
 ✓ cleanup
 ✓ files (4)
   lib/__init__.py
