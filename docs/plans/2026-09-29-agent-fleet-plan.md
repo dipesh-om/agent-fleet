@@ -341,10 +341,10 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 **Interfaces:**
 - `fleet-say <track|project/track|governor> "<msg>"` → `say.say(name, msg, now) -> (ok: bool, note: str)`: resolve the session; nudge cap ≤ 2 per session per rolling hour in `state_dir()/say.json` (third → exit 3, `cap reached: 2 nudges to myapp/api in the last hour — tell the human instead`); `--no-cap` for answers to questions (`fleet-governor` uses it for relaying answers, not nudges). Draft: `input_box(capture)` non-empty → send `C-u` (clear line, repeat until the box is empty, max 5), and prefix the message with `(Your unsent draft was: "<draft>")\n`. Send with `send_literal` then `Enter`. Refuse when the window is down.
 
-- [ ] **Step 1: Failing tests** in a scratch tmux window running the stub claude: no draft → stub input log gets exactly the message; with the draft `half typed` sitting in the box (typed via `send-keys -l` without Enter) → log gets one line starting `(Your unsent draft was: "half typed")`; third nudge within the hour → exit 3, nothing sent; `--no-cap` bypasses.
+- [x] **Step 1: Failing tests** in a scratch tmux window running the stub claude: no draft → stub input log gets exactly the message; with the draft `half typed` sitting in the box (typed via `send-keys -l` without Enter) → log gets one line starting `(Your unsent draft was: "half typed")`; third nudge within the hour → exit 3, nothing sent; `--no-cap` bypasses.
 - **Delivery confirmation (human requirement, fix round 4):** after typing, `say` polls the target session's transcript (`fleetlib.transcript`, session id from the registry) for the message text (first line/prefix is enough) for up to `DELIVERY_WAIT` ≈ 30 s (module constant, tests shrink it). Not found → retry ONCE: if the pane shows a known dialog (recognised text list, e.g. setup/trust/settings/data-scanning dialogs) send `Escape` first, never Enter/arrow/number keys; if no known dialog just retype; poll again. Still not found → `(False, "not delivered: ...")`, exit code 4, message tells the caller to report failure instead of assuming success. Delivered does not count against the nudge cap twice on retry. Nothing ever accepts or changes a dialog. Tests with stub transcripts: delivered first time, delivered after retry (dialog present → Escape sent, none otherwise), failed after retry (exit 4).
-- [ ] **Step 2–4:** fail → implement → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet-say with draft preservation and nudge cap`
+- [x] **Step 2–4:** fail → implement → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet-say with draft preservation and nudge cap`
 
 ### Task 13: `fleet-verify`
 
@@ -380,9 +380,9 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - `SKILL.md` (frontmatter `name: fleet-governor`): who it is and its authority; start-up (read `state.md`, `fleet status`); the full Event → action table from the spec with the exact helper invocations (`fleet-say`, `fleet-say --no-cap`, `fleet-verify <n>`, `fleet-rebase`, `fleet launch --project P <track>`, the `gh pr merge <n> --squash` command to *give the human*, never run; the `quality` event: one message with the small example, once, then `fleet set-model <track> <controller|reviewer|subagents> <alias>` only after the human says yes in chat, never on its own; after a `reviewer` change it runs the `fleet-say … "reviewer model is now X, re-read your brief"` line that set-model prints); the second/third-time nudge rule; routine vs real decision definition; digest format (5–10 lines); memory rules (≤ ~150 lines, rewrite after anything important, older history to `log/`, reread after compaction); the "Never allowed" list verbatim; the style rule with the spec's example.
 - `state-template.md`: sections per project — merged, next to merge, tracks (progress, current step), waiting on the human, nudges used.
 
-- [ ] **Step 1: Failing test** `tests/test_skills.py` — both skills parse (frontmatter `name`, `description`); governor skill contains every spec event name (`stalled`, `hung`, `dead subagent`, `asking`, `PR ready`, `merged`, `usage`, `digest`), each helper name, every "Never allowed" bullet's key phrase (including `without the human's yes`), the event name `quality`, the command `fleet set-model`, and `state.md`; `ensure_governor`'s prompt names the skill.
-- [ ] **Step 2–4:** fail → write → pass + leak check.
-- [ ] **Step 5: Commit** — `feat: fleet-governor skill`
+- [x] **Step 1: Failing test** `tests/test_skills.py` — both skills parse (frontmatter `name`, `description`); governor skill contains every spec event name (`stalled`, `hung`, `dead subagent`, `asking`, `PR ready`, `merged`, `usage`, `digest`), each helper name, every "Never allowed" bullet's key phrase (including `without the human's yes`), the event name `quality`, the command `fleet set-model`, and `state.md`; `ensure_governor`'s prompt names the skill.
+- [x] **Step 2–4:** fail → write → pass + leak check.
+- [x] **Step 5: Commit** — `feat: fleet-governor skill`
 
 **Stage 3 gate:** full suite + leak check, push, stage report.
 
@@ -436,3 +436,5 @@ Tasks 8, 9, 10, 12, 14 touch disjoint files and may run in parallel (separate wo
 - Task 10 - 90292ab, c73836b - review: fixes - slash branches (critical), secret exclusion only for uncommitted paths (ruling), checked snapshot steps, explicit refspec; tree-entry-type minor deferred
 - Task 11 - f837337 102ad0e - review: fixes - fleet-tick loop, governor delivery, fleet govern; pause flag race fixed (marker file re-checked before delivery); suite 415 OK
 - Task 13 - 14524a0 33b636b 23ad0a8 d5d0485 - review: fixes - fleet-verify: secret scan hardened (user git config, timeouts), no vacuous green, fetch leaves main repo refs alone, redaction of PEM/PGP/prefixed secrets; round 3 (mechanical regex) verified by controller, not re-reviewed
+- Task 12 - 1ff4e66 940dce5 52022ea fdadbd8 8f4bdf4 bf19ab3 9950fcb - review: fixes - fleet-say: safe draft handling, refuse unless box provably empty, transcript delivery confirmation (exit 4), structural dialog detection, attempts count against cap; 6 fix rounds
+- Task 15 - 36bd9a8 - review: passed - fleet-governor skill + state template; follow-up: exit 4/dialog rule and allow-list removal
