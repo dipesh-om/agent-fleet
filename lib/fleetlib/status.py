@@ -49,7 +49,7 @@ def _tasks(p, t):
 def fetch_prs(p):
     """All PRs of the project's repo, or None when gh failed."""
     prs = github.gh_json(p.repo, "pr", "list", "--state", "all", "--limit", "200",
-                         "--json", "number,headRefName,state,isDraft")
+                         "--json", "number,headRefName,state,isDraft,isCrossRepository")
     if not isinstance(prs, list):
         return None
     return [x for x in prs if isinstance(x, dict) and isinstance(x.get("number"), int)]
@@ -57,7 +57,7 @@ def fetch_prs(p):
 
 def pr_for(prs, branch):
     """The track's PR dict: an open one if any, else the newest; None when there is none."""
-    mine = [x for x in prs if x.get("headRefName") == branch]
+    mine = [x for x in prs if x.get("headRefName") == branch and not x.get("isCrossRepository")]
     if not mine:
         return None
     open_ = [x for x in mine if x.get("state") == "OPEN"]
@@ -65,7 +65,8 @@ def pr_for(prs, branch):
 
 
 def _merged(prs, branch):
-    return prs is not None and any(x.get("headRefName") == branch and x.get("state") == "MERGED" for x in prs)
+    return prs is not None and any(x.get("headRefName") == branch and x.get("state") == "MERGED"
+                                    and not x.get("isCrossRepository") for x in prs)
 
 
 _KIND_STATE = (("limit", "limit"), ("hung", "hung"), ("stalled", "stalled"), ("dead-subagent", "stalled"),

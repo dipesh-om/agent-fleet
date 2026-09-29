@@ -21,7 +21,7 @@ def is_merged(p, track):
     """True/False when a merged PR exists with the track's branch as head; None when gh failed."""
     name = track if isinstance(track, str) else track.name
     branch = p.tracks[name].branch
-    prs = gh_json(p.repo, "pr", "list", "--state", "merged", "--head", branch, "--json", "number")
+    prs = gh_json(p.repo, "pr", "list", "--state", "merged", "--head", branch, "--json", "number,isCrossRepository")
     if not isinstance(prs, list):
         return None
-    return len(prs) > 0
+    return any(isinstance(x, dict) and not x.get("isCrossRepository") for x in prs)
