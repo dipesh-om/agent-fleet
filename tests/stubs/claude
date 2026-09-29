@@ -21,6 +21,12 @@ done
 tdir() { printf '%s' "$HOME/.claude/projects/$(printf '%s' "${PWD%/}" | sed 's/[^A-Za-z0-9]/-/g')"; }
 # STUB_TRANSCRIPT=1: like the real CLI, a started session already has its transcript file
 if [ -n "$sid" ] && [ -n "$STUB_TRANSCRIPT" ]; then mkdir -p "$(tdir)"; : >> "$(tdir)/$sid.jsonl"; fi
+# STUB_INVESTIGATE=1|nofile|empty: act as an investigator (write the report the brief asks for, say DONE);
+# STUB_INVESTIGATE=die: exit at once without a report.
+if [ -n "$STUB_INVESTIGATE" ]; then
+  [ "$STUB_INVESTIGATE" = die ] && exit 0
+  python3 "$here/_investigate.py" "${!#}" "$STUB_INVESTIGATE" "$PWD" "$sid"
+fi
 record() {
   if [ -n "$sid" ]; then
     d="$(tdir)"

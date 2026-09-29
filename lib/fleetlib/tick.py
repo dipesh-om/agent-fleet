@@ -14,7 +14,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 
-from . import (clock, config, detect, events, ghwatch, governor, paths, project, pushing,
+from . import (clock, config, detect, events, ghwatch, governor, investigator, paths, project, pushing,
                quality, supervisor, tmux, transcript)
 
 LOG_MAX = 1_000_000
@@ -201,6 +201,8 @@ def _run(dry):
 
     live = _step("tmux windows", tmux.windows, {}) or {}
     projects = _step("projects", lambda: project.list_projects(cfg), []) or []
+    if not dry:  # reports and cleans up finished investigations
+        lines += _step("investigator", lambda: investigator.check(cfg, now, live), []) or []
     limit = False
     for p in projects:
         got = _step(f"{p.name} checks", lambda: _check_project(cfg, p, st, live, now, dry))

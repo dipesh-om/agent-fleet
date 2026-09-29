@@ -200,6 +200,10 @@ def _pause(reason):
     for rec in supervisor.all_sessions():
         if rec.get("kind") == "track" and rec.get("adopted"):
             lines.append(f"{rec['name']}: adopted, not paused")
+        elif rec.get("kind") == "investigator":  # one-off, cannot resume: stop it and clean up
+            from . import investigator
+            investigator.cleanup(rec)
+            lines.append(f"{rec['name']}: investigation stopped (paused)")
     names = {r["name"] for r in recs}
     for p, t in _registered():
         if f"{p.name}/{t.name}" in names:

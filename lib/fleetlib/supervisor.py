@@ -175,6 +175,8 @@ def sync():
     acted = []
     for rec in recs:
         name = rec["name"]
+        if rec.get("kind") == "investigator":
+            continue  # one-off: the tick reports and cleans it up; a dead one is never restarted
         if rec.get("adopted"):
             # Somebody else's window: watch-only unless the human opted in (`fleet adopt --restart`),
             # and even then never created, only relaunched (--resume) when Claude has left a bare shell.
