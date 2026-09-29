@@ -57,7 +57,7 @@ class PrivateFilesTests(FleetTestCase):
             text = open(path).read()
             self.assertTrue("os.umask(0o077)" in text or "\numask 077\n" in text, path)
 
-    def test_running_the_cli_under_umask_022_leaves_private_state(self):
+    def test_cli_under_umask_022_is_private(self):
         r = subprocess.run(["bash", "-c", "umask 022; exec " + os.path.join(REPO, "bin", "fleet-supervisor") + " ls"],
                            env=self.fleet.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         d = os.path.join(self.fleet.home, ".local", "state", "fleet")

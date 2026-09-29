@@ -17,7 +17,7 @@ from fleetlib.secrets import KEY_PATTERNS, looks_like_key  # noqa: E402  (one de
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 ALLOWED_EMAILS = {"noreply@anthropic.com"}
-ALLOWED_EMAIL_DOMAINS = {"example.com"}
+ALLOWED_EMAIL_DOMAINS = {"example.com", "users.noreply.github.com"}
 IPV4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.]*\d)(?:/\d+)?")
 ALLOWED_IPS = {"127.0.0.1", "0.0.0.0", "35.235.240.0"}
 TLDS = "com|io|net|org|in|co|dev|ai|app|cloud|internal"
@@ -62,6 +62,25 @@ def scan_text(text, deny):
     return found
 
 
+def identity_findings(email):
+    """Author and committer addresses must be noreply ones (never a personal address)."""
+    e = (email or "").strip().lower()
+    if "noreply" in e:
+        return []
+    return ["identity: " + (email or "(empty)")]
+
+
+def scan_names(names, deny):
+    """Findings in file or branch names (they ship with the repo like any text)."""
+    return ["name %s: %s" % (n, f) for n in names for f in scan_text(n, deny)]
+
+
+def read_text(path):
+    """File text; bytes that are not UTF-8 become U+FFFD so a bad byte cannot hide a secret."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
 def _git(*args):
     return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True)
 
@@ -83,15 +102,22 @@ def main(argv):
             for f in scan_text(line, deny):
                 findings.append("%s:%d: %s" % (label, i, f))
 
-    for path in _git("ls-files").stdout.splitlines():
+    tracked = _git("ls-files").stdout.splitlines()
+    findings.extend(scan_names(tracked, deny))
+    for path in tracked:
         try:
-            with open(os.path.join(REPO, path), encoding="utf-8") as fh:
-                text = fh.read()
-        except (OSError, UnicodeDecodeError):
+            text = read_text(os.path.join(REPO, path))
+        except OSError:
             continue
         scan(path, text)
+    branches = _git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes").stdout.split()
+    findings.extend(scan_names(branches, deny))
     has_origin = _git("rev-parse", "--verify", "-q", "origin/main").returncode == 0
     rng = ["origin/main..HEAD"] if has_origin else ["HEAD"]
+    for line in _git("log", "--format=%h %ae %ce", *rng).stdout.splitlines():
+        sha, *emails = line.split(" ")
+        for e in emails:
+            findings.extend("commit %s: %s" % (sha, f) for f in identity_findings(e))
     log = _git("log", "--format=%H%n%B%x00", *rng).stdout
     for entry in log.split("\x00"):
         entry = entry.lstrip("\n")
