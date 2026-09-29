@@ -60,7 +60,8 @@ def _target(name):
     # rename or same-named replacement can inherit; without one (older record) the exact name is used.
     for n, target, wid in _adopted():
         if n == name:
-            return wid or target
+            # "=<session>:@N": tmux refuses the id if that window is not in that session
+            return f"={target.replace('=', '').partition(':')[0]}:{wid}" if wid and ":" in target else wid or target
     return f"={session()}:={name}"
 
 
