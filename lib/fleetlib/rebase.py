@@ -141,6 +141,18 @@ def _rebase_dir():
     return d
 
 
+def _unsafe_to_reset(p, wt, branch, new_tip):
+    """Why `reset --hard` must not run now (the worktree was used meanwhile), or ''."""
+    if _run(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != branch:
+        return f"{wt} is no longer on {branch}"
+    if _run(wt, "rev-parse", "HEAD").stdout.strip() != new_tip:
+        return f"{branch} moved while the checks ran"
+    who = running_track(p, branch)
+    if who:
+        return f"{who} is running"
+    return ""
+
+
 def _rebase(p, branch, lines):
     if branch == p.base or branch in PROTECTED:
         raise RebaseError(f"refusing to rebase {branch}: it is a base branch")
@@ -178,19 +190,23 @@ def _rebase(p, branch, lines):
             wt = os.path.join(tmp, "wt")
             _out(repo, "worktree", "add", "--detach", wt, lease)
         _do_rebase(p, wt, branch)
+        new_tip = _out(wt, "rev-parse", "HEAD")
         try:
             _checks(p, wt)
             push_lease(wt, p.base, branch, lease)
         except RebaseError as e:
-            if old_tip and _run(wt, "reset", "--hard", old_tip).returncode == 0:
-                raise RebaseError(f"{e}\nlocal branch restored to {old_tip}") from e
+            if old_tip:
+                unsafe = _unsafe_to_reset(p, wt, branch, new_tip)
+                if unsafe:
+                    raise RebaseError(f"{e}\nlocal branch not restored: {unsafe}") from e
+                if _run(wt, "reset", "--hard", old_tip).returncode == 0:
+                    raise RebaseError(f"{e}\nlocal branch restored to {old_tip}") from e
             raise
         lines.append(f"rebased {branch} onto origin/{p.base} and pushed")
     finally:
         if tmp:
             _run(repo, "worktree", "remove", "--force", wt)
             shutil.rmtree(tmp, ignore_errors=True)
-            _run(repo, "worktree", "prune")
 
 
 def rebase(p, branch):

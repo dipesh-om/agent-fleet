@@ -273,7 +273,6 @@ def _steps(p, pr, steps, track=None):
         finally:
             _git(repo, "worktree", "remove", "--force", wt)
             shutil.rmtree(tmp, ignore_errors=True)
-            _git(repo, "worktree", "prune")
             _drop_refs(repo, [pr_ref, base_ref])
             left = [tmp] if os.path.exists(tmp) else []
             left += _refs_left(repo, [pr_ref, base_ref])

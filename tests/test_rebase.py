@@ -342,6 +342,51 @@ class RebaseTests(FleetTestCase):
         self.no_rebase_state(wt)
         self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
 
+    def failing_check_worktree(self, shell):
+        self.branch("base-api", ("feature.txt", "x\n"))
+        self.advance_base("other.txt", "y\n")
+        p = self.project(f"checks: [\"{shell}; exit 1\"]\n")
+        wt, _ = gitops.ensure_worktree(p, p.tracks["api"])
+        return p, wt, git(wt, "rev-parse", "HEAD").stdout.strip()
+
+    def test_reset_skipped_when_head_moved_during_checks(self):
+        p, wt, tip = self.failing_check_worktree("git commit -q --allow-empty -m mine")
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn("not restored", "\n".join(lines))
+        self.assertNotEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+        self.assertIn("mine", git(wt, "log", "-1", "--format=%s").stdout)
+
+    def test_reset_skipped_when_branch_switched_during_checks(self):
+        p, wt, tip = self.failing_check_worktree("git checkout -q -b elsewhere")
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn("not restored", "\n".join(lines))
+        self.assertEqual(git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip(), "elsewhere")
+        self.assertNotEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+
+    def test_reset_skipped_when_track_started_during_checks(self):
+        p, wt, tip = self.failing_check_worktree("true")
+        calls = []
+        real = rebase.running_track
+        rebase.running_track = lambda *a: (calls.append(1), None if len(calls) == 1 else "myapp/api")[1]
+        self.addCleanup(setattr, rebase, "running_track", real)
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertFalse(ok)
+        self.assertIn("not restored", "\n".join(lines))
+        self.assertNotEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), tip)
+
+    def test_users_missing_worktrees_are_not_pruned(self):
+        self.branch("base-api", ("feature.txt", "x\n"))
+        self.advance_base("other.txt", "y\n")
+        gone = os.path.join(self.fleet.home, "gone-wt")
+        git(self.repo, "worktree", "add", "-q", "--detach", gone)
+        subprocess.run(["rm", "-rf", gone], check=True)
+        p = self.project()
+        ok, lines = rebase.rebase(p, "base-api")
+        self.assertTrue(ok, lines)
+        self.assertIn("gone-wt", git(self.repo, "worktree", "list", "--porcelain").stdout)
+
     def test_failing_check_restores_track_worktree(self):
         self.branch("base-api", ("feature.txt", "x\n"))
         self.advance_base("other.txt", "y\n")
