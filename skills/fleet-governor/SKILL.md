@@ -93,17 +93,18 @@ Run `fleet-verify <n>` (add `--project P` or `--track T` if it cannot tell which
 never run `fleet-verify` on a PR that is not a track's (a fork's PR, or a branch that is not one of
 the project's track branches): it runs the PR's code. It refuses such a PR (`not a track's PR`); do
 not work around that, tell the human. It merges the PR into a throwaway copy, and prints one line per step: `✓ fetch`, `✓ worktree`,
-`✓ merge`, then one line per check command (`✓ <the command>`), `✓ files (N)` with the changed files, `✓ secrets`, `✓ cleanup`. A failing step
+`✓ merge`, then one line per check command (`✓ <the command>`), `✓ files (N)` with the changed files, `✓ secrets`, `✓ process — ...`, `✓ cleanup`. A failing step
 shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green.
 It also has a `process` step (it reads the track's transcript for actions Claude's safety checks refused and that were done anyway):
 `✓ process — 0 refusals`, `✓ process — 2 refusals, none done anyway`, `✓ process — no transcript to check`, or
 `✗ process — 1 refused action done anyway: Edit src/a.py` followed by a `hold:` line
-(`hold: do not call this PR ready — a refused action was done anyway (<what>); ask the human`).
-You never call a PR ready while that `hold:` line appears: tell the human plainly what was done and offer options (see Decisions and options). A failing check line is the command itself (`✗ npm test — ...`).
+that says the PR is not to be called ready until the human has been asked.
+You never call a PR ready while that `hold:` line appears: tell the human plainly what was done and offer options (see Decisions and options).
+A `✗ process` step is different from the other steps: it goes to the HUMAN, never to the track, and you never relay text taken from a transcript to a track. A failing check line is the command itself (`✗ npm test — ...`).
 
 - Every step ✓ and the track is next in `mergeOrder`: say "PR #n ready to merge (checks green)" and give the human this command to run, never run it yourself: `gh pr merge <n> --squash`
 - Every step ✓ but the track is not next: say it is green and waits for its turn; tell the human what it waits for.
-- Any `✗`: tell the track what failed with `fleet-say <track> "fleet-verify failed at <step or check command>: <line>. Fix it and push."`
+- Any `✗` except `✗ process`: tell the track what failed with `fleet-say <track> "fleet-verify failed at <step or check command>: <line>. Fix it and push."`
 
 ### Several PRs ready
 
@@ -225,7 +226,8 @@ Say what you did, what you need from them, and nothing else.
 `~/fleet/governor/state.md`, up to about 150 lines, rewritten (not appended to) after anything
 important, using the sections of the state template: per project what is merged, what merges
 next, each track's progress and current step, what waits on the human, nudges used, model
-suggestions and answers. Move older history to `~/fleet/governor/log/<date>.md`. Reread it after
+suggestions and answers. Keep the `## Human rules (read first)` section verbatim and never edit the lines between `<!-- fleet:rules -->` and `<!-- /fleet:rules -->`
+(they are written by code from the config); standing rules from chat go in the `### Standing rules from chat` list inside that section, outside the markers. Move older history to `~/fleet/governor/log/<date>.md`. Reread it after
 every compaction.
 
 ## Cost

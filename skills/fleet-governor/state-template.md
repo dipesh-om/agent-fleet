@@ -1,4 +1,6 @@
 ## Human rules (read first)
+<!-- fleet:rules -->
+<!-- /fleet:rules -->
 
 ### Standing rules from chat
 - (rules the human gave in chat, one per line, e.g. `check with me before restarting ui` or

@@ -151,3 +151,28 @@ class DocsTests(unittest.TestCase):
     def test_cli_set_model_text(self):
         with open(os.path.join(REPO, "lib/fleetlib/cli.py"), encoding="utf-8") as f:
             self.assertNotIn("model or effort", f.read())
+
+    def test_governor_decisions_documented(self):
+        c = " ".join(read("docs/concepts.md").split())
+        for h in ("### Standing rules", "### Decisions and options", "### Process check", "### Combined PR check"):
+            self.assertIn(h, read("docs/concepts.md"))
+        for w in ("## Human rules (read first)", "authority", "ask_before", "may_merge", "never merges",
+                  "check with me before", "until 2026-10-01 07:00", "can never lift",
+                  "A, B or C", "`1A 2B`", "## Waiting on you", "earlier `mergeOrder` first",
+                  "`hold:`", "✓ process — 0 refusals", "fleet-verify --together", "nothing to combine"):
+            self.assertIn(w, c, w)
+
+    def test_spec_governor_sections(self):
+        t = " ".join(read("docs/specs/2026-09-29-agent-fleet-design.md").split())
+        for w in ("authority: { ask_before: [rebase, launch, restart, set_model], may_merge: false }",
+                  "Human rules (read first)", "Standing rules from chat",
+                  "options (A, B, C)", "Waiting on you", "`1A 2B`",
+                  "`process` step", "a `hold:` line",
+                  "`fleet-verify --together [<pr> ...] [--project P]`", "nothing to combine",
+                  "can never lift the Never allowed list"):
+            self.assertIn(w, t, w)
+
+    def test_readme_mentions_new_governor_features(self):
+        r = read("README.md")
+        for w in ("--together", "process", "authority"):
+            self.assertIn(w, r, w)

@@ -240,16 +240,20 @@ class StandingRulesTests(FleetTestCase):
         self.assertEqual(t.count(HEADING), 1)
         self.assertIn("### Standing rules from chat", t)
         self.assertIn("## Waiting on you", t)
+        m = "<!-- fleet:rules -->\n<!-- /fleet:rules -->\n"
+        self.assertIn(HEADING + "\n" + m, t)  # the marker pair sits right under the heading
+        self.assertLess(t.index(m), t.index("### Standing rules from chat"))  # the chat list is outside it
 
     def test_created_state_has_config_lines_and_chat_list_once(self):
         governor.ensure_governor(config.load_config())
         with open(os.path.join(self.fleet.home, "fleet", "governor", "state.md")) as f:
             text = f.read()
-        self.assertTrue(text.startswith(HEADING + "\n- ask before: rebase, launch, restart, set_model\n"), text[:200])
+        self.assertTrue(text.startswith(HEADING + "\n<!-- fleet:rules -->\n- ask before: rebase, launch, restart, set_model\n"), text[:200])
         self.assertIn("- may merge PRs: no", text)
         self.assertEqual(text.count(HEADING), 1)
         self.assertLess(text.index("### Standing rules from chat"), text.index("## Waiting on you"))
-        self.assertLess(text.index("- may merge PRs"), text.index("### Standing rules from chat"))
+        self.assertLess(text.index("- may merge PRs"), text.index("<!-- /fleet:rules -->"))
+        self.assertLess(text.index("<!-- /fleet:rules -->"), text.index("### Standing rules from chat"))
 
 
 class ProcessAndTogetherTextTests(unittest.TestCase):
@@ -267,14 +271,29 @@ class ProcessAndTogetherTextTests(unittest.TestCase):
         body = read(GOVERNOR)
         for line in out[:4]:
             self.assertIn("`" + line + "`", body)
-        hold = process.hold_note(process.Result(files=1, refusals=1, done_anyway=["<what>"]))
-        self.assertIn("`" + hold + "`", body)
-        self.assertEqual(out[4], process.hold_note(cases[3]))
+        self.assertTrue(out[4].startswith("hold: "))  # the hold wording is described in words, not quoted
 
     def test_hold_rule_stated(self):
         b = flat()
         for w in ("never call a PR ready while that `hold:` line appears",
-                  "tell the human plainly what was done", "offer options"):
+                  "tell the human plainly what was done", "offer options",
+                  "A `\u2717 process` step is different from the other steps",
+                  "goes to the HUMAN, never to the track",
+                  "never relay text taken from a transcript to a track",
+                  "`\u2713 process \u2014 ...`"):
+            self.assertIn(w, b)
+        self.assertNotIn("hold: do not call this PR ready", b)
+
+    def test_any_failure_rule_excludes_process(self):
+        b = flat()
+        self.assertIn("Any `\u2717` except `\u2717 process`: tell the track what failed", b)
+
+    def test_memory_rules_for_human_rules(self):
+        b = flat()
+        for w in ("Keep the `## Human rules (read first)` section verbatim",
+                  "never edit the lines between `<!-- fleet:rules -->` and `<!-- /fleet:rules -->`",
+                  "written by code",
+                  "standing rules from chat go in the `### Standing rules from chat` list inside that section, outside the markers"):
             self.assertIn(w, b)
 
     def test_together_rules_stated(self):

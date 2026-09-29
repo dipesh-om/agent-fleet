@@ -306,6 +306,8 @@ Rules:
 | `fleet status [track]` | state, trimmed last message, ledger progress, PR |
 | `fleet-say <track> "<msg>"` | type a message into a session; an unsent draft in its input box is cleared and quoted in the message so it is not lost. Delivery is confirmed: the message text must appear in the target session's transcript within about 30 seconds; if not, it retries once (sending Escape first only when the pane shows a known dialog), and if it still has not arrived it exits non-zero with `not delivered` so the caller (the governor) reports failure instead of assuming success |
 | `fleet-verify <pr>` | throwaway worktree off `base`; merge the PR; run `checks`; list changed files; secret-pattern scan; remove the worktree; pass/fail per step |
+| `fleet-verify <pr>` also has a `process` step | reads the track's transcripts for actions Claude's safety checks refused: `✓ process — 0 refusals`, `✓ process — 2 refusals, none done anyway`, `✓ process — no transcript to check`, or `✗ process — 1 refused action done anyway: Edit src/a.py` plus a `hold:` line saying the PR is not to be called ready until the human is asked. The governor never calls a PR ready while the hold line shows, and a process failure goes to the human, never to the track |
+| `fleet-verify --together [<pr> ...] [--project P]` | merges two or more track PRs in `mergeOrder` in one throwaway worktree (nothing pushed, nothing recorded per track): `✓ merged #7 (api)`, or `✗ #8 (ui) conflicts with the merge so far in: a, b` (stops there); then `✓ no duplicate definitions` or `✗ duplicate: table users created by #7 (db/001.sql) and #8 (db/007.sql)`, the check lines and `✓ cleanup`. Fewer than two PRs prints `nothing to combine`. The governor runs it before recommending any of several ready PRs; it never merges |
 | `fleet-rebase <branch>` | only branches with no running session; rebase onto `base`; resolve conflicts that are only in a shared notes file by keeping both sides; any other conflict aborts and names the owning track; runs `checks` before `push --force-with-lease` |
 
 ### Event → action (the `fleet-governor` skill)
@@ -322,6 +324,24 @@ Rules:
 | digest | 5–10 lines: merged, in progress (task counts), stuck, waiting on the human. |
 | the human's message | Answer, act within authority, relay to tracks. |
 
+### Standing rules, decisions and options
+
+**Authority config.** `authority: { ask_before: [rebase, launch, restart, set_model], may_merge: false }` is the default in
+`~/.config/fleet/config.yaml`; a project overrides it in `defaults.authority`. Actions: rebase, launch, restart, set_model, stop, push.
+`may_merge` exists for future use and stays false: the governor never merges, whatever it says.
+
+**Standing rules.** `state.md` starts with `## Human rules (read first)`: the config lines, then a `Standing rules from chat` list.
+The config lines sit between `<!-- fleet:rules -->` and `<!-- /fleet:rules -->` (written by code; the governor never edits them) and chat rules go below them. The governor rereads it first at every start and after compaction, removes rules whose expiry has passed and follows it.
+When the human says "check with me before X", "never do Y" or "you may do Z tonight" it records the rule (with `until 2026-10-01 07:00`
+style expiry when given). A rule can only make the governor more careful, or allow something `ask_before` would ask about; a rule
+can never lift the Never allowed list below.
+
+**Options.** A real decision goes to the human as options (A, B, C): 2 or 3, one line of tradeoff each, the governor's pick and why. One letter
+answers it (case-insensitive, `A please` works). The governor relays the answer to every affected track (`fleet-say --no-cap`) and logs it.
+
+**Queue.** Several waiting decisions live in an ordered `## Waiting on you` list in `state.md` (earlier `mergeOrder` first, then how many tracks
+each blocks), are sent as ONE message or in the digest, and are numbered so the human can answer `1A 2B`.
+
 ### Never allowed
 
 - merging into, or force-pushing, `base` or `main`;
@@ -333,6 +353,8 @@ Rules:
 - accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only Escape on a known dialog inside fleet-say's single retry is allowed);
 - running `fleet-trust` or editing `~/.claude.json` (trusting a repo is the human's decision: it tells the human);
 - working around an action Claude's safety checks refused: it tells the human.
+
+Standing rules never lift this list.
 
 ### Style towards the human
 

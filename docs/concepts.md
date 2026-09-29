@@ -86,6 +86,41 @@ questions, never changes a model or effort setting without your yes in chat, and
 never accepts or changes a Claude Code settings dialog. `fleet govern --pause`
 stops events to it; `fleet stop governor` stops the session.
 
+### Standing rules
+
+`~/fleet/governor/state.md` begins with `## Human rules (read first)`. It holds the
+`authority` block from your config (default `ask_before: [rebase, launch, restart,
+set_model]`, `may_merge: false`; a project can override it under `defaults.authority`) and
+a list of rules you gave in chat, such as "check with me before restarting ui" or "you may
+launch tracks tonight, until 2026-10-01 07:00". The governor rereads it first at every
+start, drops expired rules and follows it. A rule can make it more careful or allow
+something it would ask about; it can never lift the never-list above. The governor never merges;
+`may_merge` stays false.
+
+### Decisions and options
+
+A real decision reaches you as options: 2 or 3 labelled choices, one line of tradeoff each and
+the governor's pick, e.g. "C, because it unblocks ui with no rework. Reply A, B or C." One
+letter answers it (`A please` also works) and the governor tells every affected track. When
+several decisions wait, they sit in a `## Waiting on you` list in `state.md`, ordered by
+merge dependencies (earlier `mergeOrder` first) and by how many tracks each blocks, and come
+as one numbered message; answer several at once with `1A 2B`.
+
+### Process check
+
+`fleet-verify <n>` ends its checks with a `process` step: `✓ process — 0 refusals` when
+Claude's safety checks refused nothing in the track's transcripts, and a `✗` line plus a
+`hold:` line when a refused action was done anyway. The governor does not call that PR ready;
+it tells you what was done and offers options.
+
+### Combined PR check
+
+`fleet-verify --together [<pr> ...] [--project P]` merges several track PRs in `mergeOrder`
+in one throwaway copy, reports conflicts and duplicate definitions between them (for example
+the same table created twice), runs the checks and cleans up. With fewer than two PRs it
+prints `nothing to combine`. The governor runs it before recommending which of several
+ready PRs to merge first. It never merges.
+
 ## Models
 
 Roles: `controller` (a track's main session), `subagents` (implementers),
