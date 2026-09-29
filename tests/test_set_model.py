@@ -229,12 +229,14 @@ class SetModelTests(FleetTestCase):
         self.assertEqual(yaml.safe_load(self.text())["tracks"]["api"]["reviewer"], "sonnet")
 
     def test_reviewer_without_marker_warns_but_edits_yaml(self):
-        before_brief = open(self.brief_path("ui")).read()
+        with open(self.brief_path("ui")) as f:
+            before_brief = f.read()
         r = self.sm("ui", "reviewer", "sonnet")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("brief not updated: no reviewer marker", r.stderr + r.stdout)
         self.assertIn("reviewer: sonnet", self.text())
-        self.assertEqual(open(self.brief_path("ui")).read(), before_brief)
+        with open(self.brief_path("ui")) as f:
+            self.assertEqual(f.read(), before_brief)
 
     def test_reviewer_missing_brief_file_warns_too(self):
         os.unlink(self.brief_path("ui"))
@@ -301,6 +303,17 @@ class SetModelTests(FleetTestCase):
         self.assertEqual(new["session_id"], rec["session_id"])
         self.assertTrue(new["enabled"])
         self.assertIn("myapp/ui", self.fleet.tmux("list-windows", "-t", "=fleet", "-F", "#{window_name}").stdout.split())
+
+    def test_set_model_during_a_pause_keeps_paused_by(self):
+        from fleetlib import pushing, supervisor
+        self.register("ui")
+        supervisor.update("myapp/ui", {"enabled": False, "paused_by": "usage"})
+        r = self.sm("ui", "controller", "opus")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = self.sessions()["myapp/ui"]
+        self.assertEqual((rec["model"], rec["enabled"], rec["paused_by"]), ("opus", False, "usage"))
+        self.assertEqual(pushing.resume_all(), ["myapp/ui: resumed"])
+        self.assertTrue(self.sessions()["myapp/ui"]["enabled"])
 
     def test_subagents_change_reaches_the_record_env(self):
         self.register("ui")

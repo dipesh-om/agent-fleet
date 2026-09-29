@@ -2,6 +2,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import time
 
 from tests.helpers import FleetTestCase
@@ -20,8 +21,8 @@ def wait_for(fn, timeout=5.0):
 class SupervisorTests(FleetTestCase):
     def setUp(self):
         super().setUp()
-        from fleetlib import supervisor, tmux
-        self.sup, self.tmux = supervisor, tmux
+        from fleetlib import paths, supervisor, tmux
+        self.sup, self.tmux, self.paths = supervisor, tmux, paths
         self.cwd = os.path.join(self.fleet.home, "repo")
         os.makedirs(self.cwd)
 
@@ -42,6 +43,40 @@ class SupervisorTests(FleetTestCase):
         self.assertEqual(len(self.sup.all_sessions()), 1)
         self.sup.unregister("myapp/api")
         self.assertIsNone(self.sup.get("myapp/api"))
+
+    def test_register_keeps_paused_by(self):
+        self.rec()
+        self.sup.update("myapp/api", {"enabled": False, "paused_by": "manual"})
+        r = self.rec(model="opus", enabled=False)
+        self.assertEqual(r["paused_by"], "manual")
+        self.assertEqual(self.sup.get("myapp/api")["paused_by"], "manual")
+        self.assertEqual(self.sup.get("myapp/api")["model"], "opus")
+
+    def test_concurrent_writers_lose_nothing(self):
+        code = ("import sys\nfrom fleetlib import supervisor\n"
+                "for i in range(40):\n"
+                "    supervisor.register({'name': 'p/%s%d' % (sys.argv[1], i), 'cwd': '/x'})\n")
+        procs = [subprocess.Popen([sys.executable, "-c", code, tag], env=self.fleet.env)
+                 for tag in ("a", "b", "c")]
+        for pr in procs:
+            self.assertEqual(pr.wait(timeout=60), 0)
+        self.assertEqual(len(self.sup.all_sessions()), 120)
+        state = os.path.dirname(self.paths.sessions_path())
+        self.assertEqual([f for f in os.listdir(state) if f.endswith(".tmp")], [])
+
+    def test_writers_refuse_a_corrupt_registry(self):
+        self.rec()
+        path = self.paths.sessions_path()
+        with open(path, "w") as f:
+            f.write('{"sessions": [ {"na')
+        self.assertEqual(self.sup.all_sessions(), [])  # readers degrade
+        for call in (lambda: self.rec(), lambda: self.sup.unregister("myapp/api"),
+                     lambda: self.sup.set_enabled("myapp/api", False),
+                     lambda: self.sup.update("myapp/api", {"a": 1})):
+            with self.assertRaises(self.sup.RegistryError):
+                call()
+        with open(path) as f:
+            self.assertEqual(f.read(), '{"sessions": [ {"na')
 
     def test_launch_cmd_new_then_resume(self):
         r = self.rec()

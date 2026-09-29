@@ -4,8 +4,11 @@
 recreates missing windows and restarts sessions that have dropped back to a
 bare shell.
 """
+import contextlib
+import fcntl
 import json
 import os
+import tempfile
 import uuid
 
 from . import paths, tmux
@@ -15,23 +18,55 @@ DEFAULTS = {"enabled": True, "rc": None, "model": None, "effort": None, "mode": 
             "prompt": None, "kind": "track", "project": None, "track": None}
 
 
-def _load():
+class RegistryError(Exception):
+    pass
+
+
+def _read(strict):
+    p = paths.sessions_path()
     try:
-        with open(paths.sessions_path()) as f:
+        with open(p) as f:
             d = json.load(f)
-        if isinstance(d.get("sessions"), list):
+        if isinstance(d, dict) and isinstance(d.get("sessions"), list):
             return d
-    except (OSError, ValueError, AttributeError):
-        pass
+        err = "unexpected shape"
+    except FileNotFoundError:
+        return {"sessions": []}
+    except (OSError, ValueError) as e:
+        err = str(e)
+    if strict:
+        raise RegistryError(f"{p} is unreadable ({err}); fix or remove it before changing sessions")
     return {"sessions": []}
+
+
+def _load():
+    """Readers degrade to an empty registry."""
+    return _read(False)
 
 
 def _save(d):
     p = paths.sessions_path()
-    tmp = p + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=2)
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(prefix="sessions.", suffix=".tmp", dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@contextlib.contextmanager
+def _edit():
+    """Locked load-modify-save; writers never start from an unparseable file."""
+    with open(os.path.join(paths.state_dir(), "sessions.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        d = _read(True)
+        yield d
+        _save(d)
 
 
 def all_sessions():
@@ -43,39 +78,36 @@ def get(name):
 
 
 def register(rec):
-    d = _load()
-    old = next((s for s in d["sessions"] if s["name"] == rec["name"]), None)
-    new = dict(DEFAULTS, **rec)
-    new["env"] = dict(new["env"] or {})
-    new["session_id"] = (old or {}).get("session_id") or rec.get("session_id") or str(uuid.uuid4())
-    d["sessions"] = [s for s in d["sessions"] if s["name"] != rec["name"]] + [new]
-    _save(d)
+    with _edit() as d:
+        old = next((s for s in d["sessions"] if s["name"] == rec["name"]), None)
+        # keep what the caller does not manage (e.g. `paused_by`), so a set-model during a pause still resumes
+        new = {**{k: v for k, v in (old or {}).items() if k not in DEFAULTS}, **DEFAULTS, **rec}
+        new["env"] = dict(new["env"] or {})
+        new["session_id"] = (old or {}).get("session_id") or rec.get("session_id") or str(uuid.uuid4())
+        d["sessions"] = [s for s in d["sessions"] if s["name"] != rec["name"]] + [new]
     return new
 
 
 def unregister(name):
-    d = _load()
-    d["sessions"] = [s for s in d["sessions"] if s["name"] != name]
-    _save(d)
+    with _edit() as d:
+        d["sessions"] = [s for s in d["sessions"] if s["name"] != name]
 
 
 def set_enabled(name, on):
-    d = _load()
-    for s in d["sessions"]:
-        if s["name"] == name:
-            s["enabled"] = bool(on)
-    _save(d)
+    with _edit() as d:
+        for s in d["sessions"]:
+            if s["name"] == name:
+                s["enabled"] = bool(on)
 
 
 def update(name, fields=None, remove=()):
     """Set or remove fields of one record (e.g. `paused_by`)."""
-    d = _load()
-    for s in d["sessions"]:
-        if s["name"] == name:
-            s.update(fields or {})
-            for key in remove:
-                s.pop(key, None)
-    _save(d)
+    with _edit() as d:
+        for s in d["sessions"]:
+            if s["name"] == name:
+                s.update(fields or {})
+                for key in remove:
+                    s.pop(key, None)
 
 
 def has_transcript(rec):
