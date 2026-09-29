@@ -14,4 +14,4 @@ tracks:
     branch: demo-core
     brief: briefs/core.md
     stopAfter: "Task 1"
-  cli: { branch: demo-cli, brief: briefs/cli.md, after: [core] }
+  cli: { branch: demo-cli, brief: briefs/cli.md, after: [core], stopAfter: "Task 2" }

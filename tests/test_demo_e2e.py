@@ -83,6 +83,9 @@ class DemoE2E(FleetTestCase):
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, name + ".txt"), "w") as f:
                 f.write("$ " + self.cmds[name] + "\n" + text)
+        else:
+            with open(os.path.join(DEMO, "screens", name + ".txt")) as f:
+                self.assertEqual("$ " + self.cmds[name] + "\n" + text, f.read(), name)
 
     def run_cmd(self, name, *cmd, code=0):
         if not hasattr(self, "cmds"):
@@ -111,6 +114,17 @@ class DemoE2E(FleetTestCase):
         t = time.time() - 5 * 60
         os.utime(f, (t, t))
 
+    def test_readme_embeds_the_screens(self):
+        with open(os.path.join(DEMO, "README.md")) as f:
+            blocks = re.findall(r"(?ms)^```console\n(.*?)^```$", f.read())
+        d = os.path.join(DEMO, "screens")
+        names = sorted(n for n in os.listdir(d) if n.endswith(".txt"))
+        self.assertEqual(names, ["launch-1.txt", "launch-2.txt", "status-1.txt", "status-2.txt",
+                                 "tick-dry.txt", "verify.txt"])
+        for n in names:
+            with open(os.path.join(d, n)) as f:
+                self.assertIn(f.read(), blocks, n + " is not embedded in README.md as is")
+
     # -- the demo files
     def test_demo_files_and_plan(self):
         for rel in ("README.md", "spec.md", "fleet.yaml", "briefs/core.md", "briefs/cli.md",
@@ -122,6 +136,8 @@ class DemoE2E(FleetTestCase):
         self.assertEqual(list(y["tracks"]), ["core", "cli"])
         self.assertEqual(y["tracks"]["cli"]["after"], ["core"])
         self.assertNotIn("after", y["tracks"]["core"])
+        self.assertEqual(y["tracks"]["core"]["stopAfter"], "Task 1")
+        self.assertEqual(y["tracks"]["cli"]["stopAfter"], "Task 2")
         for t in ("core", "cli"):
             self.assertEqual(y["tracks"][t]["brief"], "briefs/%s.md" % t)
 
@@ -136,15 +152,16 @@ class DemoE2E(FleetTestCase):
         wts = self.g.worktrees()
         self.assertIn(os.path.join(self.repo, ".claude", "worktrees", "core"), wts)
         self.assertNotIn(os.path.join(self.repo, ".claude", "worktrees", "cli"), wts)
-        time.sleep(0.3)
 
-        # 2. status
+        # 2. status (once the stub session shows its prompt, so the state is stable)
+        self.assertTrue(wait_for(lambda: re.search(r"(?m)^core\s+idle", self.fleet.run(["fleet", "status"]).stdout)))
         r = self.run_cmd("status-1", "fleet", "status")
         self.assertRegex(r.stdout, r"(?m)^\s*core\s+\S+.*")
         self.assertRegex(r.stdout, r"(?m)^\s*cli\s+waiting\b.*after: core")
 
         # 3. a first tick records the (empty) PR list; then core finishes and opens PR #1
-        self.fleet.run(["fleet-tick"])
+        r = self.fleet.run(["fleet-tick"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.finish_core()
         self.gh(json.dumps([PR]))
         r = self.run_cmd("tick-dry", "fleet-tick", "--dry-run")
