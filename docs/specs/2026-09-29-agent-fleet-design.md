@@ -87,6 +87,7 @@ agent-fleet/
 | `fleet pause / resume` | 3 | Stop all sessions and push, or bring them back. |
 | `fleet push` | 3 | Push every track's work to GitHub now, sessions keep running. |
 | `fleet adopt <project> <track> --session-id <uuid> --cwd <dir> --tmux-target <session:window>` | 3 | Register a session that already runs in another tmux window without starting, restarting or renaming anything; observe-only until `--live` (then events flow; `--restart` opts in to relaunch); `--remove` un-adopts. |
+| `fleet investigate <project> "<question>"` | 3 | One-off read-only investigator (kind `investigator`, model `models.investigator`, default opus) in its own window on a throwaway worktree of `origin/<base>`; writes `~/fleet/governor/reports/<date>-<slug>.md`; the tick reports it to the governor (5-line summary) and cleans it up. At most one at a time; `--status`, `--stop`. |
 | `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | 3 | Edit that track's model in `fleet.yaml` and restart the track (same conversation). Aliases only. |
 
 ```console

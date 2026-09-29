@@ -120,6 +120,34 @@ in one throwaway copy, reports conflicts and duplicate definitions between them 
 the same table created twice), runs the checks and cleans up. With fewer than two PRs it
 prints `nothing to combine`. The governor runs it before recommending which of several
 ready PRs to merge first. It never merges.
+## The investigator
+
+When a question needs more digging than the governor's helpers give (why did something happen,
+what is the right fix across tracks, a design choice), the governor may start a one-off
+investigator: `fleet investigate myapp "why does the cache return stale rows for tenant b?"`.
+
+- It is a session of kind `investigator`, named `myapp/investigate`, in its own window, with its
+  own throwaway worktree of `origin/<base>` as its folder (deleted when it ends). Its model is
+  `models.investigator` (default `opus`, set in `config.yaml` or a project's `defaults.models`);
+  effort is unset unless `effort.investigator` says otherwise.
+- It is read-only: the brief tells it to read code, transcripts and commit history, run tests only
+  in its throwaway worktree, and never edit a track, push, merge, or touch `fleet.yaml`, the
+  registry or the config. It runs in `auto` permission mode, the only mode fleet launches sessions
+  with, so the brief and its folder do the confining; the report is the only file it should write.
+- Its last step is a report in `~/fleet/governor/reports/<date>-<slug>.md` with `## Summary` (at
+  most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`, then it says `DONE`.
+- `fleet-tick` (no AI) notices the report and tells the governor `myapp: investigation done:
+  <path> — <summary lines joined by " / ">`; the governor passes the summary to you. Then the
+  investigator is unregistered, its window killed and its worktree removed. If it dies without a
+  report, or runs over 60 minutes, the event says so (`investigation ended without a report`,
+  `investigation timed out after 60 min without a report`) and the same cleanup runs. The
+  supervisor never restarts it.
+- Limits: one at a time across all projects (a second `fleet investigate` exits 1 with
+  `an investigation is already running: <question>`); `fleet investigate --status` and `--stop`
+  show or end it. The governor asks you before starting one unless you allowed it:
+  `authority: { ask_before: [investigate] }` in `config.yaml` (or a project's `defaults.authority`)
+  makes that a standing rule; it is not in the default list.
+- `fleet pause` (and the usage guard) end a running investigation without a report.
 
 ## Models
 

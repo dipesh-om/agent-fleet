@@ -53,6 +53,14 @@ class DocsTests(unittest.TestCase):
         for w in ("models", "sonnet", "opus", "reviewer", "defaults.models", "effort", "set-model"):
             self.assertIn(w, t)
 
+    def test_investigate_documented(self):
+        for path in ("README.md", "docs/specs/2026-09-29-agent-fleet-design.md"):
+            self.assertRegex(read(path), r"\|\s*`fleet investigate")
+        t = read("docs/concepts.md")
+        for w in ("The investigator", "models.investigator", "reports/", "read-only", "one at a time",
+                  "ask_before", "investigate", "throwaway", "## Summary"):
+            self.assertIn(w, t)
+
     def test_readme_lists_set_model(self):
         self.assertRegex(read("README.md"), r"\|\s*`fleet set-model")
 
