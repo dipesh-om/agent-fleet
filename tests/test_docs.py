@@ -120,6 +120,22 @@ class DocsTests(unittest.TestCase):
         self.assertNotIn("fleet plan docs/spec.md", r)
         self.assertIn("(examples/demo/README.md)", r)
 
+    def test_yes_flag_is_stated_plainly(self):
+        for rel in ("README.md", "docs/setup-local.md"):
+            t = read(rel)
+            self.assertRegex(t, r"(?is)--yes.{0,300}sudo", rel)
+            self.assertRegex(t, r"(?is)--yes.{0,400}curl \| bash", rel)
+
+    def test_real_session_checklist(self):
+        t = read("docs/setup-local.md")
+        self.assertIn("Before trusting it", t)
+        sec = t.split("Before trusting it", 1)[1]
+        for w in ("placeholder", "dialog", "transcript", "comm", "--permission-mode auto", "/clear"):
+            self.assertIn(w, sec, w)
+
+    def test_superpowers_dir_ignored(self):
+        self.assertIn(".superpowers/", read(".gitignore").splitlines())
+
     def test_cli_set_model_text(self):
         with open(os.path.join(REPO, "lib/fleetlib/cli.py"), encoding="utf-8") as f:
             self.assertNotIn("model or effort", f.read())

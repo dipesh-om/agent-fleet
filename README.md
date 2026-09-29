@@ -42,6 +42,11 @@ downloads software. It checks `claude auth status` and `gh auth status` and
 tells you what to run if you are logged out; fleet never reads credentials.
 Add `~/.local/bin` to your `PATH` if the installer says so.
 
+`fleet setup --yes` answers every question with yes, including the `sudo`
+steps and the Claude Code installer, which is downloaded and run as
+`curl | bash`. Use it only on a machine where you are happy with both;
+without `--yes` each step asks first.
+
 A ready-made sample project lives in [examples/demo/](examples/demo/README.md): a small repository with a
 `fleet.yaml` and briefs you can read before trusting the tool with real work.
 
