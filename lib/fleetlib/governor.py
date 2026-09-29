@@ -17,6 +17,18 @@ def _header():
         return DEFAULT_HEADER
 
 
+RULES_HEADING = "## Human rules (read first)"
+
+
+def rules_block(cfg) -> str:
+    """The standing human rules (config authority) as a markdown block for the top of state.md."""
+    a = config.authority_for(cfg)
+    ask = ", ".join(a["ask_before"]) or "(nothing listed)"
+    return (f"{RULES_HEADING}\n"
+            f"- ask before: {ask}\n"
+            f"- may merge PRs: {'yes' if a['may_merge'] else 'no'} (only the human merges)\n\n")
+
+
 def ensure_governor(cfg) -> str:
     """Register the governor if it is missing, make sure its files exist, enable it and sync."""
     gdir = paths.governor_dir()
@@ -24,7 +36,8 @@ def ensure_governor(cfg) -> str:
     state = os.path.join(gdir, "state.md")
     if not os.path.exists(state):
         with open(state, "w") as f:
-            f.write(_header())
+            head = _header()  # only when created: an existing state.md is the governor's
+            f.write(head if RULES_HEADING in head else rules_block(cfg) + head)
     if supervisor.get(NAME) is None:
         supervisor.register({
             "name": NAME, "cwd": gdir, "rc": NAME,

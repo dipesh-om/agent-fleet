@@ -16,7 +16,13 @@ DEFAULTS = {
     "effort": {"governor": "medium"},
     "compactAt": 50,
     "projects": "~/fleet",
+    "authority": {"ask_before": ["rebase", "launch", "restart", "set_model"], "may_merge": False},
 }
+
+# Actions the governor may be told to ask the human about first. Merging is not one of them:
+# nothing in agent-fleet merges a PR, and may_merge only records whether the human allowed it.
+AUTHORITY_ACTIONS = ("rebase", "launch", "restart", "set_model", "stop", "push")
+AUTHORITY_KEYS = ("ask_before", "may_merge")
 
 DEFAULT_FILE = """\
 # agent-fleet configuration. Every key is optional; these are the defaults.
@@ -29,6 +35,9 @@ models: { controller: sonnet, subagents: sonnet, reviewer: opus, governor: sonne
 # Optional reasoning effort per role (low, medium, high, xhigh, max);
 # a role left out uses Claude Code's own default.
 effort: { governor: medium }
+# Standing rules for the governor: what it asks you before doing (rebase, launch, restart,
+# set_model, stop, push). may_merge stays false: only you merge PRs.
+authority: { ask_before: [rebase, launch, restart, set_model], may_merge: false }
 compactAt: 50            # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE for every session
 projects: ~/fleet        # one folder per project, each with fleet.yaml
 """
@@ -61,6 +70,33 @@ def check_effort(value, key):
     return value
 
 
+def check_authority(value, key="authority"):
+    """A validated copy of an authority mapping (ask_before: list of actions, may_merge: bool)."""
+    import difflib
+    if not isinstance(value, dict):
+        raise ConfigError(f"{key}: expected a mapping")
+    out = {}
+    for k, v in value.items():
+        if k not in AUTHORITY_KEYS:
+            near = difflib.get_close_matches(str(k), AUTHORITY_KEYS, n=1, cutoff=0.6)
+            hint = f" (did you mean '{near[0]}'?)" if near else f" (allowed: {', '.join(AUTHORITY_KEYS)})"
+            raise ConfigError(f"{key}.{k}: unknown key{hint}")
+        if k == "may_merge":
+            if not isinstance(v, bool):
+                raise ConfigError(f"{key}.may_merge: expected true or false, got {v!r}")
+            out[k] = v
+        else:
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise ConfigError(f"{key}.ask_before: expected a list of actions ({', '.join(AUTHORITY_ACTIONS)})")
+            for x in v:
+                if x not in AUTHORITY_ACTIONS:
+                    near = difflib.get_close_matches(x, AUTHORITY_ACTIONS, n=1, cutoff=0.6)
+                    hint = f" (did you mean '{near[0]}'?)" if near else f" (allowed: {', '.join(AUTHORITY_ACTIONS)})"
+                    raise ConfigError(f"{key}.ask_before: unknown action '{x}'{hint}")
+            out[k] = list(v)
+    return out
+
+
 def _expand(p):
     if p == "~" or p.startswith("~/"):
         p = paths.home() + p[1:]
@@ -90,6 +126,7 @@ def load_config() -> dict:
         check_model(m, f"models.{role}")
     for role, e in cfg["effort"].items():
         check_effort(e, f"effort.{role}")
+    check_authority(cfg["authority"], "authority")
     cfg["projects"] = _expand(str(cfg["projects"]))
     return cfg
 
@@ -113,6 +150,15 @@ def effort_for(cfg, role, project_effort=None, track_value=None):
         return check_effort(project_effort[role], f"defaults.effort.{role}")
     e = (cfg.get("effort") or {}).get(role)
     return check_effort(e, f"effort.{role}") if e else None
+
+
+def authority_for(cfg, project_authority=None) -> dict:
+    """Standing human rules: project defaults.authority over config authority (a fresh dict)."""
+    out = {"ask_before": list(DEFAULTS["authority"]["ask_before"]), "may_merge": False}
+    out.update(check_authority(cfg.get("authority") or {}, "authority"))
+    out.update(check_authority(project_authority or {}, "defaults.authority"))
+    out["ask_before"] = list(out["ask_before"])
+    return out
 
 
 def write_default_config() -> bool:

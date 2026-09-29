@@ -12,6 +12,7 @@ defaults:
   compactAt: 50
   # plan: docs/plans                  # optional default plan for "tasks n/m": a file, or a folder (the track's
   #                                   # track-<letter>-<track>.md is picked); relative to the track worktree
+  # authority: { ask_before: [rebase, launch, restart, set_model], may_merge: false }  # standing rules for the governor; overrides config.yaml
 tracks:
   api:
     branch: v3-api

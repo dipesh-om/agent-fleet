@@ -11,7 +11,7 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 TRACK_KEYS = ("branch", "brief", "after", "setup", "stopAfter", "mode", "model", "subagents",
               "reviewer", "effort", "compactAt", "plan")
 TOP_KEYS = ("repo", "base", "checks", "mergeOrder", "forbidden", "notes", "defaults", "tracks")
-DEFAULTS_KEYS = ("mode", "models", "effort", "compactAt", "plan")
+DEFAULTS_KEYS = ("mode", "models", "effort", "compactAt", "plan", "authority")
 
 
 class ProjectError(Exception):
@@ -57,6 +57,7 @@ class Project:
     forbidden: list
     notes: list
     tracks: dict = field(default_factory=dict)
+    authority: dict = None  # defaults.authority as written (None when absent)
 
 
 def _check_keys(mapping, allowed, where):
@@ -144,6 +145,13 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     for role, v in deffort.items():
         _wrap(f"defaults.effort.{role}", config.check_effort, v, f"defaults.effort.{role}")
 
+    authority = None
+    if defaults.get("authority") is not None:
+        try:
+            authority = config.check_authority(defaults["authority"], "defaults.authority")
+        except config.ConfigError as e:
+            raise ProjectError(str(e))
+
     raw_tracks = data["tracks"]
     if not isinstance(raw_tracks, dict):
         raise ProjectError("tracks: expected a mapping of track name to settings")
@@ -203,7 +211,8 @@ def load_project(name_or_path: str, cfg=None) -> Project:
 
     p = Project(name=name, dir=pdir, repo=repo, base=base, checks=_list(data, "checks"),
                 merge_order=merge_order, forbidden=_list(data, "forbidden"),
-                notes=_list(data, "notes"), tracks=tracks)
+                notes=_list(data, "notes"), tracks=tracks,
+                authority=authority)
     launch_order(p)  # raises on a cycle
     return p
 
