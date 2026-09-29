@@ -27,7 +27,7 @@ KEY = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
 DASH = "-" * 5
 
 
-class VerifyTests(FleetTestCase):
+class VerifyBase(FleetTestCase):
     def setUp(self):
         super().setUp()
         os.environ.update(IDENT)
@@ -89,6 +89,8 @@ class VerifyTests(FleetTestCase):
         self.assertNoTempLeft()
         return r
 
+
+class VerifyTests(VerifyBase):
     def test_clean_pr_passes(self):
         self.project()
         self.pr(7, "base-api", ("feature.txt", "x\n"))

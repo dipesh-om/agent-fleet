@@ -154,3 +154,40 @@ def user_texts_since(path, offset) -> list:
         if isinstance(rec, dict):
             out.extend(_texts(rec))
     return out
+
+
+def records(path):
+    """Every parseable record of a transcript, in file order. Never raises; [] when unreadable."""
+    out = []
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    out.append(rec)
+    except OSError:
+        return []
+    return out
+
+
+def session_files(cwd, sid=None) -> list:
+    """Transcript files of a working directory, oldest first: every session ever run there.
+
+    The pinned session's file is always included when it exists.
+    """
+    d = paths.claude_project_dir(cwd)
+    found = glob.glob(os.path.join(d, "*.jsonl"))
+    if sid:
+        cur = path_for(cwd, sid)
+        if os.path.exists(cur) and cur not in found:
+            found.append(cur)
+
+    def mtime(p):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            return 0
+    return sorted(found, key=mtime)

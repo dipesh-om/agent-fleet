@@ -14,7 +14,7 @@ import signal
 import subprocess
 from dataclasses import dataclass
 
-from . import paths, quality, secrets
+from . import paths, process, quality, secrets, supervisor, transcript
 
 CHECK_TIMEOUT = 20 * 60
 DIFF_TIMEOUT = 60
@@ -34,6 +34,7 @@ class Step:
     name: str
     ok: bool
     detail: str = ""
+    note: str = ""  # an extra plain line printed after the step when it fails (the process hold)
 
 
 def _git(cwd, *args, timeout=None):
@@ -223,6 +224,42 @@ def _fetch(p, pr, pr_ref, base_ref, steps, track=None):
     return sha
 
 
+def _branch_time(wt, base_ref, sha):
+    """Commit time (epoch seconds) of the merge-base of base and the PR head; None when unknown."""
+    mb = _git(wt, "merge-base", base_ref, sha)
+    if mb.returncode != 0 or not mb.stdout.strip():
+        return None
+    t = _git(wt, "show", "-s", "--format=%ct", mb.stdout.strip())
+    try:
+        return float(t.stdout.strip()) if t.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def _process_step(p, track, wt, base_ref, sha):
+    """The `process` step: safety refusals in the track's transcripts since the PR branched."""
+    try:
+        track = track or (matching_tracks(p, sha) or [None])[0]
+        cwds = []
+        if track:
+            try:
+                rec = supervisor.get(f"{p.name}/{track}")
+            except Exception:
+                rec = None
+            if rec and rec.get("cwd"):
+                cwds.append((rec["cwd"], rec.get("session_id")))
+            from .project import worktree_path
+            cwds.append((worktree_path(p, track), None))
+        files = []
+        for cwd, sid in cwds:
+            files += [f for f in transcript.session_files(cwd, sid) if f not in files]
+        res = process.check(files, _branch_time(wt, base_ref, sha))
+        ok, text = process.line(res)
+        return Step("process", ok, _redact(text), process.hold_note(res) if not ok else "")
+    except Exception as e:  # the check could not run: a failure, never a silent pass
+        return Step("process", False, f"could not check ({type(e).__name__})")
+
+
 def _steps(p, pr, steps, track=None):
     repo = p.repo
     tag = f"{pr}-{os.getpid()}"
@@ -270,6 +307,7 @@ def _steps(p, pr, steps, track=None):
             if merged:
                 hits, err = _scan(wt, span)
                 steps.append(Step("secrets", not hits and not err, err or "\n".join(hits)))
+            steps.append(_process_step(p, track, wt, base_ref, sha))
         finally:
             _git(repo, "worktree", "remove", "--force", wt)
             shutil.rmtree(tmp, ignore_errors=True)
@@ -300,6 +338,11 @@ def render(steps) -> list:
                 files = [f"✓ files ({len(s.detail.splitlines())})"] + ["  " + f for f in s.detail.splitlines()]
             else:
                 files = [f"✗ files — {s.detail}"]
+            continue
+        if s.name == "process":
+            lines.append(f"{'✓' if s.ok else '✗'} process — {s.detail}")
+            if s.note:
+                lines.append(_redact(s.note))
             continue
         lines.append(f"{'✓' if s.ok else '✗'} {s.name}")
         if not s.ok and s.detail:
