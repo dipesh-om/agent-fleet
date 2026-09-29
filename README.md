@@ -140,7 +140,9 @@ Illustrated pages: [how the fleet runs](docs/learn/how-the-fleet-runs.html),
 
 ## Notes and caveats
 
-- fleet never merges, and never force-pushes `base` or `main`.
+- fleet never merges, and never force-pushes `base` or `main`. When you merge, use a noreply identity
+  so your personal email stays out of a public history; see
+  [docs/setup-local.md](docs/setup-local.md#merging-pull-requests-with-a-noreply-identity).
 - It leans on Claude Code internals (the `~/.claude/projects` layout).
 - While a Remote Control session is connected, its transcript is stored on
   Anthropic's servers to sync across devices. Execution stays local.

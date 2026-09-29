@@ -81,8 +81,40 @@ def read_text(path):
         return fh.read()
 
 
-def _git(*args):
-    return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True)
+def _git(*args, repo=None):
+    return subprocess.run(["git", "-C", repo or REPO, *args], capture_output=True, text=True)
+
+
+def commit_range(repo):
+    """Log arguments for the commits to check: those not reachable from main.
+
+    The base is origin/main, else a local main. Anything already on main (an old merge commit
+    with a personal address, say) is history the maintainer owns and is never flagged. With
+    neither branch every commit is checked, and a note says so."""
+    for base in ("origin/main", "main"):
+        if _git("rev-parse", "--verify", "-q", base + "^{commit}", repo=repo).returncode == 0:
+            return ["HEAD", "--not", base]
+    print("leak_check: no origin/main or main to compare with; checking every commit", file=sys.stderr)
+    return ["HEAD"]
+
+
+def commit_findings(repo, deny):
+    """Personal identities and leaks in the messages of the commits not yet on main."""
+    findings = []
+    rng = commit_range(repo)
+    for line in _git("log", "--format=%h %ae %ce", *rng, repo=repo).stdout.splitlines():
+        sha, *emails = line.split(" ")
+        for e in emails:
+            findings.extend("commit %s: %s" % (sha, f) for f in identity_findings(e))
+    log = _git("log", "--format=%H%n%B%x00", *rng, repo=repo).stdout
+    for entry in log.split("\x00"):
+        entry = entry.lstrip("\n")
+        if not entry:
+            continue
+        sha, _, body = entry.partition("\n")
+        for i, text in enumerate(body.splitlines(), 1):
+            findings.extend("commit %s:%d: %s" % (sha[:7], i, f) for f in scan_text(text, deny))
+    return findings
 
 
 def _deny_list():
@@ -112,19 +144,7 @@ def main(argv):
         scan(path, text)
     branches = _git("for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes").stdout.split()
     findings.extend(scan_names(branches, deny))
-    has_origin = _git("rev-parse", "--verify", "-q", "origin/main").returncode == 0
-    rng = ["origin/main..HEAD"] if has_origin else ["HEAD"]
-    for line in _git("log", "--format=%h %ae %ce", *rng).stdout.splitlines():
-        sha, *emails = line.split(" ")
-        for e in emails:
-            findings.extend("commit %s: %s" % (sha, f) for f in identity_findings(e))
-    log = _git("log", "--format=%H%n%B%x00", *rng).stdout
-    for entry in log.split("\x00"):
-        entry = entry.lstrip("\n")
-        if not entry:
-            continue
-        sha, _, body = entry.partition("\n")
-        scan("commit " + sha[:7], body)
+    findings.extend(commit_findings(REPO, deny))
     for f in findings:
         print(f, file=sys.stderr)
     return 1 if findings else 0

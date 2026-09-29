@@ -53,3 +53,22 @@ unattended:
 
 If one of these differs, the affected detector or nudge fails safe (does nothing),
 but nothing will tell you it is not working.
+
+## Merging pull requests with a noreply identity
+
+fleet never merges: you do. Merge with a noreply identity so your personal address does
+not become part of a public repository's history (a merge commit records it for good).
+
+- On GitHub, turn on "Keep my email addresses private" and "Block command line pushes
+  that expose my email" in Settings > Emails. Web merges then use your noreply address.
+- Locally, set the address before you merge or commit:
+
+  ```console
+  $ git config user.email "<id>+<name>@users.noreply.github.com"
+  ```
+
+  (`<id>` and `<name>` are on the Settings > Emails page.)
+
+`tests/leak_check.py` flags any commit that is not yet on `origin/main` (else `main`) and
+has an author or committer address without `noreply`. Commits already on main are not
+re-checked; without either branch it checks every commit and says so.

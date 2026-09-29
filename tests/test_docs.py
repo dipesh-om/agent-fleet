@@ -213,3 +213,13 @@ class LearnPagesLinkedTests(unittest.TestCase):
             self.assertIn("learn/" + page + ".html", read("README.md"), page)
             self.assertIn("learn/" + page + ".html", read("docs/concepts.md"), page)
 
+
+
+class MergeIdentityDocsTests(unittest.TestCase):
+    def test_merge_with_a_noreply_identity_is_documented(self):
+        t = read("docs/setup-local.md")
+        self.assertIn("## Merging pull requests with a noreply identity", t)
+        self.assertIn("Keep my email addresses private", t)
+        self.assertIn("git config user.email", t)
+        self.assertIn("users.noreply.github.com", t)
+        self.assertIn("noreply identity", read("README.md"))
