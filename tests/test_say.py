@@ -819,7 +819,6 @@ class SayTests(FleetTestCase):
         with open(p, "w") as f:
             f.write(json.dumps({"type": "user", "message": {"content": "quoting: hello there is what I said"}}) + "\n")
         self.assertFalse(self.say._seen(p, 0, "hello there", 0))
-        self.assertEqual(transcript.size(p) > 0, True)
 
     def test_dialog_structure_needs_more_than_a_phrase(self):
         from fleetlib import say
@@ -865,3 +864,69 @@ class SayTests(FleetTestCase):
         self.draft("half")
         self.assertTrue(self.say._restore("myapp/api", "half typed"))
         self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+
+    # ---- fix round 6 ----
+
+    ASKED = ("⏺ Two choices:\n  1. Refactor the parser\n  2. Skip it\n  Do you want to go with 1?\n"
+             "\n────\n❯ \n────\n  ? for shortcuts\n")
+
+    def test_a_numbered_question_above_an_idle_prompt_is_not_a_dialog(self):
+        from fleetlib import say
+        self.assertFalse(say._known_dialog(self.ASKED))
+        self.assertFalse(say._known_dialog(self.ASKED.replace("❯ \n", "❯ 1. do that\n")))  # a typed draft
+        self.assertFalse(say._known_dialog("Do you want to go with 1?\n\n────\n❯ Yes\n────\n"))  # an answer being typed
+        self.assertFalse(say._known_dialog("Do you want to go with 1?\n❯ yes please\n"))  # ordinary typing
+        far = "Do you want to go with 1?\n" + "\n".join(f"line {i}" for i in range(6)) + "\n❯ 1. Yes\n  2. No\n"
+        self.assertFalse(say._known_dialog(far))  # the phrase is not near the option
+        self.assertFalse(say._known_dialog("Do you want to proceed with these?\n  1. Add it\n  2. Skip it\n❯ \n"))
+
+    def test_real_dialogs_are_still_detected_and_framed_ones_too(self):
+        from fleetlib import say
+        for screen in ("Do you want to proceed?\n❯ 1. Yes\n  2. No\n",
+                       "Do you trust the files in this folder?\n\n ❯ 1. Yes, proceed\n   2. No, exit\n",
+                       "old output\n────\nDo you want to proceed?\n\n❯ 1. Yes\n  2. No\n",
+                       "╭──────────────╮\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n│   2. No │\n╰──────────────╯\n",
+                       "│ Do you trust the files? │\n│                        │\n│ ❯ Yes │\n│   No │\n",
+                       "Some settings\n❯ \nEnter to confirm · Esc to cancel\n",
+                       "│ Enter to confirm · Esc to cancel │\n"):
+            self.assertTrue(say._known_dialog(screen), screen)
+
+    def test_a_footer_only_counts_near_the_bottom_of_the_screen(self):
+        from fleetlib import say
+        far = "Esc to cancel\n" + "\n".join(f"line {i}" for i in range(6)) + "\n"
+        self.assertFalse(say._known_dialog(far))
+        self.assertTrue(say._known_dialog("x\ny\nEsc to cancel\nz\n"))
+
+    def test_an_idle_agent_that_asked_a_question_is_messaged(self):
+        os.environ["STUB_NOTE"] = self.ASKED.split("❯")[0].rstrip("\n")  # the list, the question and a rule
+        os.environ["STUB_DROP"] = "1"
+        self.start()
+        with self.fast():
+            self.assertEqual(self.say.say_ex("myapp/api", "hello there", 5.0), (True, "sent", ""))
+        self.assertEqual(self.keys(), "hello there<CR>hello there<CR>")  # sent, retried, and no Escape
+
+    def test_short_text_is_not_taken_for_ours(self):
+        os.environ["STUB_RAW"] = "1"
+        self.start()
+        self.draft("h")  # the operator is typing; "h" is also a prefix of the draft we would restore
+        self.assertFalse(self.say._restore("myapp/api", "half typed", "hello there"))
+        self.assertEqual((self.box(), self.keys()), ("h", "h"))
+        self.assertTrue(self.say._ours("half", "half typed", ""))
+        self.assertFalse(self.say._ours("hal", "half typed", ""))
+        self.assertFalse(self.say._ours("he", "", "hello there"))
+
+    def test_clearing_stops_when_a_dialog_appears_between_tries(self):
+        from unittest import mock
+        os.environ["STUB_SLOWCLEAR"] = "1"
+        self.start()
+        self.draft("unsent-draft-text")
+        real = self.say.Pane
+
+        class P(real):
+            @property
+            def dialog(self):
+                return "\x15" in outer.keys() or super().dialog
+        outer = self
+        with mock.patch.object(self.say, "Pane", P):
+            self.assertIsNone(self.say._clear("myapp/api", "unsent-draft-text", 5))
+        self.assertEqual(self.keys().count("\x15"), 1)

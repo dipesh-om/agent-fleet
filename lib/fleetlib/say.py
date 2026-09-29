@@ -85,7 +85,11 @@ SETTLE = 2.0          # extra look for a late arrival before retyping
 # line. A dialog footer ("Enter to confirm", "Esc to cancel") on a line of its own also counts.
 KNOWN_DIALOGS = ("do you trust", "trust this folder", "trust the files", "do you want to",
                  "help improve claude", "how is claude doing")
-_SELECTED = re.compile(r"^❯\s*(?:\d+[.)]\s|yes\b|no\b)", re.I)
+_SELECTED = re.compile(r"^❯\s*(?:\d+[.)]\s|yes\b|no\b)", re.I)  # the highlighted option of a dialog
+_OTHER_OPTION = re.compile(r"^(?:\d+[.)]\s|yes\b|no\b)", re.I)
+_SIDES = re.compile(r"^[│┃|\s]+|[│┃|\s]+$")  # a dialog drawn inside a frame
+_RULE = re.compile(r"^[─━═╭╮╰╯┌┐└┘╌\-_=]{3,}$")  # a horizontal rule or frame edge
+MIN_OWN = 4  # shorter box text is never assumed to be a piece of ours
 _FOOTER = re.compile(r"^(?:enter to confirm|esc to cancel|press enter to continue)\b", re.I)
 PREFIX = "Message from the governor: "
 SPECIAL = ("/", "!", "#", "?", "@")
@@ -214,7 +218,7 @@ class Pane:
 
     def __init__(self, name):
         self.name = name
-        raw = tmux.capture(name, escapes=True)
+        raw = tmux.capture(name, lines=0, escapes=True)  # the visible screen, captured once
         self.plain = _ANSI.sub("", raw)
         self.lines = self.plain.splitlines()
         raws = raw.splitlines()
@@ -248,8 +252,7 @@ class Pane:
     @property
     def dialog(self):
         """No prompt line, a selection option, or a known dialog on the visible screen: never type into it."""
-        return (self.idx is None or _is_menu(self.lines, self.idx)
-                or _known_dialog(tmux.capture(self.name, lines=0)))
+        return (self.idx is None or _is_menu(self.lines, self.idx) or _known_dialog(self.plain))
 
     @property
     def unsafe(self):
@@ -291,7 +294,9 @@ def _clear(name, box, tries, budget=None):
         if tmux.send_keys(name, "C-u").returncode != 0:
             return None
         p = _wait_change(name, prev)
-        if p.idx is not None and p.empty and not p.cont:
+        if p.dialog:  # something opened between two tries: stop pressing keys
+            return None
+        if p.empty and not p.cont:
             return p
         prev = p.text
     return None
@@ -299,7 +304,7 @@ def _clear(name, box, tries, budget=None):
 
 def _ours(text, draft, sent):
     """Is `text` (what the box shows) only a piece of the draft or of what we typed?"""
-    return draft.startswith(text) or bool(sent) and sent.startswith(text[:80])
+    return len(text) >= MIN_OWN and (draft.startswith(text) or bool(sent) and sent.startswith(text[:80]))
 
 
 def _restore(name, draft, sent=""):
@@ -417,12 +422,29 @@ def _seen(path, off, needle, wait):
 
 
 def _known_dialog(screen):
-    """A known dialog by structure: phrase plus option line, or a footer line of its own."""
-    lines = [l.strip() for l in screen.splitlines() if l.strip()]
-    if any(_FOOTER.match(l) for l in lines):
+    """A known dialog on this screen, by structure. Ordinary output never qualifies.
+
+    Either the highlighted option (`❯ 1. ...`, `❯ Yes`) with a known phrase in the few lines
+    above it, without a horizontal rule in between; or a footer ("Enter to confirm", "Esc to
+    cancel") within the last four non-empty lines. Frame characters `│` are ignored. A normal
+    input prompt (`❯` empty or plain text) is not a highlighted option, and a numbered list
+    in the agent's output is not one either.
+    """
+    lines = [_SIDES.sub("", l) for l in screen.rstrip().splitlines()]
+    if any(_FOOTER.match(l) for l in [l for l in lines if l][-4:]):
         return True
-    has_option = any(_SELECTED.match(l) or _OPTION.match(l) for l in lines)
-    return has_option and any(k in l.lower() for l in lines for k in KNOWN_DIALOGS)
+    for i, l in enumerate(lines):
+        if _SELECTED.match(l):
+            if not re.match(r"^❯\s*\d", l):  # "❯ Yes" alone is just typing: a menu has another option below
+                nxt = next((x for x in lines[i + 1:] if x), "")
+                if not _OTHER_OPTION.match(nxt):
+                    continue
+            for j in range(i - 1, max(-1, i - 5), -1):
+                if _RULE.match(lines[j]):
+                    break
+                if any(k in lines[j].lower() for k in KNOWN_DIALOGS):
+                    return True
+    return False
 
 
 def _retry(name, text, path, off):
@@ -436,12 +458,12 @@ def _retry(name, text, path, off):
     needle = text[:80]
     if _seen(path, off, needle, SETTLE):
         return True
-    screen = tmux.capture(name, lines=0)  # the visible screen only, not old scrollback
+    screen = Pane(name).plain
     if _known_dialog(screen) and not tmux.is_busy(screen.rstrip()):  # Escape would interrupt a working agent
         if tmux.send_keys(name, "Escape").returncode != 0:
             return False
         end = time.time() + SETTLE
-        while _known_dialog(tmux.capture(name, lines=0)) and time.time() < end:
+        while _known_dialog(Pane(name).plain) and time.time() < end:
             time.sleep(0.05)
         if _seen(path, off, needle, 0):
             return True
@@ -449,7 +471,7 @@ def _retry(name, text, path, off):
     if pane.unsafe:
         return False
     if not pane.empty:
-        if not text.startswith(pane.text[:80]) or _clear(name, pane.text, CLEAR_TRIES) is None:
+        if not _ours(pane.text, "", text) or _clear(name, pane.text, CLEAR_TRIES) is None:
             return False  # not our text, or it will not clear: leave it alone
     if tmux.send_literal(name, text).returncode != 0 or tmux.send_keys(name, "Enter").returncode != 0:
         return False
