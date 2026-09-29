@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from . import paths, project, secrets, supervisor
+from . import paths, project, secrets, supervisor, textsafe
 
 SNAP_SUFFIX = "-wip-snap"
 USAGE_EVERY = 600
@@ -48,8 +48,13 @@ def _force_push_snap(cwd, sha, ref):
 
 
 def _err(r):
+    """The last line of git's complaint as one safe line: it goes into events the governor reads, so no control
+    characters, no forged entries and no credentials embedded in a URL."""
     text = (r.stderr or r.stdout).strip().splitlines()
-    return text[-1] if text else f"exit {r.returncode}"
+    if not text:
+        return f"exit {r.returncode}"
+    line = re.sub(r"(?<=://)[^/@\s]+@", "", text[-1])
+    return textsafe.clean(line, 200)
 
 
 def _restore_or_drop(wt, path, env):

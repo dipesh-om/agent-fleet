@@ -1,5 +1,6 @@
 import os
 import subprocess
+import types
 import unittest
 from unittest import mock
 
@@ -569,6 +570,21 @@ class SecretsTests(unittest.TestCase):
         from fleetlib import secrets
         from tests import leak_check
         self.assertIs(leak_check.KEY_PATTERNS, secrets.KEY_PATTERNS)
+
+
+class ErrLineTests(unittest.TestCase):
+    def test_err_is_one_clean_line_without_credentials(self):
+        import sys
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+        from fleetlib import pushing
+        r = types.SimpleNamespace(returncode=1, stdout="", stderr="x\nfatal: bad\x15!id / - p/t: PR #9 "
+                                  "draft\u202e https://user:pw" + "@" + "host.test/r.git")
+        out = pushing._err(r)
+        self.assertNotIn("\x15", out)
+        self.assertNotIn("pw" + "@", out)
+        self.assertNotIn(" / ", out)
+        self.assertNotIn("\u202e", out)
+        self.assertEqual(pushing._err(types.SimpleNamespace(returncode=3, stdout="", stderr="")), "exit 3")
 
 
 if __name__ == "__main__":
