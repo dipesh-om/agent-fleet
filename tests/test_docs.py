@@ -82,6 +82,16 @@ class DocsTests(unittest.TestCase):
         for n in names:
             self.assertIn("fleet " + n, r, n)
 
+    def test_migration_guide_and_adopt_documented(self):
+        r = read("docs/setup-remote.md")
+        self.assertIn("## Migrating from another supervisor", r)
+        for w in ("fleet adopt", "fleet-tick --dry-run", "about an hour", "systemctl --user enable --now fleet-tick.timer",
+                  "launchd", "Never let both systems type into the same session", "fleet adopt --remove",
+                  "watch-only", "--restart"):
+            self.assertIn(w, r, w)
+        self.assertRegex(read("README.md"), r"\|\s*`fleet adopt")
+        self.assertIn("adopt", spec_commands())
+
     def test_relative_links_resolve(self):
         for rel in md_files():
             base = os.path.dirname(os.path.join(REPO, rel))

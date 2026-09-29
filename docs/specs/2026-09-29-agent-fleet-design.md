@@ -86,6 +86,7 @@ agent-fleet/
 | `fleet stop / start <track>` | 2–3 | Stop or start one track's session. |
 | `fleet pause / resume` | 3 | Stop all sessions and push, or bring them back. |
 | `fleet push` | 3 | Push every track's work to GitHub now, sessions keep running. |
+| `fleet adopt <project> <track> --session-id <uuid> --cwd <dir> --tmux-target <session:window>` | 3 | Register a session that already runs in another tmux window without starting, restarting or renaming anything; watch-only unless `--restart`; `--remove` un-adopts. |
 | `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | 3 | Edit that track's model in `fleet.yaml` and restart the track (same conversation). Aliases only. |
 
 ```console

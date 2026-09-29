@@ -66,3 +66,43 @@ Sessions are reached with Claude Code Remote Control from the Claude app or
   the machine) as a trusted device before sessions show up.
 - "Session creation failed" is usually transient; retry rather than assuming a
   limit.
+
+## Migrating from another supervisor
+
+Already have Claude Code sessions running under some other supervisor, in a tmux
+session and windows fleet did not create? Do not rename them and do not relaunch
+them. Adopt them: fleet then watches each one where it is. One tmux target is
+`<session>:<window>`, for example `main:myapp-a`.
+
+1. **Adopt each live session in dry-run.** You need its Claude session id (a
+   UUID), its working directory and its tmux window. Adopting starts, restarts,
+   renames and types nothing, and refuses if the window does not exist.
+
+   ```console
+   $ fleet adopt myapp a --session-id <uuid> --cwd ~/src/myapp-a --tmux-target main:myapp-a
+   $ fleet-tick --dry-run          # prints the events fleet would send; sends nothing
+   ```
+
+   By default an adopted session is watch-only (`--no-restart`): the supervisor
+   never relaunches it and `fleet stop`, `fleet start` and `fleet pause` skip it.
+   `--restart` is the opt-in that lets the supervisor run `claude --resume` in
+   that same window when Claude has left a bare shell there; it never creates or
+   kills the window. `--force` replaces an earlier adoption.
+2. **Compare for about an hour.** Run `fleet-tick --dry-run` now and then and set
+   its events beside what the old supervisor does for the same sessions
+   (finished, asking, stalled...). Fix the project file or the adoption if they
+   disagree.
+3. **Cut over one session at a time.** Turn the old supervisor off for that
+   session first, then let fleet take over: on Linux
+   `systemctl --user enable --now fleet-tick.timer` (macOS: the launchd agent
+   `dev.agent-fleet.tick`, as in [setup-local.md](setup-local.md)). Check
+   `fleet status` afterwards.
+
+**Never let both systems type into the same session.** Two supervisors nudging
+one window interleave their text and confuse the agent. Disable the old one for
+a session before fleet is allowed to talk to it (before the timer is enabled and
+before you use `fleet-say` on it), and keep it disabled.
+
+**Un-adopt** with `fleet adopt --remove myapp a`. It deletes the record only;
+the tmux window and the session in it are not touched. It refuses records that
+fleet started itself.

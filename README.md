@@ -64,6 +64,7 @@ A ready-made sample project lives in [examples/demo/](examples/demo/README.md): 
 | `fleet pause` | Stop all track sessions and push their work; the governor keeps running. |
 | `fleet resume` | Bring the tracks back after a pause. |
 | `fleet push [--project <p>] [track]` | Push every track's work to GitHub now; sessions keep running. |
+| `fleet adopt <project> <track> --session-id <uuid> --cwd <dir> --tmux-target <session:window> [--restart] [--force]` | Watch a session that already runs in another tmux window. Starts, renames and types nothing; watch-only unless `--restart`. `fleet adopt --remove <project> <track>` deletes the record only. See [Migrating from another supervisor](docs/setup-remote.md#migrating-from-another-supervisor). |
 | `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | Edit that track's model in `fleet.yaml`. Controller or subagents: restarts the track on the same conversation. Reviewer: rewrites the `<!-- fleet:reviewer -->` marker in the brief, does not restart, and prints a `fleet-say <project>/<track> "reviewer model is now X, re-read your brief"` line for you or the governor to run. Aliases only. |
 
 Helpers the governor uses (you can run them too):
