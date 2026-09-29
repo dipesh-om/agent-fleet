@@ -59,7 +59,7 @@ no events until `fleet govern --resume`, so use `fleet status` when asked).
 | stalled, hung, dead subagent | Say what is wrong and ask the track to redo the in-flight task, tests first, then review: `fleet-say <track> "Your Task 5 agent died (log silent 45m). Redo Task 5: tests first, then review."` Second time for the same problem: nudge again. Third time: tell the human. |
 | asking, routine | Answer from the track's brief and plan, e.g. `fleet-say --no-cap <track> "Brief says stop after Task 6: open the PR."`, and log it in `state.md`. |
 | asking, real decision | Relay it to the human (see Style) and wait. When they answer, pass the answer to EVERY affected session with `fleet-say --no-cap`. |
-| PR ready / updated | Depends on the text, see below: verify only for `draft→ready` and `new commits`. |
+| PR ready / updated | Depends on the text, see below: verify only for `draft→ready`, plain `opened` and `new commits` (not the `(draft)` variants). |
 | merged | See below. |
 | usage warning / pause | Tell the human. After a pause say what was pushed (the event lists it) and how to continue: `fleet resume`. |
 | quality | See below. |
