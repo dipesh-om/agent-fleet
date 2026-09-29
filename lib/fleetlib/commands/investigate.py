@@ -12,7 +12,10 @@ def _stop() -> int:
     if rec is None:
         print("no investigation running; nothing to stop")
         return 0
-    investigator.cleanup(rec)
+    if not investigator.stop(rec):
+        print(f"{rec['name']}: stopped, but its worktree could not be removed; the next fleet-tick retries",
+              file=sys.stderr)
+        return 1
     print(f"{rec['name']}: stopped (no report is written)")
     return 0
 

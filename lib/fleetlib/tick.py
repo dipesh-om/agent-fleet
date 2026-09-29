@@ -199,10 +199,11 @@ def _run(dry):
         lines += _step("supervisor sync", sync, []) or []
         lines += _step("usage guard", lambda: pushing.usage_guard(cfg, st, now), []) or []
 
-    live = _step("tmux windows", tmux.windows, {}) or {}
+    listed = _step("tmux windows", tmux.windows, None)  # None: the listing failed
+    live = listed or {}
     projects = _step("projects", lambda: project.list_projects(cfg), []) or []
     if not dry:  # reports and cleans up finished investigations
-        lines += _step("investigator", lambda: investigator.check(cfg, now, live), []) or []
+        lines += _step("investigator", lambda: investigator.check(cfg, now, listed), []) or []
     limit = False
     for p in projects:
         got = _step(f"{p.name} checks", lambda: _check_project(cfg, p, st, live, now, dry))

@@ -160,6 +160,8 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     tracks = {}
     for i, (tname, raw) in enumerate(raw_tracks.items()):
         tname = str(tname)
+        if tname == "investigate":
+            raise ProjectError(f"tracks.{tname}: the name 'investigate' is reserved for the investigator session")
         if not NAME_RE.fullmatch(tname):
             raise ProjectError(f"tracks.{tname}: name must match [a-z0-9][a-z0-9_-]{{0,39}}")
         if not isinstance(raw, dict):

@@ -130,24 +130,36 @@ investigator: `fleet investigate myapp "why does the cache return stale rows for
   own throwaway worktree of `origin/<base>` as its folder (deleted when it ends). Its model is
   `models.investigator` (default `opus`, set in `config.yaml` or a project's `defaults.models`);
   effort is unset unless `effort.investigator` says otherwise.
-- It is read-only: the brief tells it to read code, transcripts and commit history, run tests only
-  in its throwaway worktree, and never edit a track, push, merge, or touch `fleet.yaml`, the
-  registry or the config. It runs in `auto` permission mode, the only mode fleet launches sessions
-  with, so the brief and its folder do the confining; the report is the only file it should write.
-- Its last step is a report in `~/fleet/governor/reports/<date>-<slug>.md` with `## Summary` (at
-  most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`, then it says `DONE`.
-- `fleet-tick` (no AI) notices the report and tells the governor `myapp: investigation done:
-  <path> — <summary lines joined by " / ">`; the governor passes the summary to you. Then the
-  investigator is unregistered, its window killed and its worktree removed. If it dies without a
-  report, or runs over 60 minutes, the event says so (`investigation ended without a report`,
+- **Read-only is NOT ENFORCED.** The investigator is told to be read-only, but it runs in `auto` permission mode (the only mode
+  fleet launches sessions with) with a full shell, so nothing technical stops it from editing a
+  file or running a command. What makes misuse harder: the brief (rules first, the question quoted
+  as data below them: read code, transcripts and commit history; run tests only in its throwaway
+  worktree; never edit a track, push, merge, run `fleet`, `tmux` or a writing `gh` command, or
+  touch `fleet.yaml`, the registry or the config), its folder being a worktree of its own, an
+  environment that makes `git push` to GitHub fail and blanks `TMUX`, and it being one short
+  session. Treat a report as advice, and do not point it at a repo you would not let a new
+  teammate read.
+- Its last step is to write `.fleet-report.md` in its throwaway worktree (ignored by git) with
+  `## Summary` (at most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`, then
+  say `DONE`. The tick copies it to `~/fleet/governor/reports/<date>-<slug>.md` (the path
+  `fleet investigate` prints when it starts).
+- `fleet-tick` (no AI) notices the report (non-empty, and the session said `DONE`, or is gone, or
+  the file is a minute old) and tells the governor `myapp: investigation done: <path> — summary:
+  "line | line | line"` (the summary is at most 5 lines, so the governor can pass it to you as it
+  is). Then its window is killed, its worktree removed and it is unregistered, last, so a failed
+  step is retried on the next tick. If it dies (two ticks in a row with no Claude in its window),
+  or runs over 60 minutes, the event says so (`investigation ended without a report`,
   `investigation timed out after 60 min without a report`) and the same cleanup runs. The
   supervisor never restarts it.
 - Limits: one at a time across all projects (a second `fleet investigate` exits 1 with
-  `an investigation is already running: <question>`); `fleet investigate --status` and `--stop`
-  show or end it. The governor asks you before starting one unless you allowed it:
-  `authority: { ask_before: [investigate] }` in `config.yaml` (or a project's `defaults.authority`)
-  makes that a standing rule; it is not in the default list.
-- `fleet pause` (and the usage guard) end a running investigation without a report.
+  `an investigation is already running: <question>`); it will not start while usage is paused;
+  `fleet investigate --status` and `--stop` show or end it.
+- Asking first is the governor's rule, not a switch in the config: the governor always asks you
+  before running `fleet investigate`, unless the Human rules in its `state.md` say investigations
+  are allowed. `investigate` may be listed in `authority.ask_before` (it is accepted there), but
+  listing it does not allow anything and it is not in the default list.
+- `fleet pause` and the usage guard end a running investigation without a report and tell the
+  governor (`myapp: investigation stopped (paused) without a report`).
 
 ## Models
 

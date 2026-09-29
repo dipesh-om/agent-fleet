@@ -29,7 +29,12 @@ EXCLUDE_LINE = ".claude/worktrees/"
 
 def _exclude_worktrees(repo):
     """Keep `git add -A` in the main checkout from adding the track worktrees (idempotent)."""
-    r = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    exclude_line(repo, EXCLUDE_LINE)
+
+
+def exclude_line(repo, line):
+    """Add one line to the repo's shared info/exclude (idempotent; errors are ignored)."""
+    r =git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if r.returncode != 0:
         return
     path = os.path.join(r.stdout.strip(), "info", "exclude")
@@ -39,11 +44,11 @@ def _exclude_worktrees(repo):
                 text = f.read()
         except FileNotFoundError:
             text = ""
-        if EXCLUDE_LINE in text.splitlines():
+        if line in text.splitlines():
             return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a") as f:
-            f.write(("\n" if text and not text.endswith("\n") else "") + EXCLUDE_LINE + "\n")
+            f.write(("\n" if text and not text.endswith("\n") else "") + line + "\n")
     except OSError:
         pass
 

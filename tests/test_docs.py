@@ -58,8 +58,11 @@ class DocsTests(unittest.TestCase):
             self.assertRegex(read(path), r"\|\s*`fleet investigate")
         t = read("docs/concepts.md")
         for w in ("The investigator", "models.investigator", "reports/", "read-only", "one at a time",
-                  "ask_before", "investigate", "throwaway", "## Summary"):
+                  "ask_before", "investigate", "throwaway", "## Summary", "NOT ENFORCED",
+                  "always asks", "Human rules", ".fleet-report.md"):
             self.assertIn(w, t)
+        self.assertIn("NOT ENFORCED", read("README.md"))
+        self.assertNotIn("makes that a standing rule", t)
 
     def test_readme_lists_set_model(self):
         self.assertRegex(read("README.md"), r"\|\s*`fleet set-model")

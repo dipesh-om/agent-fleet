@@ -188,8 +188,10 @@ def push_all(only_project=None, only_track=None) -> list:
     return lines
 
 
-def _pause(reason):
-    """(lines, paused count, pushed branch names). Tracks only: the governor keeps running."""
+def _pause(reason, stopped=None):
+    """(lines, paused count, pushed branch names). Tracks only: the governor keeps running.
+
+    A running investigator is ended too; its event line is also appended to `stopped` if given."""
     lines, pushed = [], []
     recs = [s for s in supervisor.all_sessions() if s.get("kind") == "track" and s.get("enabled", True)
             and not s.get("adopted")]
@@ -202,8 +204,10 @@ def _pause(reason):
             lines.append(f"{rec['name']}: adopted, not paused")
         elif rec.get("kind") == "investigator":  # one-off, cannot resume: stop it and clean up
             from . import investigator
-            investigator.cleanup(rec)
-            lines.append(f"{rec['name']}: investigation stopped (paused)")
+            investigator.stop(rec)
+            lines.append(investigator.stopped_line(rec))
+            if stopped is not None:
+                stopped.append(investigator.stopped_line(rec))
     names = {r["name"] for r in recs}
     for p, t in _registered():
         if f"{p.name}/{t.name}" in names:
@@ -288,7 +292,9 @@ def usage_guard(cfg, st, now, force=False) -> list:
     active = st.get("active") or []
     lines = []
     if pct >= pause:
-        _, n, pushed = _pause("usage")
+        stopped = []
+        _, n, pushed = _pause("usage", stopped)
+        lines += stopped
         if n or "usage:pause" not in active:
             lines.append(f"usage: {pct}% — paused {n} tracks, pushed "
                          + (", ".join(pushed) if pushed else "nothing new") + "; resume: fleet resume")
