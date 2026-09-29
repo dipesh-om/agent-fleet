@@ -3,6 +3,7 @@ import glob
 import os
 import re
 import time
+import types
 
 from . import detect, github, project, supervisor, tasks, tmux, transcript
 
@@ -93,6 +94,60 @@ def _refine(p, t, rec, info, pane):
         return None
 
 
+def target_text(rec) -> str:
+    """An adopted record's tmux target as a human writes it: legacy:myapp-a."""
+    return (rec.get("tmux_target") or "").replace("=", "")
+
+
+def adopted_mode(rec) -> str:
+    return "watch-only" if supervisor.observing(rec) else "live"
+
+
+_NOTES = {"changed": "window changed", "gone": "window gone"}
+_NOT_LIVE = ("window changed", "down", "exited", "stopped")
+_PLAIN = ("running", "idle", "coding")
+
+
+def _adopted_cells(rec, row, detected, age):
+    """State and last cells of an adopted track: 'adopted (watch-only|live)', then
+    '<window note>, <detected event>, <age> [target legacy:myapp-a]'."""
+    row["state"] = f"adopted ({adopted_mode(rec)})"
+    bits = [_NOTES.get(tmux.window_state(rec["name"])), detected if detected not in _PLAIN else None, age]
+    bits = [b for b in bits if b]
+    row["last"] = " ".join(filter(None, [", ".join(bits), f"[target {target_text(rec)}]"]))
+
+
+def adopted_only_rows(project_name, skip, now=None):
+    """Rows of the adopted tracks of a project that fleet.yaml does not list (or that has no fleet.yaml)."""
+    now = time.time() if now is None else now
+    rows = []
+    for rec in supervisor.all_sessions():
+        if not rec.get("adopted") or rec.get("kind", "track") != "track" or rec.get("project") != project_name:
+            continue
+        if rec.get("track") in skip:
+            continue
+        row = {"track": rec["track"], "state": None, "tasks": "-", "pr": "-", "last": "-"}
+        age = detected = None
+        info = None
+        if rec.get("cwd") and rec.get("session_id"):
+            info = transcript.read(rec["cwd"], rec["session_id"])
+            if info.exists and info.mtime:
+                age = ago(now - info.mtime)
+        if rec.get("enabled", True) and STATE_HOOK is not None and tmux.window_state(rec["name"]) == "ok":
+            detected = _refine(None, types.SimpleNamespace(name=rec["track"]), rec, info,
+                              tmux.capture(rec["name"]))
+        _adopted_cells(rec, row, detected, age)
+        rows.append(row)
+    return rows
+
+
+def adopted_projects(known):
+    """Project names that have adopted track records but are not in `known`, sorted."""
+    return sorted({r["project"] for r in supervisor.all_sessions()
+                   if r.get("adopted") and r.get("kind", "track") == "track" and r.get("project")
+                   and r.get("track") and r["project"] not in known})
+
+
 def build_rows(p, prs, now=None):
     now = time.time() if now is None else now
     live = None
@@ -130,12 +185,16 @@ def build_rows(p, prs, now=None):
                 row["state"] = _refine(p, t, rec, info, pane) or "running"
                 if supervisor.observing(rec):
                     row["state"] += " (observing)"
+        if rec is not None and rec.get("adopted"):
+            seen = (row["state"] or "").replace(" (observing)", "")
+            aged = row["last"] if row["last"] != "-" else None
+            _adopted_cells(rec, row, seen if seen not in _NOT_LIVE else None, aged)
         rows.append(row)
     return rows
 
 
 def track_rows(p, now=None) -> list:
-    return build_rows(p, fetch_prs(p), now)
+    return build_rows(p, fetch_prs(p), now) + adopted_only_rows(p.name, set(p.tracks), now)
 
 
 def format_table(rows) -> str:

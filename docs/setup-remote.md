@@ -95,8 +95,19 @@ the same window while you compare.
    ```console
    $ fleet adopt myapp a --session-id <uuid> --cwd ~/src/myapp-a --tmux-target legacy:myapp-a
    $ fleet-tick --dry-run          # prints the events fleet would send; sends nothing
-   $ fleet status                  # the track shows as e.g. "asking (observing)"
+   $ fleet status
+   track  state                 tasks  PR  last
+   a      adopted (watch-only)  -      -   asking, 5m ago [target legacy:myapp-a]
    ```
+
+   Adopted tracks always show in `fleet status`, whether or not the project has a
+   `fleet.yaml` (without one they are grouped under the project name of the record; with
+   one, the track appears once and keeps its tasks and PR columns). The state is
+   `adopted (watch-only)` while observing and `adopted (live)` after `fleet adopt --live`.
+   `last` holds any detected event, the age of the last transcript activity and
+   `[target session:window]`, the window fleet watches. A window that was replaced or
+   closed shows `window changed` or `window gone` there. `fleet status a` adds
+   `tmux target:` and `mode:` lines.
 2. **Compare for about an hour.** Run `fleet-tick --dry-run` now and then and set
    its events beside what the old supervisor does for the same sessions
    (finished, asking, stalled...). Fix the project file or the adoption if they

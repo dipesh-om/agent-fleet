@@ -57,7 +57,7 @@ A ready-made sample project lives in [examples/demo/](examples/demo/README.md): 
 | `fleet setup [--check] [--yes]` | Prepare this machine; `--check` prints the checklist only. |
 | `fleet plan <spec.md> [--project <name>] [--force]` | Planning session drafts `fleet.yaml` and briefs for review. Nothing launches. |
 | `fleet launch [--project <p>] [track...]` | Worktrees, per-track setup, sessions, first message. Tracks whose `after` tracks are not merged show as `waiting`. Safe to re-run. |
-| `fleet status [--project <p>] [track]` | Per track: state, task progress, PR, last activity. With a track, also its last message. |
+| `fleet status [--project <p>] [track]` | Per track: state, task progress, PR, last activity. Adopted sessions are listed too (`adopted (watch-only)` or `adopted (live)`, with their `[target session:window]`). With a track, also its last message. |
 | `fleet govern [--pause\|--resume]` | Start the governor; `--pause` stops events to it, `--resume` restarts them. |
 | `fleet stop <track>` | Stop one track's session (or `governor`). |
 | `fleet start <track>` | Start a stopped session. |

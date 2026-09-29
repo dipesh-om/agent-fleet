@@ -222,7 +222,7 @@ class AdoptLiveTests(AdoptBase):
         self.assertIn("asking", t.stdout)
         self.assertEqual((self.windows(), self.pane(), self.keys(), read(self.inp)), before)
         s = self.fleet.run(["fleet", "status"])
-        self.assertRegex(s.stdout, r"(?m)^a\s+asking \(observing\)")
+        self.assertRegex(s.stdout, r"(?m)^a\s+adopted \(watch-only\)\s+-\s+-\s+asking, 5m ago \[target legacy:myapp-a\]$")
         self.assertIs(self.tmux.windows().get("myapp/a"), True)
 
     def test_say_types_into_the_adopted_window(self):
