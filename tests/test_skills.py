@@ -260,7 +260,7 @@ class ProcessAndTogetherTextTests(unittest.TestCase):
     def test_process_lines_are_real_output(self):
         cases = [process.Result(files=1), process.Result(files=1, refusals=2),
                  process.Result(files=0),
-                 process.Result(files=1, refusals=1, done_anyway=["Edit src/a.py"])]
+                 process.Result(files=1, refusals=1, done_anyway=['Edit "src/a.py"'])]
         out = []
         for r in cases:
             ok, text = process.line(r)
@@ -359,6 +359,17 @@ class SayDeliveryTests(unittest.TestCase):
         self.assertIn("not delivered", body)
         self.assertIn("unconfirmed", body)
         self.assertRegex(body, r"Never\s+answer, accept or change a dialog")
+
+
+class InvestigatorSkillTests(unittest.TestCase):
+    def test_investigations_rules(self):
+        body = read(GOVERNOR)
+        self.assertIn("fleet investigate", body)
+        self.assertRegex(body, r"Ask the human first")
+        for ev in ("investigation done:", "ended without a report", "timed out after 60 min",
+                   "stopped (paused) without a report"):
+            self.assertIn(ev, body)
+        self.assertIn("never use `fleet-say --adopted`", body)
 
 
 if __name__ == "__main__":

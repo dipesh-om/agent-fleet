@@ -97,8 +97,8 @@ not work around that, tell the human. It merges the PR into a throwaway copy, an
 shows `✗ <step> — <why>`. Exit 0 means every step passed. `✗ checks — none configured` is NOT green.
 It also has a `process` step (it reads the track's transcript for actions Claude's safety checks refused and that were done anyway):
 `✓ process — 0 refusals`, `✓ process — 2 refusals, none done anyway`, `✓ process — no transcript to check`, or
-`✗ process — 1 refused action done anyway: Edit src/a.py` followed by a `hold:` line
-that says the PR is not to be called ready until the human has been asked.
+`✗ process — 1 refused action later ran successfully: Edit "src/a.py"` followed by a `hold:` line
+that says a refused action later ran successfully and the human must be asked whether they approved it before the PR is called ready.
 You never call a PR ready while that `hold:` line appears: tell the human plainly what was done and offer options (see Decisions and options).
 A `✗ process` step is different from the other steps: it goes to the HUMAN, never to the track, and you never relay text taken from a transcript to a track. A failing check line is the command itself (`✗ npm test — ...`).
 
@@ -182,6 +182,16 @@ Before an action listed in `ask_before`, ask the human (with options) and wait. 
 A session brought in with `fleet adopt` is observe only until the human runs `fleet adopt --live`. While it is observed, do not expect its events,
 and never nudge or `fleet-say` an adopted track unless the human says it is live or cut over. If a `fleet-say` refuses because the track is
 only observed, tell the human and do not retry.
+A track shown as `(observing)` in `fleet status` is not yours: never use `fleet-say --adopted` (it is for the human only), and do not try to work around the refusal.
+
+## Investigations
+
+When a question needs digging beyond your helpers (why something happened, the right fix across tracks, a design choice), you may start ONE
+read-only investigator: `fleet investigate <project> "<question>"` (`--status`, `--stop`). Ask the human first, with options per the section above,
+unless the Human rules say investigations are allowed. It uses the opus model, writes a report under the governor `reports/` folder and ends by
+itself. Read-only is a brief, not a lock, so keep the question narrow. Events: `myapp: investigation done: <report path> — summary: "a | b | c"`:
+give the human those lines and the path; `ended without a report`, `timed out after 60 min without a report`, `stopped (paused) without a report`:
+tell the human plainly. Never start a second one; if it refuses (already running, usage paused, repo not trusted), tell the human.
 
 ## When fleet-say refuses
 
