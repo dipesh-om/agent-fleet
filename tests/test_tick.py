@@ -745,7 +745,7 @@ class LaunchGovernorTests(FleetTestCase):
         self.assertEqual(supervisor.get("governor")["session_id"], sid)
         with open(os.path.join(self.fleet.home, "fleet", "governor", "state.md")) as f:
             text = f.read()
-        self.assertTrue(text.startswith("# my notes\n"), "the governor's own text stays; only the rules section is added")
+        self.assertTrue(text.endswith("# my notes\n"), "the governor's own text stays; only the rules section is added")
         self.assertEqual(text.count("## Human rules (read first)"), 1)
 
     def test_deliver_refuses_a_missing_or_unregistered_governor(self):

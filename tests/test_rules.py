@@ -8,7 +8,7 @@ HEADING = "## Human rules (read first)"
 BEGIN, END = "<!-- fleet:rules -->", "<!-- /fleet:rules -->"
 
 
-class RulesTests(FleetTestCase):
+class RulesBase(FleetTestCase):
     def state(self):
         return os.path.join(self.fleet.home, "fleet", "governor", "state.md")
 
@@ -39,16 +39,29 @@ class RulesTests(FleetTestCase):
         from fleetlib import config, governor
         governor.ensure_governor(config.load_config())
 
-    def test_created_after_h1_with_markers(self):
+    pass
+
+
+class RulesTests(RulesBase):
+    def test_created_with_rules_first(self):
         self.ensure()
         text = self.read()
-        self.assertTrue(text.startswith("# Governor state\n"), text[:40])
+        self.assertTrue(text.startswith(HEADING + "\n" + BEGIN + "\n- ask before: rebase, launch, restart, set_model\n"),
+                        text[:120])
         self.assertEqual(text.count(HEADING), 1)
         sec = text[text.index(HEADING):]
-        self.assertIn(BEGIN + "\n- ask before: rebase, launch, restart, set_model\n", sec)
         self.assertIn("- may merge PRs: no (only the human merges)\n" + END, sec)
-        self.assertLess(text.index("# Governor state"), text.index(HEADING))
+        self.assertLess(text.index(BEGIN), text.index("# Governor state"))
         self.assertLess(text.index(HEADING), text.index("## Project:"))
+
+    def test_no_template_path_puts_rules_first_too(self):
+        from unittest import mock
+        from fleetlib import config, governor
+        with mock.patch.object(governor, "_header", return_value=governor.DEFAULT_HEADER):
+            governor.ensure_governor(config.load_config())
+        text = self.read()
+        self.assertTrue(text.startswith(HEADING + "\n" + BEGIN), text[:80])
+        self.assertTrue(text.rstrip().endswith("# Governor state"), text)
 
     def test_may_merge_yes_does_not_claim_only_human(self):
         self.config("authority: { ask_before: [stop, push], may_merge: true }\n")
@@ -123,8 +136,8 @@ class RulesTests(FleetTestCase):
         self.write_state("# Governor state\n\nnotes\n")
         self.ensure()
         now = self.read()
-        self.assertTrue(now.endswith("notes\n"), now)
-        self.assertLess(now.index(HEADING), now.index("notes"))
+        self.assertTrue(now.startswith(HEADING + "\n" + BEGIN), now)
+        self.assertTrue(now.endswith("# Governor state\n\nnotes\n"), now)
 
     def test_template_that_has_the_heading_is_not_duplicated(self):
         from fleetlib import governor
@@ -133,3 +146,98 @@ class RulesTests(FleetTestCase):
         self.assertEqual(text.count(HEADING), 1)
         self.assertIn("### Standing rules from chat\n- a\n", text)
         self.assertLess(text.index(BEGIN), text.index("### Standing rules"))
+
+
+class RulesRepairTests(RulesBase):
+    """Damaged or moved markers, races, modes, unreadable projects."""
+
+    def refresh(self, text):
+        from fleetlib import config, governor
+        return governor.refresh_rules(text, config.load_config())
+
+    def check_one(self, text):
+        self.assertEqual(text.count(BEGIN), 1, text)
+        self.assertEqual(text.count(END), 1, text)
+        self.assertEqual(text.count(HEADING), 1, text)
+        self.assertLess(text.index(HEADING), text.index(BEGIN))
+        self.assertLess(text.index(BEGIN), text.index(END))
+
+    def test_end_marker_deleted(self):
+        text = self.refresh("# T\n\n" + HEADING + "\n" + BEGIN + "\n- old\n\nkeep me\n")
+        self.check_one(text)
+        self.assertNotIn("- old", text)
+        self.assertIn("keep me\n", text)
+
+    def test_begin_marker_deleted(self):
+        text = self.refresh("# T\n\n" + HEADING + "\n- old\n" + END + "\nkeep me\n")
+        self.check_one(text)
+        self.assertIn("keep me\n", text)
+
+    def test_heading_deleted_markers_kept(self):
+        text = self.refresh("# T\n" + BEGIN + "\n- old\n" + END + "\nkeep me\n")
+        self.check_one(text)
+        self.assertNotIn("- old", text)
+        self.assertIn("keep me\n", text)
+
+    def test_heading_moved_below_the_markers(self):
+        text = self.refresh(BEGIN + "\n- old\n" + END + "\n\n# T\n\n" + HEADING + "\n\n## P\n")
+        self.check_one(text)
+        self.assertIn("## P\n", text)
+
+    def test_duplicated_spans_collapse_to_one(self):
+        span = BEGIN + "\n- old\n" + END + "\n"
+        text = self.refresh(HEADING + "\n" + span + "\nx\n" + span + "y\n")
+        self.check_one(text)
+        self.assertIn("x\n", text)
+        self.assertIn("y\n", text)
+
+    def test_refresh_is_idempotent_on_a_repaired_file(self):
+        once = self.refresh(BEGIN + "\n- old\n\n# T\n")
+        self.assertEqual(self.refresh(once), once)
+
+    def test_changed_while_reading_is_retried(self):
+        from unittest import mock
+        from fleetlib import config, governor
+        self.ensure()
+        cfg = config.load_config()
+        real = governor.refresh_rules
+        calls = []
+
+        def racing(text, c):
+            if not calls:
+                calls.append(1)
+                with open(self.state(), "a") as f:
+                    f.write("LATE EDIT\n")
+                os.utime(self.state(), ns=(1, 1))
+            return real(text, c)
+        self.config("authority: { ask_before: [stop] }\n")
+        cfg = config.load_config()
+        with mock.patch.object(governor, "refresh_rules", racing):
+            governor.ensure_governor(cfg)
+        now = self.read()
+        self.assertIn("LATE EDIT\n", now)
+        self.assertIn("- ask before: stop\n", now)
+
+    def test_mode_is_kept(self):
+        self.ensure()
+        os.chmod(self.state(), 0o600)
+        self.config("authority: { ask_before: [stop] }\n")
+        self.ensure()
+        self.assertEqual(os.stat(self.state()).st_mode & 0o777, 0o600)
+
+    def test_failed_write_leaves_no_temp_file(self):
+        from unittest import mock
+        self.ensure()
+        self.config("authority: { ask_before: [stop] }\n")
+        from fleetlib import config, governor
+        with mock.patch("os.replace", side_effect=OSError("disk")):
+            self.assertFalse(governor.update_state(self.state(), config.load_config()))
+        self.assertEqual([f for f in os.listdir(os.path.dirname(self.state())) if f.endswith(".tmp")], [])
+
+    def test_unreadable_project_keeps_a_line(self):
+        d = os.path.join(self.fleet.home, "fleet", "myapp")
+        os.makedirs(d)
+        with open(os.path.join(d, "fleet.yaml"), "w") as f:
+            f.write("tracks: [not a mapping\n")
+        self.ensure()
+        self.assertIn("- myapp: fleet.yaml unreadable, ask before everything\n", self.read())

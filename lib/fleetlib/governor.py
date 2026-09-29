@@ -1,5 +1,6 @@
 """The governor session: registration and safe delivery of event batches into its pane."""
 import os
+import re
 import time
 
 from . import config, paths, say, supervisor, tmux
@@ -26,65 +27,118 @@ def _rule_line(a):
     return ask, "yes" if a["may_merge"] else "no"
 
 
+def _project_lines(cfg):
+    """One line per project that has its own authority; a project whose fleet.yaml cannot be read
+    gets the strictest line instead of vanishing from the rules."""
+    from . import project
+    out = []
+    try:
+        names = sorted(os.listdir(paths.projects_dir(cfg)))
+    except OSError:
+        return out
+    for name in names:
+        if name == "governor" or not os.path.isfile(os.path.join(paths.projects_dir(cfg), name, "fleet.yaml")):
+            continue
+        try:
+            p = project.load_project(name, cfg)
+        except Exception:
+            out.append(f"- {name}: fleet.yaml unreadable, ask before everything")
+            continue
+        if p.authority is not None:
+            ask, merge = _rule_line(config.authority_for(cfg, p.authority))
+            out.append(f"- {p.name}: ask before {ask}, may merge: {merge}")
+    return out
+
+
 def rules_lines(cfg) -> str:
     """The auto-generated rules (config authority, then one line per project with its own override)."""
     a = config.authority_for(cfg)
     ask, merge = _rule_line(a)
     note = "only the human merges" if not a["may_merge"] else "the human allowed it in config.yaml"
     out = [f"- ask before: {ask}", f"- may merge PRs: {merge} ({note})"]
-    try:
-        from . import project
-        projects = project.list_projects(cfg)
-    except Exception:
-        projects = []
-    for p in projects:
-        if p.authority is not None:
-            ask, merge = _rule_line(config.authority_for(cfg, p.authority))
-            out.append(f"- {p.name}: ask before {ask}, may merge: {merge}")
-    return "\n".join(out) + "\n"
+    return "\n".join(out + _project_lines(cfg)) + "\n"
 
 
 def _auto(cfg) -> str:
     return f"{RULES_BEGIN}\n{rules_lines(cfg)}{RULES_END}\n"
 
 
-def refresh_rules(text, cfg) -> str:
-    """`text` with the auto rules in place: only the marked lines are ever rewritten.
+_B, _E = re.escape(RULES_BEGIN), re.escape(RULES_END)
+_SPAN = re.compile(rf"[ \t]*{_B}(?:(?!{_B}).)*?{_E}[ \t]*\n?", re.S)
+_ORPHAN_BEGIN = re.compile(rf"[ \t]*{_B}[^\n]*\n?(?:(?![ \t]*\n)(?!#)[^\n]*\n?)*")
+_ORPHAN_END = re.compile(rf"[ \t]*{_E}[ \t]*\n?")
 
-    A state.md whose Human rules section has the markers gets just that span replaced; one with the
-    heading but no markers gets the markers right under the heading; one with no heading gets the
-    whole section after the first H1 line. Everything else (the governor's own notes, standing rules
-    written from chat) is left as it is.
+
+def refresh_rules(text, cfg) -> str:
+    """`text` with exactly one auto-rules span, directly under the Human rules heading.
+
+    Every existing span is removed wherever it is (also an orphan marker with its lines up to the next
+    blank line or heading), then one fresh span goes under the heading; with no heading the whole
+    section goes first, so a file with the section is always shaped like the template. Everything else
+    (the governor's notes, the standing rules written from chat) is left as it is.
     """
+    text = _SPAN.sub("", text)
+    text = _ORPHAN_BEGIN.sub("", text)
+    text = _ORPHAN_END.sub("", text)
     h = text.find(RULES_HEADING)
     if h >= 0:
-        b = text.find(RULES_BEGIN, h)
-        e = text.find(RULES_END, b) if b >= 0 else -1
-        if b >= 0 and e >= 0:
-            end = e + len(RULES_END)
-            end += 1 if text[end:end + 1] == "\n" else 0
-            return text[:b] + _auto(cfg) + text[end:]
         eol = text.find("\n", h)
         eol = len(text) if eol < 0 else eol + 1
         head = text[:eol] + ("" if text[:eol].endswith("\n") else "\n")
         return head + _auto(cfg) + text[eol:]
-    block = f"{RULES_HEADING}\n{_auto(cfg)}\n"
-    if text.startswith("# "):
-        eol = text.find("\n")
-        eol = len(text) if eol < 0 else eol + 1
-        rest = text[eol:]
-        lead = text[:eol] + ("" if text[:eol].endswith("\n") else "\n")
-        if rest.startswith("\n"):
-            return lead + "\n" + block + rest[1:]
-        return lead + "\n" + block + rest
-    return block + text
+    return f"{RULES_HEADING}\n{_auto(cfg)}\n" + text
 
 
-def _write_atomic(path, text):
+def _sig(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _write_atomic(path, text, mode=None):
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def update_state(state, cfg, tries=3):
+    """Create state.md, or refresh its Human rules span, without losing a write made meanwhile.
+
+    The file is compared (mtime, size) before it is read and again before it is replaced; a change in
+    between means someone else wrote, so it reads again (at most `tries` times, then it leaves the file
+    alone). It runs when the governor is launched or (re)registered, not while the governor is running.
+    """
+    for _ in range(tries):
+        before = _sig(state)
+        try:
+            with open(state) as f:
+                old = f.read()
+        except OSError:
+            old = None
+        new = refresh_rules(_header() if old is None else old, cfg)
+        if new == old:
+            return True
+        if _sig(state) != before:
+            continue
+        try:
+            mode = os.stat(state).st_mode & 0o7777 if before else None
+            _write_atomic(state, new, mode)
+        except OSError:
+            return False
+        return True
+    return False
 
 
 def ensure_governor(cfg) -> str:
@@ -92,14 +146,7 @@ def ensure_governor(cfg) -> str:
     gdir = paths.governor_dir()
     os.makedirs(os.path.join(gdir, "log"), exist_ok=True)
     state = os.path.join(gdir, "state.md")
-    try:
-        with open(state) as f:
-            old = f.read()
-    except OSError:
-        old = None
-    new = refresh_rules(_header() if old is None else old, cfg)  # only the auto rules lines are ours
-    if new != old:
-        _write_atomic(state, new)
+    update_state(state, cfg)  # only the auto rules span is ours
     if supervisor.get(NAME) is None:
         supervisor.register({
             "name": NAME, "cwd": gdir, "rc": NAME,
