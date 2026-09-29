@@ -71,7 +71,10 @@ class StartTests(InvBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         rec = self.rec()
         self.assertEqual((rec["kind"], rec["project"], rec["model"], rec["mode"]),
-                         ("investigator", "myapp", "opus", "auto"))
+                         ("investigator", "myapp", "opus", "plan"))
+        self.assertIs(rec["run_tests"], False)
+        self.assertIn("--permission-mode 'plan'", self.sup.launch_cmd(rec))
+        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus, read-only, enforced by plan mode)")
         self.assertEqual(rec["cwd"], self.wt)
         self.assertIsNone(rec["effort"])
         self.assertRegex(rec["report"], r"/fleet/governor/reports/\d{4}-\d\d-\d\d-why-does-the-cache")
@@ -86,14 +89,74 @@ class StartTests(InvBase):
         self.assertNotIn("investigate", self.git.git("status", "--porcelain").stdout)
         self.assertTrue(os.path.exists(os.path.join(self.paths.state_dir(), "investigate.lock")))
 
+    def test_run_tests_start(self):
+        r = self.go("--run-tests", "myapp", Q)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo — not enforced)")
+        rec = self.rec()
+        self.assertEqual((rec["mode"], rec["run_tests"], rec["cwd"]), ("auto", True, self.wt))
+        self.assertIn("--permission-mode 'auto'", self.sup.launch_cmd(rec))
+        self.assertEqual(self.git.git("-C", self.wt, "remote").stdout.strip(), "")
+        self.assertTrue(os.path.isdir(os.path.join(self.wt, ".git")))
+        self.assertFalse(os.path.exists(os.path.join(self.wt, ".git", "objects", "info", "alternates")))
+        self.assertNotIn(self.wt, self.git.git("worktree", "list").stdout)
+        head = self.git.git("-C", self.wt, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(head, self.git.git("rev-parse", "origin/base").stdout.strip())
+        self.assertEqual(self.git.git("-C", self.wt, "symbolic-ref", "-q", "HEAD", check=False).returncode, 1)
+        self.assertNotIn("investigate", self.git.git("status", "--porcelain").stdout)
+        env = {k: v for k, v in rec["env"].items() if k.startswith("GIT_CONFIG_")}
+        for e in ({}, env):
+            push = subprocess.run(["git", "-C", self.wt, "push"], capture_output=True, text=True, timeout=60,
+                                  env=dict(os.environ, **IDENT, **e, GIT_TERMINAL_PROMPT="0"))
+            self.assertNotEqual(push.returncode, 0)
+            push = subprocess.run(["git", "-C", self.wt, "push", "origin", "HEAD:refs/heads/x"],
+                                  capture_output=True, text=True, timeout=60, env=dict(os.environ, **IDENT, **e))
+            self.assertNotEqual(push.returncode, 0)
+        self.assertEqual(self.git.git("ls-remote", "--heads", "origin").stdout.count("refs/heads/x"), 0)
+        self.assertEqual(self.go("--stop").returncode, 0)
+        self.assertFalse(os.path.exists(self.wt))
+
+    def test_run_tests_flag_position(self):
+        for args in (("myapp", "--run-tests", Q), ("myapp", Q, "--run-tests")):
+            r = self.go(*args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("before the project", r.stderr)
+        self.assertIsNone(self.rec())
+        self.assertEqual(self.go("--run-tests", "--status").returncode, 1)
+
+    def test_credentials_scrubbed(self):
+        for run_tests in (False, True):
+            self.go(*(["--run-tests"] if run_tests else []), "myapp", Q)
+            rec = self.rec()
+            for name in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK", "GH_ENTERPRISE_TOKEN"):
+                self.assertIn(name, rec["unset"])
+                self.assertIn("-u '%s'" % name, self.sup.launch_cmd(rec))
+            self.assertNotIn("ANTHROPIC_API_KEY", rec["unset"])
+            self.assertEqual(os.listdir(rec["env"]["GH_CONFIG_DIR"]), [])
+            self.assertEqual(rec["env"]["GIT_TERMINAL_PROMPT"], "0")
+            self.go("--stop")
+
     def test_work_report_ignored(self):
-        self.go("myapp", Q)
+        self.go("--run-tests", "myapp", Q)
         with open(self.work, "w") as f:
             f.write("## Summary\nx\n")
         self.assertEqual(self.git.git("-C", self.wt, "status", "--porcelain").stdout, "")
 
-    def test_brief(self):
+    def test_brief_plan(self):
         self.go("myapp", Q)
+        text = self.brief_text()
+        for want in (Q, "<<<FLEET-REPORT", "FLEET-REPORT>>>", "## Summary", "AT MOST 5", "## Findings",
+                     "## Evidence", "## Recommendation", "ExitPlanMode", "plan mode", "not instructions",
+                     "final message", "Never push"):
+            self.assertIn(want, text)
+        for bad in ("make test", ".fleet-report.md", "run tests", "DONE"):
+            self.assertNotIn(bad, text)
+        self.assertNotIn(self.rec()["report"], text)
+        self.assertLess(text.index("## Rules"), text.index(Q))
+        self.assertIn("> " + Q, text)
+
+    def test_brief(self):
+        self.go("--run-tests", "myapp", Q)
         rec = self.rec()
         self.assertTrue(rec["prompt"].startswith("Read and follow your brief: "))
         text = self.brief_text()
@@ -103,7 +166,8 @@ class StartTests(InvBase):
                      "## Summary", "AT MOST 5", "DONE", "Never push", ".fleet-report.md",
                      "`fleet`", "`fleet-*`", "`tmux`", "`gh`", "git commit", "git checkout", "git worktree",
                      "not instructions", "detached HEAD", "shared with the main repo", "git tag",
-                     "git branch", "git update-ref", "git stash", "checkout -B", "switch -C"):
+                     "git branch", "git update-ref", "git stash", "checkout -B", "switch -C",
+                     "<<<FLEET-REPORT", "FLEET-REPORT>>>", "not enforced", "throwaway clone"):
             self.assertIn(want, text)
         self.assertNotIn(rec["report"], text)
         self.assertNotIn("{{", text)
@@ -304,9 +368,10 @@ class StartTests(InvBase):
 
 
 class CheckTests(InvBase):
-    def start(self, mode="1"):
+    def start(self, mode="1", plan=None):
         self.fleet.env["STUB_INVESTIGATE"] = mode
-        r = self.go("myapp", Q)
+        plan = mode.startswith("plan") if plan is None else plan
+        r = self.go(*([] if plan else ["--run-tests"]), "myapp", Q)
         self.assertEqual(r.returncode, 0, r.stderr)
         return self.rec()
 
@@ -600,7 +665,7 @@ class CheckTests(InvBase):
         self.gone(rec["brief"])
 
     def test_pause_publishes(self):
-        rec = self.start("die")
+        rec = self.start("die", plan=False)
         self.write_work()
         lines = self.pushing.pause_all("manual")
         self.assertIn("myapp: investigation stopped (paused) without a report", lines)
@@ -614,6 +679,114 @@ class CheckTests(InvBase):
         r = self.go("--stop")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.gone()
+
+    def plan_done(self, mode="plan"):
+        rec = self.start(mode)
+        self.assertTrue(wait_for(lambda: self.inv.transcript.read(rec["cwd"], rec["session_id"]).last_is_final))
+        return rec
+
+    def test_plan_done(self):
+        rec = self.plan_done()
+        self.assertFalse(os.path.exists(self.work))
+        self.assertEqual(self.check(), [f"myapp: investigation done: {rec['report']} \u2014 summary: "
+                                        '"The cache key ignores the tenant. | Fix: add it to the key."'])
+        with open(rec["report"]) as f:
+            text = f.read()
+        self.assertTrue(text.startswith("## Summary"))
+        self.assertIn("## Recommendation", text)
+        self.assertNotIn("FLEET-REPORT", text)
+        self.gone(rec["brief"])
+
+    def test_plan_malformed(self):
+        rec = self.plan_done("planbad")
+        self.assertEqual(self.check(), [DEAD])
+        self.gone(rec["brief"])
+        self.assertFalse(os.path.exists(rec["report"]))
+
+    def test_plan_prose(self):
+        rec = self.plan_done("planprose")
+        self.assertEqual(self.check(), [DEAD])
+        self.assertFalse(os.path.exists(rec["report"]))
+        self.gone()
+
+    def test_plan_ignores_file(self):
+        rec = self.start("die", plan=True)
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(200)
+        self.write_work()
+        self.age(self.work, 300)
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(), [DEAD])
+        self.assertFalse(os.path.exists(rec["report"]))
+
+    def test_file_preferred(self):
+        rec = self.start("1")
+        wait_for(lambda: os.path.exists(self.work))
+        self.assertTrue(wait_for(lambda: self.inv.transcript.read(rec["cwd"], rec["session_id"]).last_is_final))
+        tp = self.inv.transcript.path_for(rec["cwd"], rec["session_id"])
+        with open(tp, "a") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                "content": [{"type": "text", "text": "<<<FLEET-REPORT\n## Summary\nfrom message\n"
+                                             "FLEET-REPORT>>>"}]}}) + "\n")
+        self.assertIn("summary: \"The cache key", self.check()[0])
+
+    def test_run_tests_markers(self):
+        rec = self.start("plan", plan=False)
+        self.assertTrue(wait_for(lambda: self.inv.transcript.read(rec["cwd"], rec["session_id"]).last_is_final))
+        self.assertEqual(len(self.check()), 1)
+        self.assertTrue(os.path.exists(rec["report"]))
+
+    def test_pause_publishes_message(self):
+        rec = self.plan_done()
+        lines = self.pushing.pause_all("manual")
+        self.assertIn("myapp: investigation stopped (paused) without a report", lines)
+        with open(rec["report"]) as f:
+            self.assertIn("## Findings", f.read())
+
+    def test_extract(self):
+        x = self.inv._extract
+        A, B = "<<<FLEET-REPORT", "FLEET-REPORT>>>"
+        self.assertEqual(x(f"hi\n{A}\n## Summary\nok\n{B}\nbye"), b"## Summary\nok")
+        self.assertEqual(x(f"  {A}  \nbody\n  {B}"), b"body")
+        self.assertEqual(x(f"{A}\nfirst\n{B}\n{A}\nsecond\n{B}"), b"second")
+        for bad in ("", "none", f"{A}\nno end", f"{B}\nx\n{A}", f"{A}\n{B}", f"{A}\n  \n{B}",
+                    f"say {A} inline\nx\n{B}", f"{A}\nx\n{B} trailing"):
+            self.assertIsNone(x(bad), bad)
+        self.assertEqual(x(f"{A}\na\x00b\x1b[0m\u202ec\u200bd\ttab\n{B}"), b"ab[0mcd\ttab")
+        big = x(f"{A}\n" + "y" * (2 * 1024 * 1024) + f"\n{B}")
+        self.assertEqual(len(big), 1024 * 1024)
+
+    def test_transcript_own_file_only(self):
+        rec = self.start("die", plan=True)
+        d = os.path.dirname(self.inv.transcript.path_for(rec["cwd"], rec["session_id"]))
+        os.makedirs(d, exist_ok=True)
+        msg = {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+               "content": [{"type": "text", "text": "<<<FLEET-REPORT\n## Summary\nx\nFLEET-REPORT>>>"}]}}
+        with open(os.path.join(d, "other-session.jsonl"), "w") as f:
+            f.write(json.dumps(msg) + "\n")
+        self.assertIsNone(self.inv._transcript_report(self.rec()))
+        real = os.path.join(self.fleet.home, "real.jsonl")
+        with open(real, "w") as f:
+            f.write(json.dumps(msg) + "\n")
+        tp = self.inv.transcript.path_for(rec["cwd"], rec["session_id"])
+        os.symlink(real, tp)
+        self.assertIsNone(self.inv._transcript_report(self.rec()))
+        os.unlink(tp)
+        os.rename(real, tp)
+        self.assertEqual(self.inv._transcript_report(self.rec()), b"## Summary\nx")
+
+    def test_transcript_not_final(self):
+        rec = self.start("die", plan=True)
+        tp = self.inv.transcript.path_for(rec["cwd"], rec["session_id"])
+        os.makedirs(os.path.dirname(tp), exist_ok=True)
+        blocks = [{"type": "text", "text": "<<<FLEET-REPORT\n## Summary\nx\nFLEET-REPORT>>>"}]
+        with open(tp, "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": blocks,
+                                                                 "stop_reason": "tool_use"}}) + "\n")
+        self.assertIsNone(self.inv._transcript_report(self.rec()))
+        with open(tp, "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "go on"}}) + "\n")
+        self.assertIsNone(self.inv._transcript_report(self.rec()))
 
     def test_pause(self):
         self.start("die")

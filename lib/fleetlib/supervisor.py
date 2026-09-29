@@ -15,7 +15,7 @@ from . import paths, tmux
 from .tmux import sq
 
 DEFAULTS = {"enabled": True, "rc": None, "model": None, "effort": None, "mode": None, "env": {},
-            "prompt": None, "kind": "track", "project": None, "track": None}
+            "prompt": None, "kind": "track", "project": None, "track": None, "unset": []}
 
 
 class RegistryError(Exception):
@@ -149,8 +149,9 @@ def launch_cmd(rec):
     """
     parts = [f"cd {sq(rec['cwd'])} &&"]
     env = rec.get("env") or {}
-    if env:
-        parts.append("env " + " ".join(sq(f"{k}={v}") for k, v in env.items()))
+    unset = rec.get("unset") or []
+    if env or unset:
+        parts.append("env " + " ".join([f"-u {sq(k)}" for k in unset] + [sq(f"{k}={v}") for k, v in env.items()]))
     parts.append("claude" if paths.claude_cmd() == "claude" else sq(paths.claude_cmd()))
     if rec.get("model"):
         parts.append("--model " + sq(rec["model"]))

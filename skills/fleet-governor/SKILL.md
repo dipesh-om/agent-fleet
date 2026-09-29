@@ -187,11 +187,19 @@ A track shown as `(observing)` in `fleet status` is not yours: never use `fleet-
 ## Investigations
 
 When a question needs digging beyond your helpers (why something happened, the right fix across tracks, a design choice), you may start ONE
-read-only investigator: `fleet investigate <project> "<question>"` (`--status`, `--stop`). Ask the human first, with options per the section above,
-unless the Human rules say investigations are allowed. It uses the opus model, writes a report under the governor `reports/` folder and ends by
-itself. Read-only is a brief, not a lock, so keep the question narrow. Events: `myapp: investigation done: <report path> — summary: "a | b | c"`:
-give the human those lines and the path; `ended without a report`, `timed out after 60 min without a report`, `stopped (paused) without a report`:
-tell the human plainly. Never start a second one; if it refuses (already running, usage paused, repo not trusted), tell the human.
+investigator: `fleet investigate <project> "<question>"` (`--status`, `--stop`). Ask the human first, with options per the section above,
+unless the Human rules say investigations are allowed. The default is read-only, enforced by plan mode: Claude Code stops it editing files
+or running anything that changes state. It uses the opus model, answers in its final message, and the tick writes the report under the
+governor `reports/` folder and ends the session. Keep the question narrow.
+
+`fleet investigate --run-tests <project> "<question>"` is a separate request: it runs in auto mode in a throwaway clone with no remote and
+may run tests in a throwaway clone; asked not to edit the real repo, but that is not enforced. Never use it on your own or as part of an
+allowed investigation: ask the human for it specifically, say what it allows (a full shell, tests run) and that it is not enforced, and
+start it only after a yes.
+
+Events: `myapp: investigation done: <report path> — summary: "a | b | c"`: give the human those lines and the path; `ended without a report`,
+`timed out after 60 min without a report`, `stopped (paused) without a report`: tell the human plainly. Never start a second one; if it
+refuses (already running, usage paused, repo not trusted), tell the human.
 
 ## When fleet-say refuses
 

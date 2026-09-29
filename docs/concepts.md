@@ -130,44 +130,61 @@ When a question needs more digging than the governor's helpers give (why did som
 what is the right fix across tracks, a design choice), the governor may start a one-off
 investigator: `fleet investigate myapp "why does the cache return stale rows for tenant b?"`.
 
-- It is a session of kind `investigator`, named `myapp/investigate`, in its own window, with its
-  own throwaway worktree of `origin/<base>` as its folder (deleted when it ends). Its model is
-  `models.investigator` (default `opus`, set in `config.yaml` or a project's `defaults.models`);
-  effort is unset unless `effort.investigator` says otherwise.
-- **Read-only is NOT ENFORCED.** The investigator is told to be read-only, but it runs in `auto` permission mode (the only mode
-  fleet launches sessions with) with a full shell, so nothing technical stops it from editing a
-  file or running a command. What makes misuse harder: the brief (rules first, the question quoted
-  as data below them: read code, transcripts and commit history; run tests only in its throwaway
-  worktree; never edit a track, push, merge, run `fleet`, `tmux` or a writing `gh` command, or
-  touch `fleet.yaml`, the registry or the config), its folder being a worktree of its own, an
-  environment that makes a plain `git push` to the usual GitHub URLs fail (not a wall: an https
-  URL with a user name, another host or a config file still pushes; a bare `git push` is pointed
-  at a remote that does not exist) and blanks `TMUX` (which only drops tmux's implicit
-  current-session target, not access to the fleet server), and it being one short
-  session. Git settings already in your environment (`GIT_CONFIG_COUNT` and its keys) are kept
-  and ours are added after them. Treat a report as advice, and do not point it at a repo you would not let a new
-  teammate read.
-- Its last step is to write `.fleet-report.md` in its throwaway worktree (ignored by git) with
-  `## Summary` (at most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`, then
-  say `DONE`. The tick copies it to `~/fleet/governor/reports/<date>-<slug>.md` (the path
-  `fleet investigate` prints when it starts).
-- `fleet-tick` (no AI) notices the report (non-empty, and the session said `DONE`, or is gone, or
-  the file is a minute old) and tells the governor `myapp: investigation done: <path> — summary:
-  "line | line | line"` (the summary is at most 5 lines, so the governor can pass it to you as it
-  is). Then its window is killed, its worktree removed and it is unregistered, last, so a failed
-  step is retried on the next tick. The report must be a regular file (a link or a folder is
-  ignored) and at most 1 MB of it is copied; if copying keeps failing it ends as "without a
-  report". If it dies (two ticks in a row with no Claude in its window, or at once when its
-  transcript is older than 5 minutes),
-  or runs over 60 minutes, the event says so (`investigation ended without a report`,
-  `investigation timed out after 60 min without a report`) and the same cleanup runs. The
-  supervisor never restarts it.
+It is a session of kind `investigator`, named `myapp/investigate`, in its own window. Its model is
+`models.investigator` (default `opus`, set in `config.yaml` or a project's `defaults.models`);
+effort is unset unless `effort.investigator` says otherwise. There are two modes.
+
+**Default: read-only, enforced by plan mode.** The session starts with `--permission-mode plan`,
+which Claude Code itself enforces: it can read and analyse, but not edit files or run commands
+that change anything. `fleet investigate` prints
+`myapp/investigate: investigating (opus, read-only, enforced by plan mode)`. Its folder is a
+read-only checkout of `origin/<base>`. Because plan mode cannot write files, its last step is its
+**final message**, which holds the report between two marker lines, `<<<FLEET-REPORT` and
+`FLEET-REPORT>>>`, with the sections `## Summary` (at most 5 short lines), `## Findings`,
+`## Evidence` and `## Recommendation`. The brief tells it not to call ExitPlanMode and not to ask
+to proceed. `fleet-tick` reads that message from the session's own transcript (only that session's
+file, never through a link; sanitised; at most 1 MB) and writes
+`~/fleet/governor/reports/<date>-<slug>.md` itself. A final message without both markers ends as
+"without a report".
+
+**Separate request: `fleet investigate --run-tests <project> "<question>"`.** Some questions need
+a test run. This starts the session in `auto` permission mode with a full shell in a fresh
+throwaway clone of the repo (`git clone --no-hardlinks`, at the base commit, with the `origin`
+remote removed so there is nothing to push to), under `<repo>/.claude/worktrees/investigate`,
+removed when it ends. It prints
+`myapp/investigate: investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo — not enforced)`.
+That is a request, **not enforced**: the brief asks it to run tests only in its clone, not to edit
+the real repo or the track worktrees, and never to push, but nothing stops a full shell. Extra
+belts (none is a wall, "not a wall"): token and agent variables (`GH_TOKEN`, `GITHUB_TOKEN`, `GIT_ASKPASS`,
+`SSH_AUTH_SOCK` and similar) are unset for the session, `GH_CONFIG_DIR` points at an empty folder,
+and the environment makes a plain `git push` to the usual GitHub URLs fail (an https URL with a
+user name, another host or a config file still pushes; a bare `git push` is pointed at a remote
+that does not exist) and blanks `TMUX` (which only drops tmux's implicit current-session target, not access to the fleet server). Git settings already in your environment (`GIT_CONFIG_COUNT`
+and its keys) are kept and ours are added after them. In this mode it may write
+`.fleet-report.md` in its clone (ignored by git) and finish with `DONE`, or use the final-message
+markers; the file wins if there is one. Treat the report as advice, and do not point it at a repo
+you would not let a new teammate read.
+
+What happens next, in both modes:
+
+- `fleet-tick` (no AI) notices the report (a final message with the markers; or, with
+  `--run-tests`, a non-empty regular file, once the session said `DONE`, is gone, or the file is a
+  minute old; a link or a folder is ignored and at most 1 MB is copied) and tells the governor
+  `myapp: investigation done: <path> — summary: "line | line | line"` (at most 5 lines, so the
+  governor can pass it to you as it is). Then its window is killed, its worktree or clone removed
+  and it is unregistered, last, so a failed step is retried on the next tick. If copying keeps
+  failing it ends as "without a report".
+- If it dies (two ticks in a row with no Claude in its window, or at once when its
+  transcript is older than 5 minutes), or runs over 60 minutes, the event says so
+  (`investigation ended without a report`, `investigation timed out after 60 min without a report`)
+  and the same cleanup runs. The supervisor never restarts it.
 - Limits: one at a time across all projects (a second `fleet investigate` exits 1 with
   `an investigation is already running: <question>`); it will not start while usage is paused;
   `fleet investigate --status` and `--stop` show or end it.
 - Asking first is the governor's rule, not a switch in the config: the governor always asks you
   before running `fleet investigate`, unless the Human rules in its `state.md` say investigations
-  are allowed. `investigate` may be listed in `authority.ask_before` (it is accepted there), but
+  are allowed, and it asks separately, saying what it allows and that it is not enforced, before
+  `--run-tests`. `investigate` may be listed in `authority.ask_before` (it is accepted there), but
   listing it does not allow anything and it is not in the default list.
 - `fleet pause` and the usage guard end a running investigation without a report and tell the
   governor (`myapp: investigation stopped (paused) without a report`).
