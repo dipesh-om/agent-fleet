@@ -56,7 +56,7 @@ class SkillTests(unittest.TestCase):
 
     def test_length(self):
         n = len(read(GOVERNOR).splitlines())
-        self.assertTrue(150 <= n <= 260, n)
+        self.assertTrue(150 <= n <= 280, n)
 
     def test_names_every_event_and_helper(self):
         body = read(GOVERNOR)

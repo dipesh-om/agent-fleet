@@ -22,7 +22,7 @@ import stat
 import time
 import uuid
 
-from . import config, events, gitops, paths, project, supervisor, tmux, transcript
+from . import config, events, gitops, paths, project, supervisor, textsafe, tmux, transcript
 
 KIND = "investigator"
 SUFFIX = "investigate"
@@ -378,6 +378,11 @@ def summary_of(text) -> list:
     return out
 
 
+def event_summary(lines) -> str:
+    """Summary lines as the inside of the quoted part of an event: no quote mark, no entry separator."""
+    return " | ".join(textsafe.neutral(textsafe.strip(x).replace('"', "'")) for x in lines)
+
+
 def _regular(path):
     """os.lstat of `path`, only if it is a regular file (not a symlink, directory, fifo...)."""
     st = os.lstat(path)
@@ -542,10 +547,10 @@ def _outcome(rec, live, now):
     dead = _dead(rec, info, live, now)
     if has_file and (tr or (final and (text or "").strip() == "DONE") or dead or settled):
         lines = summary_of(_read(rec["work_report"])) or ["(no summary section)"]
-        return f'{proj}: investigation done: {rec["report"]} \u2014 summary: "{" | ".join(lines)}"', True
+        return f'{proj}: investigation done: {rec["report"]} \u2014 summary: "{event_summary(lines)}"', True
     if not has_file and tr:
         lines = summary_of(tr.decode("utf-8", "replace")) or ["(no summary section)"]
-        return f'{proj}: investigation done: {rec["report"]} \u2014 summary: "{" | ".join(lines)}"', tr
+        return f'{proj}: investigation done: {rec["report"]} \u2014 summary: "{event_summary(lines)}"', tr
     if final and not has_file:
         return f"{proj}: investigation ended without a report", False
     if pending and not rec.get("run_tests") and info.mtime and now - info.mtime > STALE_TRANSCRIPT:

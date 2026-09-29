@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import clock, tmux
+from . import clock, textsafe, tmux
 
 STALLED_IDLE = 1200   # 20 min
 HUNG_SILENT = 1800    # 30 min
@@ -70,7 +70,7 @@ def session_conditions(name, pane, info, now, tz=None):
         live = any((not s.finished) and now - s.mtime < DEAD_SUB_SILENT for s in subs)
         if m and not live:
             add("stalled", 'stalled %dm ("%s"; agent log silent since %s)'
-                % (idle_s // 60, _tail(m.group(0)), _hhmm(newest, tz)))
+                % (idle_s // 60, textsafe.quote(_tail(m.group(0))), _hhmm(newest, tz)))
 
     if busy and now - newest >= HUNG_SILENT:
         add("hung", "hung %dm (busy, no transcript write since %s)"
@@ -83,11 +83,11 @@ def session_conditions(name, pane, info, now, tz=None):
             % (len(dead), (now - last) // 60, _hhmm(last, tz)))
 
     if not busy and idle_s >= ASKING_IDLE and info.last_is_final and text.rstrip().endswith("?"):
-        add("asking", 'asking: "%s"' % _tail(_last_paragraph(text)))
+        add("asking", 'asking: "%s"' % textsafe.quote(_tail(_last_paragraph(text))))
 
     if (not busy and info.last_is_final and not text.rstrip().endswith("?")
             and DONE_RE.search(text)):
-        add("finished", 'finished: "%s"' % _tail(_last_paragraph(text)))
+        add("finished", 'finished: "%s"' % textsafe.quote(_tail(_last_paragraph(text))))
 
     return out
 

@@ -17,6 +17,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from . import textsafe
+
 # Wording of a refused tool call, as regexes matched against the tool result's text. Extend this
 # list freely. NOTE: the exact wording Claude Code uses must be verified against a real session at
 # rollout (a denial by a permission rule, by the user, or by the auto-mode safety classifier); these
@@ -55,9 +57,7 @@ def clean(text, n=60, redact=None) -> str:
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
-def _quote(text):
-    """Text as a quoted, escaped string: a quote or `;` in a command cannot end the quote or fake a list item."""
-    return json.dumps(text, ensure_ascii=False)[1:-1].replace(";", "\\u003b")
+_quote = textsafe.quote
 
 
 def _norm(cmd):

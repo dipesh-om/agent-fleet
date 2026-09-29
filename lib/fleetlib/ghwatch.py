@@ -1,17 +1,16 @@
 """One `gh pr list` per project per tick, diffed against the stored snapshot."""
 import json
 import os
-import re
 
-from . import github, paths
+from . import github, paths, textsafe
 
 FIELDS = "number,headRefName,isDraft,mergeable,headRefOid,state,isCrossRepository"
 
 
 def _clean(text, n=60):
-    """A branch name safe to put in an event line: no control characters or newlines, capped."""
-    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", str(text))
-    return text if len(text) <= n else text[:n - 1] + "…"
+    """A branch name safe to put in an event line: no control or bidi characters, nothing that looks
+    like an entry separator, capped."""
+    return textsafe.clean(text, n)
 
 
 def _track_of(p, branch):

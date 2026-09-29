@@ -3,7 +3,7 @@ import os
 import re
 import time
 
-from . import config, paths, say, supervisor, tmux
+from . import config, paths, say, supervisor, textsafe, tmux
 
 NAME = "governor"
 DEFAULT_HEADER = "# Governor state\n"
@@ -186,7 +186,7 @@ def deliver(text) -> bool:
     """
     global blocked
     blocked = False
-    msg = one_line(text)
+    msg = textsafe.strip(one_line(text))
     if not msg or msg[0] in "/!#":  # a leading / ! # would be a command, a shell line or a note
         raise ValueError("event text must not start with / ! # or be empty")
     rec = supervisor.get(NAME)
