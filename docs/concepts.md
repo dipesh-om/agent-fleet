@@ -132,6 +132,10 @@ It only suggests. After you say yes, it (or you) runs:
 $ fleet set-model ui reviewer opus
 ```
 
-which edits `fleet.yaml` and restarts the track on the same conversation. The
+which edits `fleet.yaml`. For `controller` and `subagents` it also restarts the
+track on the same conversation. For `reviewer` it rewrites the
+`<!-- fleet:reviewer -->` marker in the track's brief and does not restart; it
+prints a line such as `fleet-say myapp/ui "reviewer model is now opus,
+re-read your brief"` for you or the governor to run. The
 illustrated version of this section is
 [track-roles-and-models](learn/track-roles-and-models.html).

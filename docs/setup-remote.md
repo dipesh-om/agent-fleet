@@ -26,7 +26,8 @@ Replace the placeholders `<project-id>`, `<vm-name>`, `<zone>`, `<network>`.
 
 2. Create the VM with no external address and OS Login enabled
    (`--no-address --metadata enable-oslogin=TRUE`), and give your user the
-   OS Login and IAP-tunnel roles.
+   OS Login role (`roles/compute.osAdminLogin`) and the IAP-tunnel role
+   (`roles/iap.tunnelResourceAccessor`).
 3. Connect:
 
    ```console
@@ -47,6 +48,8 @@ Known traps:
   $ ssh -p 2222 -L 127.0.0.1:3000:127.0.0.1:3000 -L 127.0.0.1:3100:127.0.0.1:3100 <user>@127.0.0.1
   ```
 
+  The plain `ssh` step relies on the OS Login key and username that the earlier
+  `gcloud compute ssh` registered for your account, so run that once first.
   Per-track port offsets (`FLEET_PORT_OFFSET`: 0, 100, 200...) keep those ports apart.
 
 ## Phone access

@@ -69,8 +69,9 @@ class DocsTests(unittest.TestCase):
         self.assertIn("fleet set-model ui reviewer opus", read("docs/concepts.md"))
 
     def test_no_pinned_ids(self):
-        for rel in md_files():  # the learning page links a product URL, so it is not scanned
-            hit = re.search(r"claude-(?:\d|sonnet|opus|haiku|fable|[a-z]+-\d)", read(rel))
+        for rel in md_files() + [LEARN]:
+            text = re.sub(r"https?://\S+", "", read(rel))  # URLs (e.g. a product page) are exempt
+            hit = re.search(r"claude-(?:\d|sonnet|opus|haiku|fable|[a-z]+-\d)", text)
             self.assertIsNone(hit, rel)
 
     def test_spec_commands_in_readme(self):
@@ -88,8 +89,8 @@ class DocsTests(unittest.TestCase):
                 if re.match(r"[a-z]+:", target) or target.startswith("#"):
                     continue
                 path = target.split("#", 1)[0]
-                if path.startswith("examples/") or path.endswith("examples/demo/"):
-                    continue  # the demo is built separately
+                if path.startswith("examples/") and not os.path.isdir(os.path.join(REPO, "examples", "demo")):
+                    continue  # the demo lands separately; checked once it exists
                 self.assertTrue(os.path.exists(os.path.normpath(os.path.join(base, path))), f"{rel}: {target}")
 
     def test_guides_exist(self):
@@ -104,3 +105,21 @@ class DocsTests(unittest.TestCase):
         for rel in ("docs/concepts.md", "README.md"):
             for w in ("fleet-say", "not delivered", "fleet-verify", "fleet-rebase"):
                 self.assertIn(w, read(rel), rel)
+            self.assertRegex(read(rel), r"`3`[^\n]*(?:cap|nudge)", rel)
+            self.assertRegex(read(rel), r"`4`[^\n]*not delivered", rel)
+
+    def test_set_model_reviewer_behaviour(self):
+        for rel in ("README.md", "docs/concepts.md"):
+            t = read(rel)
+            self.assertIn("fleet:reviewer", t, rel)
+            self.assertIn("re-read your brief", t, rel)
+            self.assertRegex(t, r"(?is)reviewer.{0,250}(?:does not|no) restart", rel)
+
+    def test_plan_and_demo_in_readme(self):
+        r = read("README.md")
+        self.assertNotIn("fleet plan docs/spec.md", r)
+        self.assertIn("(examples/demo/README.md)", r)
+
+    def test_cli_set_model_text(self):
+        with open(os.path.join(REPO, "lib/fleetlib/cli.py"), encoding="utf-8") as f:
+            self.assertNotIn("model or effort", f.read())

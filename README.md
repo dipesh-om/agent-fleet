@@ -28,17 +28,21 @@ Python 3 (stdlib + PyYAML), bash, tmux, git, gh and Claude Code. MIT licence.
 $ git clone https://github.com/<owner>/agent-fleet && cd agent-fleet
 $ ./install.sh                    # copies bin/, lib/ and skills/; starts nothing
 $ fleet setup                     # once per machine; --check only prints the checklist
-$ fleet plan docs/spec.md         # Claude drafts fleet.yaml and one brief per track; you edit
+$ fleet plan ~/work/myapp/docs/spec.md   # Claude drafts fleet.yaml and one brief per track; you edit
 $ fleet launch                    # worktrees, sessions, first message; also starts the governor
 $ fleet status
 ```
+
+`fleet plan` takes the project from the repository that contains the spec: that
+repository becomes the project's `repo`, and the project is named after its
+folder unless you pass `--project <name>`.
 
 `fleet setup` is idempotent and asks before anything that needs `sudo` or
 downloads software. It checks `claude auth status` and `gh auth status` and
 tells you what to run if you are logged out; fleet never reads credentials.
 Add `~/.local/bin` to your `PATH` if the installer says so.
 
-A ready-made sample project lives in `examples/demo/`: a small repository with a
+A ready-made sample project lives in [examples/demo/](examples/demo/README.md): a small repository with a
 `fleet.yaml` and briefs you can read before trusting the tool with real work.
 
 ## Commands
@@ -55,7 +59,7 @@ A ready-made sample project lives in `examples/demo/`: a small repository with a
 | `fleet pause` | Stop all track sessions and push their work; the governor keeps running. |
 | `fleet resume` | Bring the tracks back after a pause. |
 | `fleet push [--project <p>] [track]` | Push every track's work to GitHub now; sessions keep running. |
-| `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | Edit that track's model in `fleet.yaml` and restart the track (same conversation). Aliases only. |
+| `fleet set-model <track> <controller\|reviewer\|subagents> <alias>` | Edit that track's model in `fleet.yaml`. Controller or subagents: restarts the track on the same conversation. Reviewer: rewrites the `<!-- fleet:reviewer -->` marker in the brief, does not restart, and prints a `fleet-say <project>/<track> "reviewer model is now X, re-read your brief"` line for you or the governor to run. Aliases only. |
 
 Helpers the governor uses (you can run them too):
 
@@ -70,7 +74,7 @@ Helpers the governor uses (you can run them too):
 has no transcript to check), `1` refused (busy, dialog, empty message, unknown
 target, multi-line draft), `3` nudge cap reached (2 per session per hour, unless
 `--no-cap`), `4` `not delivered`: the text never showed up in the session
-transcript within about 30 seconds, even after one retry. A caller must treat 4
+transcript (each attempt waits about 30 seconds, so up to about a minute with the one retry). A caller must treat 4
 as a failure, not as success.
 
 ## Why worktrees

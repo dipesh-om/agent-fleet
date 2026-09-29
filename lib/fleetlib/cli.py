@@ -13,7 +13,7 @@ COMMANDS = {
     "pause": "stop all track sessions (the governor keeps running)",
     "resume": "start the tracks again after a pause",
     "push": "push a track's branch",
-    "set-model": "change the model or effort of a role, track or project",
+    "set-model": "set the model of a track's controller, reviewer or subagents (alias only)",
 }
 
 USAGE = "usage: fleet <command> [args]\n\ncommands:\n" + "".join(
