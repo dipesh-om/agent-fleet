@@ -68,6 +68,13 @@ def _restore_or_drop(wt, path, env):
     return _git(wt, "--literal-pathspecs", "rm", "--cached", "-q", "-f", "--", path, env=env)
 
 
+def _has_secret_content(wt, path, env):
+    """True when the snapshot's added lines for this path look like they hold a secret (pattern scan)."""
+    r = _git(wt, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv",
+             "HEAD", "--", path, env=env)
+    return r.returncode == 0 and bool(secrets.scan_added_lines(r.stdout))
+
+
 def _snapshot(wt, branch, name, lines):
     """Build and push a wip snapshot commit; the real index and worktree are never touched."""
     tmp = tempfile.mkdtemp(prefix="fleet-snap-")
@@ -84,7 +91,7 @@ def _snapshot(wt, branch, name, lines):
             return None
         left_out = []
         for path in filter(None, changed.stdout.split("\0")):
-            if not secrets.is_secret_path(path):
+            if not secrets.is_secret_path(path) and not _has_secret_content(wt, path, env):
                 continue
             r = _restore_or_drop(wt, path, env)
             if r.returncode != 0:

@@ -115,6 +115,30 @@ class PushTrackTests(PushBase):
         self.assertTrue(self.origin("log", "-1", "--format=%s", snap).stdout.startswith("wip snapshot"))
         self.assertTrue(any(l.startswith("myapp/api: wip snapshot -> base-api-wip-snap") for l in lines), lines)
 
+    def test_snapshot_scans_content_and_names(self):
+        self.commit()
+        self.write("deploy.py", "aws = '" + k("AKIA", "ABCDEFGHIJKLMNOP") + "'\n")
+        self.write("notes.md", "fine\n")
+        for name in ("id_ed25519", "deploy/id_ecdsa", ".npmrc", ".netrc", ".pgpass", "prod.tfvars", "kubeconfig",
+                     ".docker/config.json", "service-account-prod.json", ".pypirc"):
+            self.write(name, "x\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        files = self.origin("ls-tree", "-r", "--name-only", snap).stdout.split()
+        self.assertEqual(sorted(files), ["README.md", "notes.md", "work.txt"])
+        self.assertIn("myapp/api: left out: deploy.py", lines)
+        self.assertIn("myapp/api: left out: .docker/config.json", lines)
+        self.assertNotIn("AKIA", "\n".join(lines))
+
+    def test_modified_tracked_file_with_a_key_keeps_head_version(self):
+        self.commit("conf.txt", "old\n")
+        self.write("conf.txt", "old\ntoken=" + k("gh", "p_", "a" * 36) + "\n")
+        self.write("other.txt", "y\n")
+        lines = self.pushing.push_track(self.p, self.t)
+        snap = self.origin_sha("refs/heads/base-api-wip-snap")
+        self.assertEqual(self.origin("show", snap + ":conf.txt").stdout, "old\n")
+        self.assertIn("myapp/api: left out: conf.txt", lines)
+
     def test_snapshot_leaves_index_and_worktree_untouched(self):
         self.commit()
         self.write("notes.md", "ideas\n")

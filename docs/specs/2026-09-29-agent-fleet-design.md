@@ -390,7 +390,7 @@ current step, what waits on the human, nudges used. Older history goes to
 | Detector error | Logged; safety steps already ran; retried next tick. |
 | GitHub unavailable | GitHub check skipped that tick; no events invented. |
 | Over-nudging | Caps in `fleet-tick`. |
-| Usage limit | Usage guard stops sessions and pushes each branch (fast-forward only) plus uncommitted work to `<branch>-wip-snap` through a temporary index; secret-looking files are left out and logged. |
+| Usage limit | Usage guard stops sessions and pushes each branch (fast-forward only) plus uncommitted work to `<branch>-wip-snap` through a temporary index; files with secret-looking names or added lines that match a secret pattern are left out and logged by path. |
 
 ## Testing
 
