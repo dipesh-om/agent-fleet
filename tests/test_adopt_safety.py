@@ -241,7 +241,7 @@ class Round2Tests(AdoptBase):
         self.legacy()
         self.adopt()
         r = self.fleet.run(["fleet-say", "myapp/a", "hi"])
-        self.assertIn("(observing; a human can pass --adopted for a one-off message; the governor never may)",
+        self.assertIn("(observing; a human can pass --adopted for a one-off message; the governor must not; best effort, `env` can bypass the check)",
                       r.stderr)
 
     def test_governor_cannot_use_adopted(self):

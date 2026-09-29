@@ -14,6 +14,10 @@ import uuid
 from . import paths, tmux
 from .tmux import sq
 
+# Deny rules every track session is launched with (beats allow in every mode): a track is not the
+# human, so it may not type into the governor or any session. Tracks are told to run none of these.
+TRACK_DENY = ("Bash(tmux:*)", "Bash(fleet-say:*)", "Bash(fleet:*)")
+
 DEFAULTS = {"enabled": True, "rc": None, "model": None, "effort": None, "mode": None, "env": {},
             "prompt": None, "kind": "track", "project": None, "track": None, "unset": [], "disallowed": []}
 

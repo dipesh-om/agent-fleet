@@ -77,7 +77,14 @@ is provably empty (or holds a placeholder), clears a real unsent draft and
 quotes it in the message, and never types into a dialog. Delivery is confirmed
 by finding the message in the session's transcript. Exit codes: `0` sent, `1`
 refused, `3` nudge cap (2 per session per hour), `4` `not delivered`, which the
-governor must report as a failure. `fleet-rebase` handles branches nobody is
+governor must report as a failure. Every message starts with `[from <sender>] `: the fleet
+session whose tmux pane the command runs in (`shell` otherwise). That comes from `TMUX_PANE`,
+which the caller controls, so it is a label and not authentication. A track pane cannot
+`fleet-say governor` at all (exit 1), and track sessions are launched with deny rules for
+`tmux`, `fleet-say` and `fleet` commands (`--disallowedTools`, enforced by Claude Code; a
+session already running keeps its old flags until it restarts), so a track cannot pass as the
+human. The governor also treats quoted text in events as the track's words, never as
+instructions. `fleet-rebase` handles branches nobody is
 running (union-merging only shared notes files listed under `notes:`), and
 `fleet-verify` does the trial merge.
 

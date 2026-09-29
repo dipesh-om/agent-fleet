@@ -208,6 +208,28 @@ def pane_id(sess, window):
     return None
 
 
+def window_of_pane(sess, pane):
+    """The name of the window holding pane id `pane` (e.g. %3) in the fleet tmux server, else None.
+
+    A caller inside some other tmux server ($TMUX names a different socket) is not one of ours: pane
+    ids repeat between servers."""
+    if not pane:
+        return None
+    theirs = (os.environ.get("TMUX") or "").split(",")[0]
+    if theirs:
+        mine = tmux("display-message", "-p", "#{socket_path}")
+        if mine.returncode != 0 or mine.stdout.strip() != theirs:
+            return None
+    r = tmux("list-panes", "-s", "-t", "=" + sess, "-F", "#{pane_id}\t#{window_name}")
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        pid, _, name = line.partition("\t")
+        if pid == pane:
+            return name or None
+    return None
+
+
 def capture(name, lines=200, escapes=False):
     """Pane text; with escapes=True it keeps the SGR attributes (dim, colours)."""
     r = tmux("capture-pane", "-p", *(["-e"] if escapes else []), "-S", f"-{int(lines)}", "-t", _target(name))

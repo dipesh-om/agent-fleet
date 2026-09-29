@@ -19,6 +19,8 @@ def track_record(p, t, cfg):
                 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(t.compact_at)},
         "prompt": "Read and follow your brief: " + t.brief,
         "kind": "track", "project": p.name, "track": t.name,
+        # a track has no reason to type into another session: with these it cannot pass as the human
+        "disallowed": list(supervisor.TRACK_DENY),
     }
 
 

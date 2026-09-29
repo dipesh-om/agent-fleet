@@ -80,7 +80,7 @@ The timer that `fleet setup` installs is already on, so an adoption starts
 **observe-only**: real ticks detect events for the session and log each one once to
 `tick.log` (`observed: myapp/a ...`) but send nothing to the governor, and
 `fleet-say` refuses to type into it (`--adopted` overrides, for one message a human
-types; the governor is refused even with it). This is what keeps the old supervisor and fleet from both driving
+types; the governor is told not to use it, and `fleet-say` refuses it when it runs in the governor's pane, best effort: `env` can hide the pane). This is what keeps the old supervisor and fleet from both driving
 the same window while you compare.
 
 0. **Write the project's `fleet.yaml`** listing the track (`fleet plan`, or by hand),

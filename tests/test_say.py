@@ -59,9 +59,11 @@ class SayTests(FleetTestCase):
     def lines(self):
         try:
             with open(self.inp) as f:
-                return f.read().splitlines()
+                text = f.read()
         except OSError:
             return []
+        # the CLI tags every message with its sender; these tests are about the text that follows
+        return text.replace("[from shell] ", "").splitlines()
 
     def wait_lines(self, n):
         self.assertTrue(wait_for(lambda: len(self.lines()) >= n), self.lines())
@@ -132,10 +134,15 @@ class SayTests(FleetTestCase):
     def test_leading_slash_bang_hash_are_neutralised(self):
         self.start()
         for i, m in enumerate(("/clear", "!rm x", "#note"), 1):
-            self.assertEqual(self.cli("myapp/api", m, "--no-cap").returncode, 0)
+            self.assertTrue(self.say.say_ex("myapp/api", m, time.time(), False)[0])
             self.assertEqual(self.wait_lines(i)[-1], "Message from the governor: " + m)
         self.assertEqual(self.cli("myapp/api", "see /clear and !x", "--no-cap").returncode, 0)
         self.assertEqual(self.wait_lines(4)[-1], "see /clear and !x")
+
+    def test_cli_tag_keeps_specials_from_the_tui(self):
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "/clear", "--no-cap").returncode, 0)
+        self.assertTrue(wait_for(lambda: "[from shell] /clear" in open(self.inp).read()))
 
     def test_tabs_and_control_characters_become_spaces(self):
         self.start()
@@ -406,7 +413,7 @@ class SayTests(FleetTestCase):
     def test_leading_specials_are_neutralised_even_after_whitespace(self):
         self.start()
         for i, m in enumerate(("  /clear", "\n!rm x", "?", "@file.txt", "\t#note"), 1):
-            self.assertEqual(self.cli("myapp/api", m, "--no-cap").returncode, 0)
+            self.assertTrue(self.say.say_ex("myapp/api", m, time.time(), False)[0])
             self.idle()
             self.assertEqual(self.wait_lines(i)[-1], "Message from the governor: " + m.strip().replace("\n", " / "))
 
@@ -539,7 +546,7 @@ class SayTests(FleetTestCase):
     def test_delivery_is_confirmed_in_the_transcript(self):
         self.start()
         self.assertEqual(self.cli("myapp/api", "hello there").returncode, 0)
-        self.assertEqual(self.transcript_texts(), ["hello there"])
+        self.assertEqual(self.transcript_texts(), ["[from shell] hello there"])
 
     def test_an_earlier_identical_message_does_not_confirm(self):
         os.environ["STUB_DROP"] = "99"

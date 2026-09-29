@@ -39,6 +39,11 @@ leading whitespace) with `/`, `!`, `#`, `?` or `@` gets "Message from the
 governor: " in front so the TUI never sees a command, bash mode, memory note,
 help or file mention.
 
+From the command line every message starts with `[from <sender>] `: the name of the fleet session
+whose tmux pane the command runs in (from TMUX_PANE, so best effort), else `shell`. A track pane
+cannot message the governor at all (exit 1): the human reaches the governor through Remote Control
+or the attached terminal, and a track's words must not pass as theirs.
+
 Delivery is confirmed: a user (or queued) record starting with the message text
 must show up in the target session's transcript (registry session id,
 `fleetlib.transcript`) within DELIVERY_WAIT seconds. If not, one retry: a last
@@ -69,7 +74,7 @@ import sys
 import tempfile
 import time
 
-from . import config, paths, supervisor, tmux, tracksel, transcript
+from . import config, paths, supervisor, textsafe, tmux, tracksel, transcript
 
 CAP = 2
 WINDOW = 3600
@@ -522,6 +527,17 @@ def resolve_name(arg, project=None):
     return "governor" if sel is None else f"{sel[0].name}/{sel[1].name}"
 
 
+def sender():
+    """Who is calling: the name of the fleet session whose pane this runs in, else `shell`.
+
+    Best effort: it reads TMUX_PANE, which the caller controls. It tags messages so the receiver can
+    tell a track's words from a person's; it is not authentication."""
+    name = tmux.window_of_pane(tmux.session(), os.environ.get("TMUX_PANE", ""))
+    if name and (name == "governor" or supervisor.get(name) is not None):
+        return textsafe.strip(name)
+    return "shell"
+
+
 def main(argv):
     seen = set()
     try:
@@ -544,7 +560,7 @@ def main(argv):
     if supervisor.observing(rec):
         if "--adopted" not in seen:
             print(f"fleet-say: {name} is adopted and not yet cut over (observing; a human can pass --adopted for "
-                  "a one-off message; the governor never may): the supervisor that started it may be typing "
+                  "a one-off message; the governor must not; best effort, `env` can bypass the check): the supervisor that started it may be typing "
                   "into the same window, and two writers garble the session. Cut over with "
                   f"`fleet adopt --live {rec.get('project')} {rec.get('track')}` once the old supervisor is off",
                   file=sys.stderr)
@@ -554,7 +570,16 @@ def main(argv):
             print(f"fleet-say: {name} is observing; --adopted is for a human, not the governor. "
                   "Tell the human instead", file=sys.stderr)
             return 1
-    ok, code, note = say_ex(name, pos[1], time.time(), "--no-cap" not in seen)
+    who = sender()
+    if name == "governor" and who not in ("governor", "shell"):
+        print(f"fleet-say: {who} cannot message the governor: a track's words are not the human's. "
+              "Report through your work (PR, commits) instead; the human writes to the governor "
+              "through Remote Control or the attached terminal", file=sys.stderr)
+        return 1
+    msg = pos[1]
+    if one_line(msg.strip()).strip():  # an empty message stays empty and is refused as such
+        msg = f"[from {who}] {msg}"
+    ok, code, note = say_ex(name, msg, time.time(), "--no-cap" not in seen)
     if ok:
         print(f"{name}: {note}" if note else f"sent to {name}")
         return 0
