@@ -13,7 +13,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "lib"))
 
-from fleetlib.secrets import KEY_PATTERNS  # noqa: E402  (one definition of the key patterns)
+from fleetlib.secrets import KEY_PATTERNS, looks_like_key  # noqa: E402  (one definition of the key patterns)
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 ALLOWED_EMAILS = {"noreply@anthropic.com"}
@@ -26,30 +26,10 @@ ALLOWED_DOMAINS = {"github.com", "claude.ai", "code.claude.com", "anthropic.com"
                    "claude.com", "example.com",
                    "fonts.googleapis.com", "fonts.gstatic.com"}
 LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
-HEX = re.compile(r"^[0-9a-fA-F]+$")
-UUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
-
-
-def _classes(s):
-    return sum(bool(re.search(p, s)) for p in ("[a-z]", "[A-Z]", "[0-9]", r"[+/=_-]"))
 
 
 def _long_run_findings(text):
-    out = []
-    for m in LONG_RUN.finditer(text):
-        run = m.group(0)
-        if HEX.match(run) or UUID.match(run):
-            continue
-        segs = run.split("/")
-        words = sum(bool(re.match(r"^[a-z][a-z0-9_.-]*$", x)) for x in segs)
-        if len(segs) > 1 and max(map(len, segs)) < 40 and words * 2 >= len(segs):
-            continue  # ordinary path
-        if _classes(run) >= 3:
-            tokens = re.split(r"[-_/=+]", run)
-            if max(len(t) for t in tokens) < 20 and "-" in run and not re.search(r"[A-Z]", run):
-                continue  # kebab-case slug
-            out.append("key-like: " + run)
-    return out
+    return ["key-like: " + m.group(0) for m in LONG_RUN.finditer(text) if looks_like_key(m.group(0))]
 
 
 def scan_text(text, deny):

@@ -73,7 +73,7 @@ Helpers the governor uses (you can run them too):
 | Helper | Does |
 |---|---|
 | `fleet-say <track> "<msg>"` | Type a message into a session, prefixed `[from <sender>] ` (the fleet session whose pane runs it, else `shell`; a label, not authentication). Refused when a track pane addresses `governor`. Refuses if the pane is busy or in a dialog; a real unsent draft is cleared and quoted, never lost. Delivery is confirmed in the session transcript. |
-| `fleet-verify <pr>` | Trial-merge the PR in a throwaway worktree off `base`, run `checks`, list changed files, scan for secrets, clean up. Never pushes. Exit 0 only when every step passed. |
+| `fleet-verify <pr>` | Trial-merge the PR in a throwaway worktree off `base`, run `checks`, list changed files, pattern-scan the added lines for secrets (a heuristic, not a guarantee), clean up. Never pushes. Exit 0 only when every step passed. |
 | `fleet-verify --together [<pr> ...]` | Merge several track PRs in `mergeOrder` in one throwaway worktree and report conflicts or duplicate definitions between them; `fleet-verify <pr>` also has a `process` step that flags refused actions done anyway. Never merges. Standing rules and `authority` are in [docs/concepts.md](docs/concepts.md). |
 | `fleet-rebase <branch>` | Rebase a branch that has no running session onto `base`; only conflicts in shared notes files are resolved (keep both sides); runs `checks`, then `push --force-with-lease` of that branch only. |
 | `fleet-trust <dir>` | Mark a directory trusted for Claude Code (explicit, on purpose). |
@@ -100,7 +100,7 @@ untracked files in a worktree.
 $ fleet launch api                       # just one track
 $ fleet status ui                        # detail for one track
 $ fleet set-model ui reviewer opus       # after the governor suggests it and you agree
-$ fleet-verify 12                        # is PR #12 safe to merge?
+$ fleet-verify 12                        # do the checks pass for PR #12? (a green run is not a security review)
 $ fleet-say api "brief says stop after Task 6: open the PR"
 sent to myapp/api
 $ fleet pause                            # usage limit close, or you are leaving

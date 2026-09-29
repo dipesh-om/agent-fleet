@@ -4,7 +4,7 @@ Nothing is ever pushed. The worktree lives under the state dir and is removed in
 no other worktree is touched. The PR and base are fetched into private refs (refs/fleet-verify/...),
 also removed at the end, so concurrent runs never share FETCH_HEAD or origin/<base>.
 The gate must never pass falsely: a git failure while scanning, an empty `checks` list and a check
-that cannot run all fail the run. Findings from the secret scan name the file and the rule, never the text.
+that cannot run all fail the run. The secret scan is a pattern scan (not a guarantee that nothing sensitive is present). Its findings name the file and the rule, never the text.
 `together` (fleet-verify --together) merges several track PRs in order onto base and checks the whole;
 it records nothing in verify.jsonl, so quality never counts a combined run against one track.
 An unknown PR exits 1 with `PR not found` and records nothing (there is no track to blame).
