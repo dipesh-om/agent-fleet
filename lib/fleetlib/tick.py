@@ -76,7 +76,7 @@ def _step(label, fn, default=None):
 
 # -- detectors
 
-def _check_sessions(p, st, live, now, tz=None):
+def _check_sessions(p, st, live, now, tz=None, dry=False):
     """(event lines, a limit condition is new) for the registered, live tracks of one project."""
     conds, scope = [], set()
     for t in p.tracks.values():
@@ -92,10 +92,24 @@ def _check_sessions(p, st, live, now, tz=None):
         got = _step(f"{name} detectors", one)
         if got is None:
             continue
+        if rec.get("observe") and not dry:
+            _note_observed(st, name, got)  # detected, logged once, never sent to the governor
+            continue
         conds.extend(got)
         scope.add(name)
     limit_new = any(c.kind == "limit" and c.key not in st["active"] for c in conds)
     return events.fresh(st, conds, scope), limit_new
+
+
+def _note_observed(st, name, conds):
+    seen = st.setdefault("observed", {})
+    present = {c.key for c in conds}
+    for key in [k for k in seen if events._name(k) == name and k not in present]:
+        del seen[key]
+    for c in conds:
+        if c.key not in seen:
+            seen[c.key] = time.time()
+            log(f"observed: {name} {c.text}")
 
 
 def _check_github(p, dry):
@@ -111,7 +125,7 @@ def _check_github(p, dry):
 
 def _check_project(cfg, p, st, live, now, dry):
     lines, limit = [], False
-    got = _step(f"{p.name} sessions", lambda: _check_sessions(p, st, live, now, cfg.get("timezone") or "UTC"))
+    got = _step(f"{p.name} sessions", lambda: _check_sessions(p, st, live, now, cfg.get("timezone") or "UTC", dry))
     if got:
         lines += got[0]
         limit = got[1]
@@ -168,8 +182,13 @@ def _run(dry):
     out = []
 
     if dry:
-        out.append(f"dry run: would sync {len(supervisor.all_sessions())} registered sessions "
+        recs = supervisor.all_sessions()
+        adopted = [s for s in recs if s.get("adopted")]
+        out.append(f"dry run: would sync {len(recs) - len(adopted)} registered sessions "
                    "and restart any that stopped (skipped)")
+        if adopted:
+            out.append(f"dry run: {len(adopted)} adopted (observing/watch-only) are never restarted "
+                       "unless cut over with --live --restart")
         out.append(f"dry run: would run the usage guard ({USAGE_CMD}, at most every 10 min; skipped)")
     else:
         def sync():

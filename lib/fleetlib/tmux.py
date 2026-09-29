@@ -141,18 +141,26 @@ def windows():
     return out
 
 
-def window_pid(sess, window):
-    """Pane pid of the window with exactly this name in that tmux session, else None.
+def window_matches(sess, window):
+    """[(pane pid, pane count)] of every window with exactly this name in that tmux session.
 
     Matched in Python: tmux target syntax falls back to prefix matching for some commands."""
-    r = tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}\t#{pane_pid}")
+    r = tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}\t#{pane_pid}\t#{window_panes}")
     if r.returncode != 0:
-        return None
+        return []
+    out = []
     for line in r.stdout.splitlines():
-        n, _, pid = line.partition("\t")
-        if n == window and pid.strip().isdigit():
-            return int(pid)
-    return None
+        n, _, rest = line.partition("\t")
+        pid, _, panes = rest.partition("\t")
+        if n == window and pid.strip().isdigit() and panes.strip().isdigit():
+            out.append((int(pid), int(panes)))
+    return out
+
+
+def window_pid(sess, window):
+    """Pane pid of the window with exactly this name in that tmux session, else None."""
+    m = window_matches(sess, window)
+    return m[0][0] if m else None
 
 
 def capture(name, lines=200, escapes=False):

@@ -94,7 +94,7 @@ _FOOTER = re.compile(r"^(?:enter to confirm|esc to cancel|press enter to continu
 PREFIX = "Message from the governor: "
 SPECIAL = ("/", "!", "#", "?", "@")
 PLACEHOLDERS = (re.compile(r'^Try ".*"$'),)
-USAGE = "usage: fleet-say [--project <project>] <track | project/track | governor> \"<message>\" [--no-cap]"
+USAGE = "usage: fleet-say [--project <project>] <track | project/track | governor> \"<message>\" [--no-cap] [--adopted]"
 
 _ANSI = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 _TOKEN = re.compile(r"\x1b\[([0-9;:]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.|(.)", re.S)
@@ -522,7 +522,7 @@ def resolve_name(arg, project=None):
 def main(argv):
     seen = set()
     try:
-        proj, pos = tracksel.parse_project_flag(argv, USAGE, flags=("-h", "--help", "--no-cap"),
+        proj, pos = tracksel.parse_project_flag(argv, USAGE, flags=("-h", "--help", "--no-cap", "--adopted"),
                                                 seen=seen, literal_at=1)
         if seen & {"-h", "--help"}:
             print(USAGE)
@@ -536,6 +536,13 @@ def main(argv):
         name = resolve_name(pos[0], proj)
     except tracksel.SelectError as e:
         print(f"fleet-say: {e}", file=sys.stderr)
+        return 1
+    rec = supervisor.get(name)
+    if rec and rec.get("adopted") and rec.get("observe") and "--adopted" not in seen:
+        print(f"fleet-say: {name} is adopted and still observe-only: the supervisor that started it may "
+              "be typing into the same window, and two writers garble the session. Cut over with "
+              f"`fleet adopt --live {rec.get('project')} {rec.get('track')}` once the old supervisor is off, "
+              "or pass --adopted for a one-off message you type yourself", file=sys.stderr)
         return 1
     ok, code, note = say_ex(name, pos[1], time.time(), "--no-cap" not in seen)
     if ok:

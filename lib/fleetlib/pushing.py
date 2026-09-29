@@ -129,8 +129,11 @@ def _push_track(p, t):
 def _push_track_inner(p, t):
     """(report lines, info) for one track; info: pushed / rejected / snap."""
     name = f"{p.name}/{t.name}"
-    wt = project.worktree_path(p, t)
     info = {"pushed": False, "rejected": False, "snap": None}
+    rec = supervisor.get(name)
+    if rec and rec.get("adopted"):  # its worktree is not the one fleet derives
+        return [f"{name}: adopted, not pushed (push it from its own worktree)"], info
+    wt = project.worktree_path(p, t)
     lines = []
     if not os.path.isdir(wt):
         return [f"{name}: nothing to push (no worktree yet)"], info
@@ -194,6 +197,9 @@ def _pause(reason):
         supervisor.update(rec["name"], {"enabled": False, "paused_by": reason})
         supervisor.stop(rec["name"])
         lines.append(f"{rec['name']}: paused")
+    for rec in supervisor.all_sessions():
+        if rec.get("kind") == "track" and rec.get("adopted"):
+            lines.append(f"{rec['name']}: adopted, not paused")
     names = {r["name"] for r in recs}
     for p, t in _registered():
         if f"{p.name}/{t.name}" in names:

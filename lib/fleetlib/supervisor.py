@@ -88,6 +88,20 @@ def register(rec):
     return new
 
 
+def replace(rec, guard=None):
+    """Swap in exactly this record (nothing carried over) in one locked edit.
+
+    guard(old_record_or_None, all_records) may raise to refuse; nothing is written then."""
+    with _edit() as d:
+        old = next((s for s in d["sessions"] if s["name"] == rec["name"]), None)
+        if guard:
+            guard(old, d["sessions"])
+        new = {**DEFAULTS, **rec}
+        new["env"] = dict(new["env"] or {})
+        d["sessions"] = [s for s in d["sessions"] if s["name"] != rec["name"]] + [new]
+    return new
+
+
 def unregister(name):
     with _edit() as d:
         d["sessions"] = [s for s in d["sessions"] if s["name"] != name]
@@ -164,10 +178,15 @@ def sync():
         if rec.get("adopted"):
             # Somebody else's window: watch-only unless the human opted in (`fleet adopt --restart`),
             # and even then never created, only relaunched (--resume) when Claude has left a bare shell.
-            if not rec.get("restart"):
-                continue
-            if name not in existing:
-                acted.append(f"{name}: SKIP (adopted window is gone)")
+            if not rec.get("restart") or rec.get("observe", True):
+                continue  # observing: another supervisor may still drive this window
+            sess, _, win = (rec.get("tmux_target") or "").replace("=", "").partition(":")
+            panes = tmux.window_matches(sess, win)
+            if name not in existing or len(panes) != 1:
+                acted.append(f"{name}: SKIP (adopted window is gone)"
+                             if not panes else f"{name}: SKIP (adopted window is ambiguous)")
+            elif panes[0][1] != 1:
+                acted.append(f"{name}: SKIP (adopted window has {panes[0][1]} panes)")
             elif not existing[name] and (not os.path.isdir(rec["cwd"]) or not has_transcript(rec)):
                 acted.append(f"{name}: SKIP (adopted: no session to resume)")
             elif not existing[name]:

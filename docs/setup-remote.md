@@ -71,37 +71,62 @@ Sessions are reached with Claude Code Remote Control from the Claude app or
 
 Already have Claude Code sessions running under some other supervisor, in a tmux
 session and windows fleet did not create? Do not rename them and do not relaunch
-them. Adopt them: fleet then watches each one where it is. One tmux target is
-`<session>:<window>`, for example `main:myapp-a`.
+them. Adopt them: fleet then watches each one where it is. A tmux target is
+`<session>:<window>`, for example `legacy:myapp-a`; the window must have exactly one
+pane and a name no other window in that session shares. Windows inside fleet's own
+tmux session are refused.
 
-1. **Adopt each live session in dry-run.** You need its Claude session id (a
-   UUID), its working directory and its tmux window. Adopting starts, restarts,
-   renames and types nothing, and refuses if the window does not exist.
+The timer that `fleet setup` installs is already on, so an adoption starts
+**observe-only**: real ticks detect events for the session and log each one once to
+`tick.log` (`observed: myapp/a ...`) but send nothing to the governor, and
+`fleet-say` refuses to type into it (`--adopted` overrides, for one message you
+type yourself). This is what keeps the old supervisor and fleet from both driving
+the same window while you compare.
+
+0. **Write the project's `fleet.yaml`** listing the track (`fleet plan`, or by hand),
+   so fleet-tick, `fleet status` and `fleet-say` know it. With the track present,
+   its model, mode and env are copied into the record for a later `--restart`
+   relaunch; without it a relaunch is bare (`claude --resume` only).
+1. **Adopt each live session.** You need its Claude session id (a UUID), its
+   working directory and its tmux window. Adopting starts, restarts, renames and
+   types nothing, and refuses if the window does not exist. It warns (does not
+   refuse) when no transcript exists yet or no `claude` runs in the pane.
 
    ```console
-   $ fleet adopt myapp a --session-id <uuid> --cwd ~/src/myapp-a --tmux-target main:myapp-a
+   $ fleet adopt myapp a --session-id <uuid> --cwd ~/src/myapp-a --tmux-target legacy:myapp-a
    $ fleet-tick --dry-run          # prints the events fleet would send; sends nothing
+   $ fleet status                  # the track shows as e.g. "asking (observing)"
    ```
-
-   By default an adopted session is watch-only (`--no-restart`): the supervisor
-   never relaunches it and `fleet stop`, `fleet start` and `fleet pause` skip it.
-   `--restart` is the opt-in that lets the supervisor run `claude --resume` in
-   that same window when Claude has left a bare shell there; it never creates or
-   kills the window. `--force` replaces an earlier adoption.
 2. **Compare for about an hour.** Run `fleet-tick --dry-run` now and then and set
    its events beside what the old supervisor does for the same sessions
    (finished, asking, stalled...). Fix the project file or the adoption if they
    disagree.
-3. **Cut over one session at a time.** Turn the old supervisor off for that
-   session first, then let fleet take over: on Linux
-   `systemctl --user enable --now fleet-tick.timer` (macOS: the launchd agent
-   `dev.agent-fleet.tick`, as in [setup-local.md](setup-local.md)). Check
-   `fleet status` afterwards.
+3. **Cut over one session at a time.** First disable the old supervisor for that
+   session. Only then run
+
+   ```console
+   $ fleet adopt --live myapp a            # events reach the governor; fleet-say works
+   $ fleet adopt --live myapp a --restart  # also relaunch with --resume if Claude exits
+   ```
+
+   `--live` changes nothing else in the record. Use `--restart` only after the old
+   supervisor is off for that session: a second supervisor relaunching the same
+   window is exactly the collision to avoid. Without `--restart` (the default,
+   also spelled `--no-restart`) the session stays watch-only and is never
+   relaunched. Even with it, the window is never created or killed, and a restart
+   is skipped if the window has gone or gained more panes. Enable the timer if it
+   is not on yet: `systemctl --user enable --now fleet-tick.timer` (macOS: the
+   launchd agent `dev.agent-fleet.tick`, as in [setup-local.md](setup-local.md)).
 
 **Never let both systems type into the same session.** Two supervisors nudging
-one window interleave their text and confuse the agent. Disable the old one for
-a session before fleet is allowed to talk to it (before the timer is enabled and
-before you use `fleet-say` on it), and keep it disabled.
+one window interleave their text and confuse the agent. Keep the old one
+disabled for a session before it goes live in fleet.
+
+Adopted sessions are never stopped or started by fleet: `fleet stop` and
+`fleet start` refuse them, and `fleet pause` (or the usage guard) prints
+`myapp/a: adopted, not paused` and leaves them running. `fleet push` skips them
+(`myapp/a: adopted, not pushed`) because their worktree is not the one fleet
+derives; push from their own worktree. `fleet set-model` edits the file only.
 
 **Un-adopt** with `fleet adopt --remove myapp a`. It deletes the record only;
 the tmux window and the session in it are not touched. It refuses records that

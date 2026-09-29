@@ -49,6 +49,30 @@ class AdoptBase(FleetTestCase):
         self.assertTrue(wait_for(lambda: "❯" in self.pane(session, window)))
         return f"{session}:{window}"
 
+    def live(self, *extra, proj="myapp", track="a"):
+        return self.fleet.run(["fleet", "adopt", "--live", proj, track, *extra])
+
+    def plain_window(self, name, session="legacy", panes=1):
+        if self.fleet.tmux("has-session", "-t", "=" + session).returncode != 0:
+            self.fleet.tmux("new-session", "-d", "-s", session, "-n", "base", "sleep", "600")
+        self.assertEqual(self.fleet.tmux("new-window", "-d", "-t", "=" + session + ":", "-n", name,
+                                         "sleep", "600").returncode, 0)
+        for _ in range(panes - 1):
+            self.fleet.tmux("split-window", "-d", "-t", f"={session}:={name}", "sleep", "600")
+
+    def kill_claude(self):
+        """End the stub so the window falls back to a bare shell."""
+        kids, comm = self.tmux.proc_tree()
+        stack, seen = [self.tmux.window_pid("legacy", "myapp-a")], set()
+        while stack:
+            pid = stack.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            if "claude" in comm.get(pid, ""):
+                os.kill(pid, signal.SIGKILL)
+            stack.extend(kids.get(pid, []))
+
     def pane(self, session="legacy", window="myapp-a"):
         return self.fleet.tmux("capture-pane", "-p", "-t", f"={session}:={window}").stdout
 
@@ -125,6 +149,9 @@ class AdoptRecordTests(AdoptBase):
         self.assertEqual((rec["project"], rec["track"], rec["kind"]), ("myapp", "a", "track"))
         self.assertIn("will not", r.stdout)
         self.assertIn("watch-only", r.stdout)
+        self.assertTrue(rec["observe"])
+        self.assertIn("observe", r.stdout)
+        self.assertNotIn("only when asked", r.stdout)
         self.assertIn("legacy:myapp-a", r.stdout)
 
     def test_idempotent_needs_force(self):
@@ -154,6 +181,7 @@ class AdoptRecordTests(AdoptBase):
         self.assertFalse(self.sup.get("myapp/a")["restart"])
         self.assertEqual(self.adopt("--force", "--restart").returncode, 0)
         self.assertTrue(self.sup.get("myapp/a")["restart"])
+        self.assertTrue(self.sup.get("myapp/a")["observe"])
         self.assertEqual(self.adopt("--force", "--restart", "--no-restart").returncode, 1)
 
     def test_remove_leaves_window_alone(self):
@@ -194,26 +222,17 @@ class AdoptLiveTests(AdoptBase):
         self.assertIn("asking", t.stdout)
         self.assertEqual((self.windows(), self.pane(), self.keys(), read(self.inp)), before)
         s = self.fleet.run(["fleet", "status"])
-        self.assertRegex(s.stdout, r"(?m)^a\s+asking\b")
+        self.assertRegex(s.stdout, r"(?m)^a\s+asking \(observing\)")
         self.assertIs(self.tmux.windows().get("myapp/a"), True)
-
-    def kill_claude(self):
-        """End the stub so the window falls back to a bare shell."""
-        kids, comm = self.tmux.proc_tree()
-        stack, seen = [self.tmux.window_pid("legacy", "myapp-a")], set()
-        while stack:
-            pid = stack.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            if "claude" in comm.get(pid, ""):
-                os.kill(pid, signal.SIGKILL)
-            stack.extend(kids.get(pid, []))
 
     def test_say_types_into_the_adopted_window(self):
         self.legacy()
         self.adopt()
         r = self.fleet.run(["fleet-say", "myapp/a", "hello there"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--adopted", r.stderr)
+        self.assertEqual(read(self.inp), "")
+        r = self.fleet.run(["fleet-say", "myapp/a", "hello there", "--adopted"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(wait_for(lambda: "hello there" in read(self.inp)))
 
@@ -226,7 +245,7 @@ class AdoptLiveTests(AdoptBase):
             self.assertEqual(r.returncode, 1, r.stdout)
             self.assertIn("adopted", r.stderr)
         r = self.fleet.run(["fleet", "pause"])
-        self.assertNotIn("myapp/a", r.stdout)
+        self.assertNotIn("myapp/a: paused", r.stdout)
         self.assertTrue(self.sup.get("myapp/a")["enabled"])
         self.sup.stop("myapp/a")  # defence in depth: never C-c an adopted pane
         self.tmux.kill_window("myapp/a")
@@ -235,6 +254,12 @@ class AdoptLiveTests(AdoptBase):
     def test_restart_optin_relaunches_only_in_that_target(self):
         self.legacy()
         self.adopt("--restart")
+        self.kill_claude()
+        self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/a") is False))
+        self.assertEqual(self.sup.sync(), [])  # still observing: restart is inert until --live
+        self.assertEqual(self.live().returncode, 0)
+        self.assertEqual(self.sup.sync(), ["myapp/a: restarted"])
+        self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/a")))
         self.assertEqual(self.sup.sync(), [])  # Claude alive: nothing to do
         self.kill_claude()
         self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/a") is False))
@@ -258,6 +283,7 @@ class AdoptLiveTests(AdoptBase):
     def test_gone_window_is_never_recreated(self):
         self.legacy()
         self.adopt("--restart")
+        self.live()
         self.fleet.tmux("new-window", "-d", "-t", "=legacy:", "-n", "keep", "sleep", "60")
         self.fleet.tmux("kill-window", "-t", "=legacy:=myapp-a")
         before = self.windows()

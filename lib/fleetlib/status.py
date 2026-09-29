@@ -127,6 +127,8 @@ def build_rows(p, prs, now=None):
             else:
                 pane = tmux.capture(name) if STATE_HOOK is not None else ""
                 row["state"] = _refine(p, t, rec, info, pane) or "running"
+                if rec.get("adopted") and rec.get("observe"):
+                    row["state"] += " (observing)"
         rows.append(row)
     return rows
 

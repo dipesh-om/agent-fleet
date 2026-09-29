@@ -12,7 +12,7 @@ HOUR = 3600
 
 DEFAULT_STATE = {
     "active": {}, "pending": [], "sent": [], "last_usage_check": 0,
-    "digest_fired": [], "quality_sent": {},
+    "digest_fired": [], "quality_sent": {}, "observed": {},
 }
 
 
