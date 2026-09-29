@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How the Fleet Runs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column; each diagram sits in its own scrollable panel; roles keep one color each across the page. */
+:root {
+  --bg: #f5f7f6;
+  --surface: #ffffff;
+  --fg: #1b2420;
+  --muted: #5a6560;
+  --line: #d7ddd9;
+  --human: #b3261e;
+  --human-soft: #fbe9e7;
+  --gov: #0e6b5c;
+  --gov-soft: #e1f2ee;
+  --track: #2f5bd3;
+  --track-soft: #e7edfc;
+  --plan: #7a5a00;
+  --plan-soft: #fbf1d6;
+  --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+  --font-body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111614; --surface: #19201d; --fg: #e5ebe8; --muted: #9aa6a0; --line: #2c3531;
+    --human: #ff8a80; --human-soft: #3a1c1a; --gov: #5fd0b8; --gov-soft: #14302a;
+    --track: #8aa8ff; --track-soft: #1c2640; --plan: #f0c75e; --plan-soft: #33290f; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111614; --surface: #19201d; --fg: #e5ebe8; --muted: #9aa6a0; --line: #2c3531;
+  --human: #ff8a80; --human-soft: #3a1c1a; --gov: #5fd0b8; --gov-soft: #14302a;
+  --track: #8aa8ff; --track-soft: #1c2640; --plan: #f0c75e; --plan-soft: #33290f; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 1.0625rem; line-height: 1.6; }
+.page { max-width: 820px; margin: 0 auto; padding-inline: 16px; padding-block: 40px 72px; display: grid; gap: 44px; }
+header { display: grid; gap: 12px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: 2.3rem; }
+h2 { font-size: 1.6rem; }
+h3 { font-size: 1.2rem; }
+p { margin: 0; max-width: 68ch; }
+.lede { font-size: 1.2rem; color: var(--muted); }
+section { display: grid; gap: 16px; min-width: 0; }
+.cast { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.who { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; align-content: start; }
+.who p { font-size: 0.95rem; }
+.who.human { border-left-color: var(--human); }
+.who.gov { border-left-color: var(--gov); }
+.who.track { border-left-color: var(--track); }
+.who.plan { border-left-color: var(--plan); }
+.who .role { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.diagram { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; overflow-x: auto; }
+.diagram pre.mermaid { margin: 0; min-width: 560px; background: transparent; font-family: var(--font-body); }
+.caption { font-size: 0.9rem; color: var(--muted); }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 0.95rem; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--font-mono); font-size: 0.74rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+.tag { font-family: var(--font-mono); font-size: 0.75rem; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.tag.plan { background: var(--plan-soft); color: var(--plan); }
+.tag.human { background: var(--human-soft); color: var(--human); }
+.tag.gov { background: var(--gov-soft); color: var(--gov); }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--gov-soft); padding: 0.1em 0.35em; border-radius: 4px; }
+ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; max-width: 68ch; }
+.note { font-size: 0.9rem; color: var(--muted); }
+footer { font-size: 0.85rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+</head>
+<body>
+
+<main class="page">
+  <header>
+    <span class="eyebrow">agent-fleet · learning notes</span>
+    <h1>How the Fleet Runs</h1>
+    <p class="lede">Who does what, what wakes whom, and exactly where the human comes in. Items marked <span class="tag plan">planned</span> are approved but not built yet.</p>
+  </header>
+
+  <section aria-labelledby="cast">
+    <h2 id="cast">The cast</h2>
+    <div class="cast">
+      <div class="who human"><span class="role">human · you</span><h3>Decides and merges</h3><p>Answers real decisions, sets standing rules, merges every PR.</p></div>
+      <div class="who gov"><span class="role">script · no model · every 2 min</span><h3>fleet-tick</h3><p>Checks sessions, subagent logs, GitHub, usage and the clock. Costs nothing. Wakes the governor only when something changed.</p></div>
+      <div class="who gov"><span class="role">claude · sonnet · medium effort</span><h3>Governor</h3><p>Reads events and your messages. Nudges, answers routine questions, relays decisions, verifies PRs. Never writes code, never merges.</p></div>
+      <div class="who track"><span class="role">claude · sonnet</span><h3>Track controller</h3><p>One per track. Follows its brief and plan, hands out tasks, keeps the ledger, opens the PR.</p></div>
+      <div class="who track"><span class="role">subagents · sonnet / opus</span><h3>Implementer and reviewer</h3><p>Fresh context per task. The implementer writes the test and code; the reviewer (Opus) judges it.</p></div>
+      <div class="who plan"><span class="role">claude · opus · on demand</span><h3>Investigator <span class="tag plan">proposed</span></h3><p>Started by the governor for deep questions (why did this happen, what is the right fix). Reports to you, then ends.</p></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="map">
+    <h2 id="map">The system map</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart LR
+  H(["You (phone or laptop)"])
+  subgraph Box["Server (always on)"]
+    T["fleet-tick<br/>script, every 2 min"]
+    G["Governor<br/>Sonnet"]
+    subgraph Tracks["Track sessions"]
+      C1["Track api<br/>controller"]
+      C2["Track ui<br/>controller"]
+    end
+    S1["Implementer<br/>Sonnet"]
+    R1["Reviewer<br/>Opus"]
+    I["Investigator<br/>Opus, on demand (proposed)"]
+  end
+  GH[("GitHub<br/>PRs")]
+
+  T -- "events, only when something changed" --> G
+  T -. "reads panes, logs, usage" .-> Tracks
+  T -. "reads PR states" .-> GH
+  G -- "fleet-say: nudge, answer, relay" --> Tracks
+  C1 --> S1
+  C1 --> R1
+  C1 -- "push, open PR" --> GH
+  G -- "fleet-verify, fleet-rebase" --> GH
+  G <-- "decisions, options, digests" --> H
+  G -. "hand over deep questions" .-> I
+  I -. "report" .-> H
+  H -- "merge" --> GH
+</pre>
+    </div>
+    <p class="caption">Solid lines act; dotted lines only read or hand over. You are the only one who merges.</p>
+  </section>
+
+  <section aria-labelledby="tick">
+    <h2 id="tick">Every two minutes: what the governor does with an event</h2>
+    <div class="diagram">
+<pre class="mermaid">
+flowchart TD
+  A["fleet-tick runs"] --> B{"Anything changed<br/>since last time?"}
+  B -- "no" --> Z["Nothing happens<br/>(no model call, no cost)"]
+  B -- "yes" --> E["One batched event<br/>to the governor"]
+  E --> K{"What kind?"}
+  K -- "stalled, hung,<br/>dead subagent" --> N1["Nudge the track to redo<br/>the in-flight task"]
+  N1 --> N2{"Still stuck after<br/>2 nudges?"}
+  N2 -- "yes" --> HUM
+  K -- "asking" --> Q{"Does the brief or<br/>plan answer it?"}
+  Q -- "yes (routine)" --> QA["Answer from the brief<br/>e.g. stop after Task 6"]
+  Q -- "no (real decision)" --> OPT["Options A / B / C<br/>with its pick (planned)"]
+  OPT --> HUM
+  K -- "PR ready" --> PR["PR checks<br/>(see next diagram)"]
+  K -- "merged" --> M["Tell other tracks to rebase;<br/>rebase idle branches;<br/>launch waiting tracks"]
+  K -- "dialog open" --> HUM
+  K -- "usage 80% / 95%" --> U["Warn; at 95% everything<br/>is paused and pushed"]
+  U --> HUM
+  K -- "digest time" --> D["5 to 10 line summary"]
+  D --> HUM
+  K -- "deep question" --> INV["Investigator (proposed)"]
+  INV --> HUM
+  HUM(["You"])
+</pre>
+    </div>
+  </section>
+
+  <section aria-labelledby="pr">
+    <h2 id="pr">A PR's journey</h2>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant Tr as Track controller
+  participant Ti as fleet-tick
+  participant G as Governor
+  participant GH as GitHub
+  participant H as You
+  Tr->>GH: push, mark PR ready
+  Ti->>GH: sees draft → ready
+  Ti->>G: event: PR #13 ready
+  G->>G: fleet-verify: trial merge + checks
+  G->>G: process check: any refused action done anyway? (planned)
+  G->>G: cross-PR check with other ready PRs (planned)
+  alt everything green and next in merge order
+    G->>H: PR #13 ready to merge, with the command
+    H->>GH: gh pr merge 13
+    Ti->>G: event: PR #13 merged
+    G->>Tr: other tracks: base moved, rebase when safe
+    G->>G: rebase idle branches, launch waiting tracks
+  else a check fails
+    G->>Tr: what failed, please fix
+  else process concern or conflicts between PRs
+    G->>H: held, with the reason and options
+  end
+</pre>
+    </div>
+  </section>
+
+  <section aria-labelledby="human">
+    <h2 id="human">How the governor talks with you</h2>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant Tr as Track
+  participant G as Governor
+  participant H as You
+  Tr->>G: asking: stand-in or wait for K?
+  G->>G: brief answers it? yes → routine
+  G->>Tr: use a stand-in (brief allows it)
+  Tr->>G: asking: mark functions LEAKPROOF?
+  G->>G: not in the plan → real decision
+  alt you are around
+    G->>H: A) accept for now · B) LEAKPROOF · C) gate view — I suggest A because …
+  else you are away (planned)
+    G->>G: add to "Waiting on you", ordered by merge order
+    G->>H: one list in the digest
+  end
+  H->>G: A
+  G->>Tr: decision A, record it in your notes
+  H->>G: check with me before any rebase
+  G->>G: save as a standing rule (planned)
+</pre>
+    </div>
+  </section>
+
+  <section aria-labelledby="when">
+    <h2 id="when">When, why, and who decides</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>When</th><th>Why it matters</th><th>Governor does</th><th>Who decides</th></tr></thead>
+        <tbody>
+          <tr><td>A session is idle 20+ min with a dead subagent</td><td>Work silently stops</td><td>Nudge twice, then tell you</td><td><span class="tag gov">governor</span></td></tr>
+          <tr><td>A track asks something its brief answers</td><td>Saves your time</td><td>Answers from the brief</td><td><span class="tag gov">governor</span></td></tr>
+          <tr><td>A track asks something the plan leaves open</td><td>Product or interface choice</td><td>Options with a pick; waits</td><td><span class="tag human">you</span></td></tr>
+          <tr><td>A PR is ready</td><td>Only verified work should reach you</td><td>Trial merge, checks, process and cross-PR checks</td><td><span class="tag human">you merge</span></td></tr>
+          <tr><td>A PR merged</td><td>Other branches fall behind</td><td>Rebase requests, idle rebases, launch waiting tracks</td><td><span class="tag gov">governor</span></td></tr>
+          <tr><td>A model seems too weak for a track</td><td>Rework costs more than tokens</td><td>Suggests a change; applies it only on your yes</td><td><span class="tag human">you</span></td></tr>
+          <tr><td>A safety check refuses an action</td><td>Never route around protections</td><td>Stops and tells you</td><td><span class="tag human">you</span></td></tr>
+          <tr><td>A settings or data-scanning dialog appears</td><td>Consent is yours</td><td>Tells you; never accepts it</td><td><span class="tag human">you</span></td></tr>
+          <tr><td>Usage reaches 95%</td><td>Avoid losing work at the limit</td><td>Everything pauses and is pushed; tells you how to resume</td><td><span class="tag gov">automatic</span></td></tr>
+          <tr><td>A question needs digging</td><td>The governor stays cheap</td><td>Hands it to the investigator <span class="tag plan">proposed</span></td><td><span class="tag human">you</span> act on the report</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="planned">
+    <h2 id="planned">Planned additions</h2>
+    <ul>
+      <li><strong>Options with a pick</strong>: real decisions arrive as A / B / C with a one-line tradeoff each and the governor's recommendation.</li>
+      <li><strong>Standing rules</strong>: "check with me before X", "never do Y", "you may do Z tonight", saved and reread first.</li>
+      <li><strong>Waiting on you</strong>: one ordered list while you are away, instead of one ping per decision.</li>
+      <li><strong>Process check</strong>: a green PR is held if a refused action seems to have been done anyway.</li>
+      <li><strong>Cross-PR check</strong>: ready PRs are trial-merged together in merge order before any is recommended.</li>
+      <li><strong>Investigator</strong> (proposed): an on-demand Opus session for deep questions.</li>
+    </ul>
+  </section>
+
+  <footer>Part of agent-fleet's learning notes. Diagrams are Mermaid, so they also render on GitHub.</footer>
+</main>
+</body>
+</html>

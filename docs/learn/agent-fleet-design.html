@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>agent-fleet</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: a design doc in one reading column; figures break out to a wider measure; the human's color marks every place a decision crosses to a person. */
+:root {
+  --bg: #f4f6f5;
+  --surface: #ffffff;
+  --fg: #17201c;
+  --muted: #56615c;
+  --line: #d3dad6;
+  --human: #c0392b;
+  --human-soft: #fbe8e5;
+  --gov: #0f6e5e;
+  --gov-soft: #def1ec;
+  --track: #2d59cf;
+  --track-soft: #e5ecfc;
+  --script: #6b6f76;
+  --script-soft: #eceeef;
+  --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+  --font-body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1412; --surface: #171e1b; --fg: #e4eae7; --muted: #98a49e; --line: #2a332f;
+    --human: #ff8f82; --human-soft: #3b1d1a; --gov: #5ccfb7; --gov-soft: #12302a;
+    --track: #8eabff; --track-soft: #1b2542; --script: #a4a9b0; --script-soft: #242a28; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1412; --surface: #171e1b; --fg: #e4eae7; --muted: #98a49e; --line: #2a332f;
+  --human: #ff8f82; --human-soft: #3b1d1a; --gov: #5ccfb7; --gov-soft: #12302a;
+  --track: #8eabff; --track-soft: #1b2542; --script: #a4a9b0; --script-soft: #242a28; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 1.0625rem; line-height: 1.62; }
+.page { max-width: 900px; margin: 0 auto; padding-inline: 16px; padding-block: 48px 80px; display: grid; gap: 56px; }
+.col { max-width: 700px; display: grid; gap: 14px; }
+header { display: grid; gap: 16px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.1; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.4rem, 6vw, 3.6rem); font-weight: 800; letter-spacing: -0.02em; }
+h1 span { color: var(--gov); }
+h2 { font-size: 1.75rem; font-weight: 700; }
+h3 { font-size: 1.15rem; font-weight: 700; }
+p { margin: 0; }
+.lede { font-size: 1.3rem; line-height: 1.5; color: var(--muted); max-width: 40ch; }
+.human-word { color: var(--human); font-weight: 600; }
+section { display: grid; gap: 18px; min-width: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 2px; }
+.stat b { font-family: var(--font-display); font-size: 1.9rem; line-height: 1; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.9rem; color: var(--muted); }
+figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; overflow-x: auto; }
+figure svg { display: block; width: 100%; min-width: 640px; height: auto; color: var(--fg); }
+figcaption { font-size: 0.92rem; color: var(--muted); max-width: 70ch; }
+svg text { font-family: var(--font-body); fill: currentColor; }
+svg .mono { font-family: var(--font-mono); }
+svg .small { font-size: 12px; }
+svg .label { font-size: 13px; }
+svg .title { font-size: 15px; font-weight: 700; font-family: var(--font-display); }
+svg .muted { fill: var(--muted); }
+svg .edge { stroke: currentColor; stroke-width: 1.5; fill: none; opacity: 0.75; }
+svg .edge-read { stroke: var(--muted); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+svg .edge-human { stroke: var(--human); stroke-width: 2; fill: none; }
+svg .n-human { fill: var(--human-soft); stroke: var(--human); stroke-width: 1.6; }
+svg .n-gov { fill: var(--gov-soft); stroke: var(--gov); stroke-width: 1.6; }
+svg .n-track { fill: var(--track-soft); stroke: var(--track); stroke-width: 1.4; }
+svg .n-script { fill: var(--script-soft); stroke: var(--script); stroke-width: 1.4; stroke-dasharray: 5 4; }
+svg .n-plain { fill: var(--surface); stroke: var(--line); stroke-width: 1.4; }
+svg .lane { fill: var(--bg); stroke: var(--line); stroke-width: 1; }
+svg .t-human { fill: var(--human); }
+svg .t-gov { fill: var(--gov); }
+svg .t-track { fill: var(--track); }
+svg .dot { fill: var(--script); opacity: 0.45; }
+svg .wake { fill: var(--gov); }
+svg .wake-human { fill: var(--human); }
+svg .axis { stroke: var(--line); stroke-width: 1.5; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 0.97rem; }
+th, td { text-align: left; vertical-align: top; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--font-mono); font-size: 0.74rem; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+th.gov { color: var(--gov); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 600; white-space: nowrap; }
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+.rule { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 0.96rem; }
+.rule b { color: var(--human); }
+code { font-family: var(--font-mono); font-size: 0.87em; background: var(--gov-soft); padding: 0.1em 0.35em; border-radius: 4px; }
+.status { font-family: var(--font-mono); font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; background: var(--track-soft); color: var(--track); }
+footer { font-size: 0.88rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 18px; display: grid; gap: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  svg .wake, svg .wake-human { transform-box: fill-box; transform-origin: center; }
+}
+</style>
+</head>
+<body>
+
+<main class="page">
+  <header>
+    <span class="eyebrow">design doc · open source (coming soon)</span>
+    <h1>agent-fleet<span>.</span></h1>
+    <p class="lede">Run a dozen Claude Code agents in parallel overnight, and get pinged only for the decisions that are <span class="human-word">yours</span>.</p>
+  </header>
+
+  <section aria-labelledby="why">
+    <div class="col">
+      <h2 id="why">Why it exists</h2>
+      <p>Splitting a large build into parallel tracks, each with its own Claude Code session, git worktree and brief, makes agents fast. Keeping them moving is the hard part. Over one real night on a 15-track build, the recurring work was never writing code. It was noticing that a session had been waiting three hours on a subagent that had died, answering "shall I continue?", relaying one decision to five sessions, trial-merging pull requests before trusting them, and restarting everything after a usage limit.</p>
+      <p>agent-fleet turns that babysitting into a small system: a free script that watches, one inexpensive governor session that thinks only when something changes, and a hard line around what only a human decides.</p>
+    </div>
+    <div class="stats" aria-label="One night, handled">
+      <div class="stat"><b>3</b><span>stalled sessions caught (dead subagents)</span></div>
+      <div class="stat"><b>1</b><span>settings dialog silently eating messages</span></div>
+      <div class="stat"><b>96%</b><span>usage: everything paused and pushed, resumed at reset</span></div>
+      <div class="stat"><b>2</b><span>green PRs held for a human decision</span></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="map">
+    <div class="col">
+      <h2 id="map">The system</h2>
+      <p>Five kinds of player. Only one of them merges.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 880 400" role="img" aria-label="System map: a script watches track sessions and GitHub and wakes the governor on change; the governor steers tracks and talks to the human; only the human merges.">
+        <defs>
+          <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+          <marker id="a1h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="t-human"/></marker>
+          <marker id="a1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="muted"/></marker>
+        </defs>
+
+        <!-- human -->
+        <rect class="n-human" x="24" y="160" width="130" height="72" rx="12"/>
+        <text class="title t-human" x="89" y="192" text-anchor="middle">You</text>
+        <text class="small muted" x="89" y="212" text-anchor="middle">decide · merge</text>
+
+        <!-- script -->
+        <rect class="n-script" x="284" y="28" width="190" height="64" rx="10"/>
+        <text class="title" x="379" y="56" text-anchor="middle">fleet-tick</text>
+        <text class="small muted mono" x="379" y="76" text-anchor="middle">script · every 2 min · free</text>
+
+        <!-- governor -->
+        <rect class="n-gov" x="284" y="160" width="190" height="72" rx="12"/>
+        <text class="title t-gov" x="379" y="190" text-anchor="middle">Governor</text>
+        <text class="small muted mono" x="379" y="210" text-anchor="middle">sonnet · wakes on change</text>
+
+        <!-- github -->
+        <rect class="n-plain" x="284" y="300" width="190" height="64" rx="10"/>
+        <text class="title" x="379" y="328" text-anchor="middle">GitHub</text>
+        <text class="small muted" x="379" y="348" text-anchor="middle">branches · pull requests</text>
+
+        <!-- tracks -->
+        <rect class="lane" x="574" y="20" width="286" height="360" rx="14"/>
+        <text class="small muted mono" x="590" y="42">TRACK SESSIONS (one worktree each)</text>
+        <g>
+          <rect class="n-track" x="592" y="58" width="250" height="84" rx="10"/>
+          <text class="title t-track" x="608" y="82">api</text>
+          <text class="small muted" x="608" y="100">controller · sonnet</text>
+          <rect class="n-plain" x="608" y="110" width="104" height="22" rx="11"/>
+          <text class="small mono" x="660" y="125" text-anchor="middle">impl · sonnet</text>
+          <rect class="n-human" x="722" y="110" width="104" height="22" rx="11" style="fill: var(--surface)"/>
+          <text class="small mono t-human" x="774" y="125" text-anchor="middle">review · opus</text>
+        </g>
+        <g>
+          <rect class="n-track" x="592" y="158" width="250" height="84" rx="10"/>
+          <text class="title t-track" x="608" y="182">types</text>
+          <text class="small muted" x="608" y="200">controller · sonnet</text>
+          <rect class="n-plain" x="608" y="210" width="104" height="22" rx="11"/>
+          <text class="small mono" x="660" y="225" text-anchor="middle">impl · sonnet</text>
+          <rect class="n-human" x="722" y="210" width="104" height="22" rx="11" style="fill: var(--surface)"/>
+          <text class="small mono t-human" x="774" y="225" text-anchor="middle">review · opus</text>
+        </g>
+        <g>
+          <rect class="n-track" x="592" y="258" width="250" height="84" rx="10"/>
+          <text class="title t-track" x="608" y="282">ui</text>
+          <text class="small muted" x="608" y="300">waits for api to merge</text>
+          <rect class="n-plain" x="608" y="310" width="218" height="22" rx="11"/>
+          <text class="small mono muted" x="717" y="325" text-anchor="middle">after: [api]</text>
+        </g>
+
+        <!-- edges -->
+        <path class="edge-read" d="M474,52 C530,52 540,90 590,96" marker-end="url(#a1m)"/>
+        <text class="small muted" x="488" y="40">reads panes, logs, usage</text>
+        <line class="edge" x1="379" y1="92" x2="379" y2="156" marker-end="url(#a1)"/>
+        <text class="small" x="388" y="128">wakes, on change only</text>
+        <path class="edge" d="M474,188 L588,110" marker-end="url(#a1)"/>
+        <path class="edge" d="M474,196 L588,196" marker-end="url(#a1)"/>
+        <text class="small" x="488" y="186">nudge · answer · relay</text>
+        <path class="edge" d="M592,318 C540,330 520,332 478,332" marker-end="url(#a1)"/>
+        <text class="small" x="494" y="352">push · open PR</text>
+        <line class="edge" x1="379" y1="232" x2="379" y2="296" marker-end="url(#a1)"/>
+        <text class="small" x="388" y="268">verify · rebase</text>
+        <line class="edge-human" x1="158" y1="186" x2="280" y2="186" marker-end="url(#a1h)"/>
+        <line class="edge-human" x1="280" y1="206" x2="158" y2="206" marker-end="url(#a1h)"/>
+        <text class="small t-human" x="170" y="176">answers · rules</text>
+        <text class="small t-human" x="162" y="224">options · digests</text>
+        <path class="edge-human" d="M89,232 C89,320 180,332 280,332" marker-end="url(#a1h)"/>
+        <text class="label t-human" x="112" y="318" font-weight="700">only you merge</text>
+      </svg>
+      <figcaption>Red marks every place work crosses to a person. The script only reads; the governor steers but never writes code or merges; tracks build and open pull requests.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="speeds">
+    <div class="col">
+      <h2 id="speeds">Two speeds: watching is free, thinking is rare</h2>
+      <p>A script checks every session, every subagent log and every pull request every two minutes. It costs nothing. The governor, a model, is woken only when something actually changed, with a one-line summary per change.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 880 210" role="img" aria-label="Timeline of one night from 22:00 to 09:00: 330 script checks and seven governor wake-ups.">
+        <line class="axis" x1="40" y1="120" x2="850" y2="120"/>
+        <g class="small muted mono">
+          <text x="40" y="146" text-anchor="middle">22:00</text>
+          <text x="187" y="146" text-anchor="middle">00:00</text>
+          <text x="335" y="146" text-anchor="middle">02:00</text>
+          <text x="482" y="146" text-anchor="middle">04:00</text>
+          <text x="629" y="146" text-anchor="middle">06:00</text>
+          <text x="776" y="146" text-anchor="middle">08:00</text>
+        </g>
+        <!-- 330 checks rendered as a dense dotted band -->
+        <line x1="40" y1="120" x2="850" y2="120" stroke="var(--script)" stroke-width="6" stroke-dasharray="1.2 1.25" opacity="0.5"/>
+        <text class="small muted" x="40" y="178">every mark is a free script check (330 in 11 hours)</text>
+
+        <!-- wakes: x = 40 + (minutes since 22:00) * 810/660 -->
+        <g>
+          <line x1="143" y1="120" x2="143" y2="70" stroke="var(--gov)" stroke-width="1.5"/>
+          <circle class="wake" cx="143" cy="120" r="6"/>
+          <text class="small" x="143" y="62" text-anchor="middle">23:24 stalled:</text>
+          <text class="small muted" x="143" y="48" text-anchor="middle">dead subagent</text>
+        </g>
+        <g>
+          <line x1="394" y1="120" x2="394" y2="92" stroke="var(--gov)" stroke-width="1.5"/>
+          <circle class="wake" cx="394" cy="120" r="6"/>
+          <text class="small" x="360" y="84" text-anchor="middle">02:56 usage 96%</text>
+          <text class="small muted" x="360" y="70" text-anchor="middle">pause + push</text>
+        </g>
+        <g>
+          <line x1="426" y1="120" x2="426" y2="40" stroke="var(--gov)" stroke-width="1.5"/>
+          <circle class="wake" cx="426" cy="120" r="6"/>
+          <text class="small" x="452" y="32" text-anchor="middle">03:22 reset: resume</text>
+        </g>
+        <g>
+          <line x1="522" y1="120" x2="522" y2="92" stroke="var(--human)" stroke-width="1.5"/>
+          <circle class="wake-human" cx="522" cy="120" r="6"/>
+          <text class="small t-human" x="540" y="84" text-anchor="middle">04:56 PR ready</text>
+          <text class="small muted" x="540" y="70" text-anchor="middle">held: needs you</text>
+        </g>
+        <g>
+          <line x1="540" y1="120" x2="540" y2="40" stroke="var(--human)" stroke-width="1.5"/>
+          <circle class="wake-human" cx="540" cy="120" r="6"/>
+          <text class="small t-human" x="600" y="32" text-anchor="middle">05:10 dialog blocking input</text>
+        </g>
+        <g>
+          <line x1="663" y1="120" x2="663" y2="92" stroke="var(--human)" stroke-width="1.5"/>
+          <circle class="wake-human" cx="663" cy="120" r="6"/>
+          <text class="small t-human" x="680" y="84" text-anchor="middle">07:00 PR ready</text>
+        </g>
+        <g>
+          <line x1="761" y1="120" x2="761" y2="60" stroke="var(--human)" stroke-width="1.5"/>
+          <circle class="wake-human" cx="761" cy="120" r="6"/>
+          <text class="small t-human" x="772" y="52" text-anchor="middle">08:20 PR ready</text>
+        </g>
+        <g class="small">
+          <circle class="wake" cx="560" cy="178" r="5"/><text x="572" y="182">governor handles it</text>
+          <circle class="wake-human" cx="712" cy="178" r="5"/><text x="724" y="182">goes to you</text>
+        </g>
+      </svg>
+      <figcaption>One real night: 330 checks, seven wake-ups. Three were handled without a person (a restart, a pause at the usage limit, a resume at the reset); four needed a human, and waited in one list for the morning.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="boundary">
+    <div class="col">
+      <h2 id="boundary">The human boundary</h2>
+      <p>When a track stops to ask something, the governor checks one thing: does the track's brief or plan already answer it? If yes, it answers and moves on. If not, it is a real decision, and it goes to you as options with a recommendation.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 880 300" role="img" aria-label="Swimlanes for a track's question: routine questions are answered by the governor from the brief; real decisions go to the human as options, and the answer is relayed to every affected track.">
+        <defs>
+          <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+          <marker id="a2h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="t-human"/></marker>
+        </defs>
+        <rect class="lane" x="20" y="16" width="840" height="84" rx="10"/>
+        <rect class="lane" x="20" y="108" width="840" height="84" rx="10"/>
+        <rect class="lane" x="20" y="200" width="840" height="84" rx="10" style="fill: var(--human-soft); opacity: 0.55"/>
+        <text class="small mono muted" x="34" y="36">TRACK</text>
+        <text class="small mono t-gov" x="34" y="128">GOVERNOR</text>
+        <text class="small mono t-human" x="34" y="220">YOU</text>
+
+        <rect class="n-track" x="110" y="38" width="170" height="44" rx="8"/>
+        <text class="label" x="195" y="65" text-anchor="middle">"stand-in or wait?"</text>
+
+        <path class="n-gov" d="M340,150 L400,122 L460,150 L400,178 Z"/>
+        <text class="small" x="400" y="146" text-anchor="middle">brief</text>
+        <text class="small" x="400" y="160" text-anchor="middle">answers it?</text>
+
+        <rect class="n-gov" x="520" y="128" width="160" height="44" rx="8"/>
+        <text class="label" x="600" y="155" text-anchor="middle">answer from brief</text>
+
+        <rect class="n-track" x="720" y="38" width="120" height="44" rx="8"/>
+        <text class="label" x="780" y="65" text-anchor="middle">carries on</text>
+
+        <rect class="n-human" x="300" y="220" width="200" height="48" rx="8"/>
+        <text class="label t-human" x="400" y="241" text-anchor="middle">A / B / C</text>
+        <text class="small muted" x="400" y="258" text-anchor="middle">+ the governor's pick</text>
+
+        <rect class="n-human" x="560" y="220" width="120" height="48" rx="8"/>
+        <text class="label t-human" x="620" y="249" text-anchor="middle">"A"</text>
+
+        <path class="edge" d="M280,60 C320,60 330,120 360,140" marker-end="url(#a2)"/>
+        <line class="edge" x1="460" y1="150" x2="516" y2="150" marker-end="url(#a2)"/>
+        <text class="small" x="470" y="142">yes</text>
+        <path class="edge" d="M680,150 C720,150 740,110 770,86" marker-end="url(#a2)"/>
+        <line class="edge-human" x1="400" y1="178" x2="400" y2="216" marker-end="url(#a2h)"/>
+        <text class="small t-human" x="408" y="200">no: real decision</text>
+        <line class="edge-human" x1="500" y1="244" x2="556" y2="244" marker-end="url(#a2h)"/>
+        <path class="edge-human" d="M680,236 C760,236 790,160 790,86" marker-end="url(#a2h)"/>
+        <text class="small t-human" x="700" y="200">relayed to every affected track</text>
+      </svg>
+      <figcaption>Routine questions never reach you. Real ones arrive once, as a short list of options with a recommendation, so a one-letter reply is enough. While you are away they queue in one ordered list.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="pr">
+    <div class="col">
+      <h2 id="pr">A pull request's journey</h2>
+      <p>"Ready" from a track is a claim. Three gates run before the governor repeats it to you, and a green test run is not enough on its own.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 880 230" role="img" aria-label="A pull request passes three gates, trial merge and checks, a process check, and a cross-PR check, before the human merges; failures go back to the track or are held for the human.">
+        <defs>
+          <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+          <marker id="a3h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="t-human"/></marker>
+        </defs>
+        <rect class="n-track" x="20" y="50" width="120" height="56" rx="10"/>
+        <text class="label" x="80" y="76" text-anchor="middle">PR marked</text>
+        <text class="label" x="80" y="94" text-anchor="middle">ready</text>
+
+        <rect class="n-gov" x="180" y="46" width="150" height="64" rx="10"/>
+        <text class="label t-gov" x="255" y="72" text-anchor="middle" font-weight="700">1 · trial merge</text>
+        <text class="small muted" x="255" y="92" text-anchor="middle">typecheck, lint, tests</text>
+
+        <rect class="n-gov" x="370" y="46" width="150" height="64" rx="10"/>
+        <text class="label t-gov" x="445" y="72" text-anchor="middle" font-weight="700">2 · process</text>
+        <text class="small muted" x="445" y="92" text-anchor="middle">refused action done anyway?</text>
+
+        <rect class="n-gov" x="560" y="46" width="150" height="64" rx="10"/>
+        <text class="label t-gov" x="635" y="72" text-anchor="middle" font-weight="700">3 · cross-PR</text>
+        <text class="small muted" x="635" y="92" text-anchor="middle">merge with other ready PRs</text>
+
+        <rect class="n-human" x="750" y="46" width="110" height="64" rx="10"/>
+        <text class="label t-human" x="805" y="74" text-anchor="middle" font-weight="700">you merge</text>
+        <text class="small muted" x="805" y="92" text-anchor="middle">gh pr merge</text>
+
+        <line class="edge" x1="140" y1="78" x2="176" y2="78" marker-end="url(#a3)"/>
+        <line class="edge" x1="330" y1="78" x2="366" y2="78" marker-end="url(#a3)"/>
+        <line class="edge" x1="520" y1="78" x2="556" y2="78" marker-end="url(#a3)"/>
+        <line class="edge-human" x1="710" y1="78" x2="746" y2="78" marker-end="url(#a3h)"/>
+
+        <rect class="n-track" x="180" y="160" width="150" height="44" rx="8"/>
+        <text class="label" x="255" y="187" text-anchor="middle">back to the track</text>
+        <rect class="n-human" x="370" y="160" width="340" height="44" rx="8"/>
+        <text class="label t-human" x="540" y="187" text-anchor="middle">held for you, with the reason and options</text>
+
+        <line class="edge" x1="255" y1="110" x2="255" y2="156" marker-end="url(#a3)"/>
+        <text class="small" x="262" y="138">fails</text>
+        <line class="edge-human" x1="445" y1="110" x2="445" y2="156" marker-end="url(#a3h)"/>
+        <line class="edge-human" x1="635" y1="110" x2="635" y2="156" marker-end="url(#a3h)"/>
+        <text class="small t-human" x="452" y="138">concern</text>
+        <text class="small t-human" x="642" y="138">conflict</text>
+      </svg>
+      <figcaption>Gate 2 exists because a green PR once carried a change that a safety check had refused earlier. Gate 3 exists because two green PRs, each clean on its own, created the same database table.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="contrast">
+    <div class="col">
+      <h2 id="contrast">Manual night shift versus governor</h2>
+      <p>The first version of this job was done by hand: a strong model in a chat window, driving the sessions over SSH. It worked, and it showed exactly what to automate.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th></th><th>Manual night shift</th><th class="gov">Governor</th></tr></thead>
+        <tbody>
+          <tr><td>Runs on</td><td>A laptop; stops when it sleeps</td><td>The server; starts at boot</td></tr>
+          <tr><td>Model</td><td>The strongest model, all night</td><td>A mid-size model, only on change</td></tr>
+          <tr><td>Wakes</td><td>Every 30 minutes, even when nothing happened</td><td>Only when a free script sees a change</td></tr>
+          <tr><td>Messages to tracks</td><td>Typed blind; three were lost to a dialog</td><td>Delivery confirmed, retried once, reported</td></tr>
+          <tr><td>Detection</td><td>Scripts written overnight, with false alarms</td><td>Tested detectors, caps, once per condition</td></tr>
+          <tr><td>Depth</td><td>Traces root causes, designs fixes</td><td>Steers and escalates; hands deep questions to an on-demand investigator</td></tr>
+          <tr><td>Human</td><td>Long chat explanations</td><td>Options with a pick, digests at set times, standing rules</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="roles">
+    <div class="col">
+      <h2 id="roles">Who is responsible for what</h2>
+      <p>You decide. A Claude conversation designs and investigates with you. The governor keeps the shift running. Controllers lead their tracks, implementers write, reviewers judge.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 880 520" role="img" aria-label="Roles in four layers: you decide at the top, with a Claude conversation beside you as architect; the governor coordinates, fed by the fleet-tick script and able to hand deep questions to an investigator; track controllers lead; implementers write and reviewers judge. Instructions flow down; questions, held pull requests and reports flow up to you.">
+        <defs>
+          <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+          <marker id="a5h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="t-human"/></marker>
+          <marker id="a5m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="muted"/></marker>
+        </defs>
+
+        <!-- layer bands -->
+        <rect class="lane" x="16" y="14" width="848" height="104" rx="12" style="fill: var(--human-soft); opacity: 0.5"/>
+        <rect class="lane" x="16" y="130" width="848" height="112" rx="12"/>
+        <rect class="lane" x="16" y="254" width="848" height="104" rx="12"/>
+        <rect class="lane" x="16" y="370" width="848" height="136" rx="12"/>
+        <text class="small mono t-human" x="32" y="36">DECIDES</text>
+        <text class="small mono t-gov" x="32" y="152">COORDINATES</text>
+        <text class="small mono t-track" x="32" y="276">LEADS</text>
+        <text class="small mono muted" x="32" y="392">BUILDS</text>
+
+        <!-- layer 1: you + claude conversation -->
+        <rect class="n-human" x="330" y="34" width="200" height="66" rx="12"/>
+        <text class="title t-human" x="430" y="62" text-anchor="middle">You</text>
+        <text class="small muted" x="430" y="82" text-anchor="middle">decide · approve · merge</text>
+
+        <rect class="n-plain" x="630" y="34" width="210" height="66" rx="12" style="stroke: var(--human); stroke-dasharray: 5 4"/>
+        <text class="title" x="735" y="60" text-anchor="middle">You ↔ Claude</text>
+        <text class="small muted" x="735" y="80" text-anchor="middle">architect · strongest model · on demand</text>
+
+        <line class="edge-human" x1="534" y1="60" x2="626" y2="60" marker-end="url(#a5h)"/>
+        <line class="edge-human" x1="626" y1="76" x2="534" y2="76" marker-end="url(#a5h)"/>
+        <text class="small t-human" x="580" y="52" text-anchor="middle">ideas</text>
+        <text class="small t-human" x="580" y="92" text-anchor="middle">options · plans</text>
+
+        <!-- layer 2: tick, governor, investigator -->
+        <rect class="n-script" x="120" y="156" width="170" height="64" rx="10"/>
+        <text class="title" x="205" y="182" text-anchor="middle">fleet-tick</text>
+        <text class="small muted mono" x="205" y="202" text-anchor="middle">script · eyes · free</text>
+
+        <rect class="n-gov" x="345" y="152" width="170" height="72" rx="12"/>
+        <text class="title t-gov" x="430" y="182" text-anchor="middle">Governor</text>
+        <text class="small muted" x="430" y="202" text-anchor="middle">shift supervisor · sonnet</text>
+
+        <rect class="n-plain" x="630" y="156" width="210" height="64" rx="10" style="stroke-dasharray: 5 4"/>
+        <text class="title" x="735" y="182" text-anchor="middle">Investigator</text>
+        <text class="small muted" x="735" y="202" text-anchor="middle">opus · one-off · read-only</text>
+
+        <line class="edge" x1="290" y1="188" x2="341" y2="188" marker-end="url(#a5)"/>
+        <text class="small" x="316" y="178" text-anchor="middle">wakes</text>
+        <line class="edge-read" x1="519" y1="188" x2="626" y2="188" marker-end="url(#a5m)"/>
+        <text class="small muted" x="572" y="178" text-anchor="middle">deep question</text>
+        <path class="edge-human" d="M735,156 L735,104" marker-end="url(#a5h)"/>
+        <text class="small t-human" x="742" y="134">report</text>
+
+        <!-- you <-> governor -->
+        <line class="edge" x1="410" y1="100" x2="410" y2="148" marker-end="url(#a5)"/>
+        <text class="small" x="402" y="128" text-anchor="end">rules · answers</text>
+        <line class="edge-human" x1="450" y1="148" x2="450" y2="104" marker-end="url(#a5h)"/>
+        <text class="small t-human" x="458" y="122">A/B/C · held PRs</text>
+        <text class="small t-human" x="458" y="136">digests</text>
+
+        <!-- layer 3: tracks -->
+        <rect class="n-track" x="170" y="278" width="170" height="60" rx="10"/>
+        <text class="title t-track" x="255" y="304" text-anchor="middle">Track api</text>
+        <text class="small muted" x="255" y="322" text-anchor="middle">controller · brief · ledger</text>
+        <rect class="n-track" x="345" y="278" width="170" height="60" rx="10"/>
+        <text class="title t-track" x="430" y="304" text-anchor="middle">Track types</text>
+        <text class="small muted" x="430" y="322" text-anchor="middle">controller · brief · ledger</text>
+        <rect class="n-track" x="520" y="278" width="170" height="60" rx="10"/>
+        <text class="title t-track" x="605" y="304" text-anchor="middle">Track ui</text>
+        <text class="small muted" x="605" y="322" text-anchor="middle">controller · brief · ledger</text>
+
+        <line class="edge" x1="400" y1="224" x2="270" y2="274" marker-end="url(#a5)"/>
+        <line class="edge" x1="415" y1="224" x2="415" y2="274" marker-end="url(#a5)"/>
+        <line class="edge" x1="430" y1="224" x2="590" y2="274" marker-end="url(#a5)"/>
+        <text class="small" x="296" y="244">nudge · relay · routine answers</text>
+        <line class="edge-human" x1="460" y1="274" x2="460" y2="228" marker-end="url(#a5h)"/>
+        <text class="small t-human" x="512" y="248">questions · PR ready</text>
+
+        <path class="edge-read" d="M735,104 C735,106 820,120 820,200 C820,260 760,280 694,300" marker-end="url(#a5m)" style="stroke: var(--human); opacity: 0.6"/>
+        <text class="small t-human" x="792" y="268" text-anchor="middle">briefs</text>
+
+        <!-- layer 4: subagents under Track types -->
+        <rect class="n-plain" x="250" y="410" width="170" height="72" rx="10" style="stroke: var(--track)"/>
+        <text class="title" x="335" y="438" text-anchor="middle">Implementer</text>
+        <text class="small muted" x="335" y="458" text-anchor="middle">sonnet · test, code, commit</text>
+        <rect class="n-human" x="440" y="410" width="170" height="72" rx="10" style="fill: var(--surface)"/>
+        <text class="title t-human" x="525" y="438" text-anchor="middle">Reviewer</text>
+        <text class="small muted" x="525" y="458" text-anchor="middle">opus · judges, may fix</text>
+
+        <line class="edge" x1="410" y1="338" x2="345" y2="406" marker-end="url(#a5)"/>
+        <line class="edge" x1="450" y1="338" x2="515" y2="406" marker-end="url(#a5)"/>
+        <text class="small" x="430" y="372" text-anchor="middle">one task each, fresh context</text>
+        <line class="edge" x1="420" y1="446" x2="436" y2="446" marker-end="url(#a5)"/>
+        <text class="small muted" x="430" y="500" text-anchor="middle">each hands back a few lines; the controller never loads what they read</text>
+      </svg>
+      <figcaption>Black arrows carry instructions down; red arrows carry what needs a person up. Dashed boxes run on demand: a conversation with Claude when you want to design or dig, an investigator when the governor hands over a deep question.</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Role</th><th>What it is</th><th>Responsible for</th><th>Never does</th></tr></thead>
+        <tbody>
+          <tr><td style="color: var(--human)">You</td><td>The owner</td><td>Goals and spec; approving plans and interface changes; product and security decisions; consent dialogs; standing rules; starting a wave; going public; merging, or delegating it under rules</td><td>—</td></tr>
+          <tr><td>You ↔ Claude</td><td>Your architect, on the strongest model, on demand</td><td>Design, specs and plans for your approval; options with examples; deep investigations; infrastructure; briefs; verifying and merging within your rules; building the tools</td><td>Decide product or security questions for you; work around a refusal</td></tr>
+          <tr><td style="color: var(--gov)">Governor</td><td>The shift supervisor, always on, wakes on change</td><td>Watching; nudging; routine answers from the brief; real decisions as A/B/C with a pick; the three PR gates; a decision queue; digests</td><td>Write code; merge unless allowed; accept dialogs; change models without a yes</td></tr>
+          <tr><td style="color: var(--track)">Track controller</td><td>The lead for one track</td><td>Following its brief and plan; dispatching tasks; ledger and notes; rebasing; opening the PR; asking when the plan is silent</td><td>Edit other tracks' files; merge</td></tr>
+          <tr><td>Implementer</td><td>Subagent, Sonnet, fresh context</td><td>Failing test, code, commit, short report</td><td>Judge its own work</td></tr>
+          <tr><td>Reviewer</td><td>Subagent, Opus, independent</td><td>Spec compliance, then quality; small fixes; a verdict</td><td>Carry the implementer's assumptions</td></tr>
+          <tr><td>Investigator</td><td>One-off Opus session (proposed)</td><td>Root causes and design questions; a report; read-only</td><td>Edit, push, merge</td></tr>
+          <tr><td>fleet-tick</td><td>A script</td><td>Checks every 2 minutes; wakes the governor on change</td><td>Think or decide</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Activity</th><th style="color: var(--human)">You</th><th>You ↔ Claude</th><th class="gov">Governor</th><th>Track</th><th>Implementer</th><th>Reviewer</th></tr></thead>
+        <tbody>
+          <tr><td>Goals, spec, plan approval</td><td><b>A</b></td><td>R drafts</td><td></td><td></td><td></td><td></td></tr>
+          <tr><td>Interface or product decisions</td><td><b>A</b></td><td>R options</td><td>R relays</td><td>asks</td><td></td><td></td></tr>
+          <tr><td>Writing code</td><td></td><td></td><td></td><td>R dispatches</td><td><b>R</b></td><td></td></tr>
+          <tr><td>Reviewing code</td><td></td><td></td><td></td><td></td><td></td><td><b>R</b></td></tr>
+          <tr><td>Routine questions</td><td></td><td></td><td><b>R</b></td><td>asks</td><td></td><td></td></tr>
+          <tr><td>Stuck sessions, usage limits</td><td></td><td></td><td><b>R</b></td><td></td><td></td><td></td></tr>
+          <tr><td>Verifying a PR</td><td></td><td>R</td><td><b>R</b></td><td>R opens</td><td></td><td></td></tr>
+          <tr><td>Merging</td><td><b>A</b></td><td>R when delegated</td><td>R only if allowed</td><td></td><td></td><td></td></tr>
+          <tr><td>Starting a wave, going public</td><td><b>A</b></td><td>R proposes</td><td></td><td></td><td></td><td></td></tr>
+          <tr><td>Safety refusals, consent dialogs</td><td><b>A</b></td><td>R reports</td><td>R reports</td><td>stops</td><td></td><td></td></tr>
+          <tr><td>Deep investigation</td><td>A acts on it</td><td><b>R</b></td><td>hands over</td><td></td><td></td><td></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="caption" style="font-size:0.92rem;color:var(--muted)">R: does the work. A: decides and is accountable.</p>
+  </section>
+
+  <section aria-labelledby="guard">
+    <div class="col">
+      <h2 id="guard">What the governor will never do</h2>
+    </div>
+    <div class="rules">
+      <div class="rule"><b>Merge.</b> It verifies and hands you the command.</div>
+      <div class="rule"><b>Work around a refusal.</b> If a safety check says no, it tells you.</div>
+      <div class="rule"><b>Accept a consent dialog.</b> Settings and data-scanning prompts are yours.</div>
+      <div class="rule"><b>Change a model</b> without your yes. It may suggest one when quality slips.</div>
+      <div class="rule"><b>Decide a product question.</b> It brings options.</div>
+      <div class="rule"><b>Write a track's code.</b> It steers; tracks build.</div>
+    </div>
+  </section>
+
+  <section aria-labelledby="models">
+    <div class="col">
+      <h2 id="models">Models, by job</h2>
+      <p>Writing code is where a mid-size model matches the top model at half the price. Judging whether a change is ready to merge is where the stronger model clearly leads. So implementers and the governor run on Sonnet 5.5, reviewers on Opus 5.5, and the one-off project planner on Opus. Every role is an alias (<code>sonnet</code>, <code>opus</code>), so a Claude Code update moves everything to the newest model.</p>
+    </div>
+  </section>
+
+  <footer>
+    <span>agent-fleet: setup, plan and launch, govern. Built with Claude Code, reviewed task by task. <span class="status">v1 in review</span></span>
+    <span>Numbers and events on this page are from one real overnight run of a 15-track build.</span>
+  </footer>
+</main>
+</body>
+</html>
