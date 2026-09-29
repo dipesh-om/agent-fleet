@@ -127,6 +127,10 @@ per track (`model`, `subagents`, `reviewer`). See
 [concepts](docs/concepts.md#models) and the illustrated page
 [docs/learn/track-roles-and-models.html](docs/learn/track-roles-and-models.html).
 
+Illustrated pages: [how the fleet runs](docs/learn/how-the-fleet-runs.html),
+[the design](docs/learn/agent-fleet-design.html) and
+[track roles and models](docs/learn/track-roles-and-models.html).
+
 ## Documentation
 
 - [docs/concepts.md](docs/concepts.md): tracks, worktrees, briefs, the governor, models

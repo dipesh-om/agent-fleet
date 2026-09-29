@@ -188,3 +188,11 @@ class DocsTests(unittest.TestCase):
         r = read("README.md")
         for w in ("--together", "process", "authority"):
             self.assertIn(w, r, w)
+
+class LearnPagesLinkedTests(unittest.TestCase):
+    def test_all_learning_pages_linked_and_exist(self):
+        for page in ("track-roles-and-models", "how-the-fleet-runs", "agent-fleet-design"):
+            self.assertTrue(os.path.exists(os.path.join(REPO, "docs", "learn", page + ".html")), page)
+            self.assertIn("learn/" + page + ".html", read("README.md"), page)
+            self.assertIn("learn/" + page + ".html", read("docs/concepts.md"), page)
+

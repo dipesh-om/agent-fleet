@@ -239,3 +239,6 @@ prints a line such as `fleet-say myapp/ui "reviewer model is now opus,
 re-read your brief"` for you or the governor to run. The
 illustrated version of this section is
 [track-roles-and-models](learn/track-roles-and-models.html).
+
+More illustrated pages: [how the fleet runs](learn/how-the-fleet-runs.html) and
+[the design](learn/agent-fleet-design.html).
