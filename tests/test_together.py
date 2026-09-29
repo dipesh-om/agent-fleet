@@ -46,8 +46,6 @@ class TogetherBase(VerifyBase):
         self.assertEqual(self.records(), [], "a combined run is not a per-track record")
         return r
 
-    pass
-
 
 class TogetherTests(TogetherBase):
     def test_two_clean_prs(self):
@@ -95,7 +93,7 @@ class TogetherTests(TogetherBase):
         self.project(checks='["true"]')
         self.pr(7, "base-api", ("a.sql", "CREATE UNIQUE INDEX idx_a ON t (a);\nCREATE VIEW v1 AS select 1;\n"))
         self.pr(8, "feat/ui", ("b.sql", "create index if not exists `IDX_A` on t (a);\n"
-                                        "CREATE OR REPLACE VIEW public.v1 AS select 2;\n"))
+                                        "CREATE VIEW public.v1 AS select 2;\n"))
         r = self.together("7", "8", "--project", "myapp", code=1)
         self.assertIn("✗ duplicate: index idx_a created by #7 (a.sql) and #8 (b.sql)", r.stdout)
         self.assertIn("✗ duplicate: view v1 created by #7 (a.sql) and #8 (b.sql)", r.stdout,
@@ -295,3 +293,32 @@ class TogetherFixTests(TogetherBase):
         from fleetlib import config, project
         self.project()
         return project.load_project("myapp", config.load_config())
+
+    def test_create_or_replace_is_not_a_duplicate(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("a.sql", "CREATE OR REPLACE VIEW v1 AS select 1;\n"))
+        self.pr(8, "feat/ui", ("b.sql", "create or replace view v1 as select 2;\n"))
+        self.together("7", "8", "--project", "myapp", code=0)
+
+    def test_numbered_non_migrations_are_not_clashes(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("assets/01_a.png", "a\n"), ("db/02_a.png", "a\n"), ("docs/03_intro.md", "a\n"))
+        self.pr(8, "feat/ui", ("assets/01_b.png", "b\n"), ("db/02_b.png", "b\n"), ("docs/03_more.md", "b\n"))
+        self.together("7", "8", "--project", "myapp", code=0)
+
+    def test_migration_folders_and_extensions(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("app/migrations/0002_x.py", "a = 1\n"), ("alembic/versions/12_a.py", "a = 1\n"))
+        self.pr(8, "feat/ui", ("app/migrations/0002_y.py", "b = 1\n"), ("alembic/versions/12_b.py", "b = 1\n"))
+        r = self.together("7", "8", "--project", "myapp", code=1)
+        self.assertIn("✗ duplicate: migration number 0002 in app/migrations/", r.stdout)
+        self.assertIn("✗ duplicate: migration number 12 in alembic/versions/", r.stdout)
+
+    def test_duplicate_line_is_redacted_before_it_is_capped(self):
+        key = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+        self.project(checks='["true"]')
+        name = "x" * 70 + "-" + key
+        self.pr(7, "base-api", (name + ".txt", "a\n"))
+        self.pr(8, "feat/ui", (name + ".txt", "a\n"))
+        r = self.together("7", "8", "--project", "myapp", code=1)
+        self.assertNotIn("AKIAABC", r.stdout)

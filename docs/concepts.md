@@ -113,6 +113,10 @@ Claude's safety checks refused nothing in the track's transcripts, and a `✗` l
 `hold:` line when a refused action was done anyway. The governor does not call that PR ready;
 it tells you what was done and offers options.
 
+Known limits: the check dates a PR from the earliest commit on its branch, so a squash or a
+reset of author dates moves that start later; and a refusal is only matched with what ran
+afterwards in the transcripts it reads (files last written before the PR branched are not read).
+
 ### Combined PR check
 
 `fleet-verify --together [<pr> ...] [--project P]` merges several track PRs in `mergeOrder`

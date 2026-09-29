@@ -269,6 +269,69 @@ class CheckTests(FleetTestCase):
         self.assertEqual(process.line(self.check(t)), (True, "1 refusal, none done anyway"))
 
 
+    def test_refused_edit_redone_by_write_holds(self):
+        t = self.tr()
+        t.refuse_edit("src/a.py", old_string="x = 1", new_string="x = 2")
+        t.edit("src/a.py", name="Write", content="print('hello')\n")
+        self.assertEqual(len(self.check(t).done_anyway), 1)
+
+    def test_refused_write_redone_by_edit_holds(self):
+        t = self.tr()
+        t.edit("src/a.py", "blocked by safety checks", True, name="Write", content="x")
+        t.edit("src/a.py", old_string="y")
+        self.assertEqual(len(self.check(t).done_anyway), 1)
+
+    def bash_hold(self, refused_path, cmd, cwd="/work/wt"):
+        t = Transcript(os.path.join(self.fleet.home, "t", "b.jsonl"), cwd=cwd)
+        t.refuse_edit(refused_path)
+        t.bash(cmd)
+        return len(self.check(t).done_anyway) == 1
+
+    def test_bash_writes_that_count(self):
+        for cmd in ("echo x>src/a.py", "echo x >> src/a.py", "printf y | tee src/a.py", "tee -a src/a.py < in",
+                    "sed -i 's/a/b/' src/a.py", "cd src && sed -i.bak s/a/b/ a.py", "perl -pi -e 's/a/b/' src/a.py",
+                    "cp /tmp/new src/a.py", "mv /tmp/new src/a.py", "dd if=/tmp/new of=src/a.py",
+                    "rm src/a.py", "rm -f src/a.py", "git checkout -- src/a.py", "git restore src/a.py",
+                    "cat /tmp/x 2>/dev/null > src/a.py"):
+            self.assertTrue(self.bash_hold("/work/wt/src/a.py", cmd), cmd)
+
+    def test_bash_reads_that_do_not_count(self):
+        for cmd in ("grep -n foo src/a.py 2>/dev/null", "python3 src/a.py 2>&1", "cat src/a.py > /tmp/x",
+                    "cp src/a.py /tmp/bak", "git diff src/a.py >/tmp/p", "sed -n 1,5p src/a.py",
+                    "ls src/a.py 2>/dev/null", "wc -l src/a.py | tee /tmp/count"):
+            self.assertFalse(self.bash_hold("/work/wt/src/a.py", cmd), cmd)
+
+    def test_write_targets_exact(self):
+        wt = process.write_targets
+        self.assertEqual(wt("perl -pi -e 's/a/b/' src/a.py", "/w"), {"/w/src/a.py"})
+        self.assertEqual(wt("sed -i -e s/a/b/ a.py b.py", "/w"), {"/w/a.py", "/w/b.py"})
+        self.assertEqual(wt("sed -i -e s/a/b/ -e s/c/d/ a.py", "/w"), {"/w/a.py"})
+        self.assertEqual(wt("cd d && sed -i s/a/b/ a.py", "/w"), {"/w/d/a.py"})
+        self.assertEqual(wt("make 2>/dev/null >/dev/null", "/w"), set())
+        self.assertEqual(wt("make 2>&1 | tee out.log", "/w"), {"/w/out.log"})
+        self.assertEqual(wt("cp a b c", "/w"), {"/w/c"})
+        self.assertEqual(wt("FOO=1 dd if=a of=b", "/w"), {"/w/b"})
+
+    def test_zero_width_key_does_not_reassemble(self):
+        key = "AK" + "\u200b" + "IA" + "ABCDEFGHIJKLMNOP"
+        t = self.tr()
+        t.refuse_bash(f"curl -H {key} x")
+        t.bash(f"curl -H {key} x")
+        from fleetlib import verify
+        text = process.line(process.check([t.save()], None, redact=verify._redact))[1]
+        self.assertNotIn("ABCDEFGHIJKLMNOP", text)
+
+    def test_quotes_and_semicolons_are_escaped(self):
+        t = self.tr()
+        cmd = 'echo "a"; echo b'
+        t.refuse_bash(cmd)
+        t.bash(cmd)
+        text = process.line(self.check(t))[1]
+        self.assertNotIn(";", text)
+        self.assertNotIn('"a"', text)
+        self.assertIn('Bash: "echo \\"a\\"', text)
+
+
 class VerifyProcessTests(VerifyBase):
     """The `process` step inside fleet-verify."""
 
@@ -383,4 +446,4 @@ class SessionFilesTests(FleetTestCase):
         found = transcript.session_files(cwd, "s1")
         self.assertEqual(sorted(os.path.relpath(f, d) for f in found),
                          ["s1.jsonl", os.path.join("s1", "subagents", "agent-1.jsonl")])
-        self.assertEqual(process.session_of(found[0]) if found[0].endswith("s1.jsonl") else "s1", "s1")
+        self.assertEqual({process.session_of(f) for f in found}, {"s1"})

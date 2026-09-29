@@ -367,7 +367,8 @@ def render(steps) -> list:
 # What two PRs must not both add. Each entry is (regex, kind group, name group), matched against ADDED
 # lines only, case-insensitively. Extend it for other ecosystems (e.g. a migration tool's own syntax).
 DUP_PATTERNS = [
-    (re.compile(r"^\s*create\s+(?:or\s+replace\s+)?(?:unique\s+)?(?:materialized\s+)?"
+    # CREATE OR REPLACE is meant to be run again, so it is never a duplicate
+    (re.compile(r"^\s*create\s+(?!or\s+replace\b)(?:unique\s+)?(?:materialized\s+)?"
                 r"(table|index|view|type)\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:only\s+)?"
                 r"([\w.\"`\[\]$]+)", re.I), 1, 2),
     # Rails and Alembic: the kind is a literal, the name is group 1
@@ -375,6 +376,12 @@ DUP_PATTERNS = [
     (re.compile(r"^\s*op\.create_table\(\s*[\"']([\w.]+)[\"']", re.I), "table", 1),
 ]
 MIGRATION_RE = re.compile(r"^(\d{2,})[_-]")  # 007_users.sql: two files in one folder with the same number clash
+MIGRATION_DIR_RE = re.compile(r"migrat|^db$|^alembic$|^versions$", re.I)  # a folder that holds migrations
+MIGRATION_EXTS = (".sql", ".py", ".rb")  # numbered images or docs are not migrations
+
+
+def _is_migration(path):
+    return path.endswith(MIGRATION_EXTS) and any(MIGRATION_DIR_RE.search(d) for d in path.split("/")[:-1])
 
 
 def _dup_name(raw):
@@ -451,7 +458,7 @@ def _duplicates(wt, base_ref, refs):
         for path in names:
             added_paths.setdefault(path, []).append(n)
             m = MIGRATION_RE.match(os.path.basename(path))
-            if m:
+            if m and _is_migration(path):
                 numbers.setdefault((os.path.dirname(path), int(m.group(1))), []).append((n, path, m.group(1)))
         for path, line in _added(text):
             for rx, kind_g, name_g in DUP_PATTERNS:
@@ -468,16 +475,17 @@ def _duplicates(wt, base_ref, refs):
         first = hits[0]
         for other in hits[1:]:
             if other[0] != first[0]:
-                lines.append(f"duplicate: {kind} {process.clean(name)} created by #{first[0]} "
-                             f"({process.clean(first[1], 80)}) and #{other[0]} ({process.clean(other[1], 80)})")
+                lines.append(f"duplicate: {kind} {process.clean(name, 60, _redact)} created by #{first[0]} "
+                             f"({process.clean(first[1], 80, _redact)}) and #{other[0]} "
+                             f"({process.clean(other[1], 80, _redact)})")
     for path, ns in added_paths.items():
         if len(ns) > 1:
-            lines.append(f"duplicate: path {process.clean(path, 80)} added by "
+            lines.append(f"duplicate: path {process.clean(path, 80, _redact)} added by "
                          + " and ".join(f"#{n}" for n in ns))
     for (folder, _num), hits in sorted(numbers.items()):
         if len({h[0] for h in hits}) > 1 and len({h[1] for h in hits}) > 1:
             shown = (folder + "/") if folder else "./"
-            lines.append(f"duplicate: migration number {hits[0][2]} in {process.clean(shown, 80)}")
+            lines.append(f"duplicate: migration number {hits[0][2]} in {process.clean(shown, 80, _redact)}")
     return lines, None
 
 

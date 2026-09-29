@@ -34,9 +34,6 @@ MAX_REFUSAL_TEXT = 1000  # a real refusal message is short; a long result that q
 MAX_KEY = 4000  # longest command or edit text kept per call
 
 FILE_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
-# A Bash command that changes files (used to spot a refused Edit redone through the shell).
-WRITES_RE = re.compile(r"(>|\btee\b|\bsed\s+-\w*i|\bperl\s+-\w*i|\bmv\b|\bcp\b|\bdd\b|\bpatch\b|\brm\b|"
-                       r"\bgit\s+(?:apply|checkout|restore)\b)")
 SIG_LEN = 200  # how much of an edit's old text / new content tells two edits apart
 
 
@@ -48,14 +45,19 @@ class Result:
 
 
 def clean(text, n=60, redact=None) -> str:
-    """One line safe to print: redacted first, then control and invisible characters removed, then capped."""
-    text = str(text)
+    """One line safe to print: control and invisible characters removed first (so a key cannot hide
+    behind a zero-width character and reassemble), then redacted, then collapsed and capped."""
+    text = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else "" if unicodedata.category(c) == "Cf"
+                   else c for c in str(text))
     if redact:
         text = redact(text)
-    text = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else "" if unicodedata.category(c) == "Cf"
-                   else c for c in text)
     text = re.sub(r"\s+", " ", text).strip()
     return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _quote(text):
+    """Text as a quoted, escaped string: a quote or `;` in a command cannot end the quote or fake a list item."""
+    return json.dumps(text, ensure_ascii=False)[1:-1].replace(";", "\\u003b")
 
 
 def _norm(cmd):
@@ -175,20 +177,99 @@ def _abs(cwd, path):
     return os.path.normpath(os.path.join(cwd or "/", path))
 
 
-def _bash_writes_to(c, target):
-    """True when Bash call `c` writes and names `target` (an absolute path) as a whole argument."""
-    if not WRITES_RE.search(c["key"]):
-        return False
+def _tokens(cmd):
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
     try:
-        words = shlex.split(c["key"], posix=True)
+        return list(lex)
     except ValueError:
-        words = c["key"].split()
-    for w in words:
-        for part in re.split(r"[;&|]", w.lstrip("<>")):
-            part = part.lstrip("<>=").strip("'\"")
-            if part and _abs(c["cwd"], part) == target:
-                return True
-    return False
+        return cmd.split()
+
+
+SEPARATORS = {"&&", "||", ";", "|", "&", "|&"}
+
+
+def _args(words):
+    return [w for w in words if not w.startswith("-") or w == "-"]
+
+
+def write_targets(cmd, cwd) -> set:
+    """Absolute paths a Bash command line writes to: redirect targets, tee, sed/perl -i, the last argument
+    of cp/mv, dd of=, rm and git checkout/restore. Reading a file, or writing /dev/null, is not a target."""
+    targets, here = set(), cwd or "/"
+
+    def add(path):
+        if path and path != "/dev/null" and not path.startswith("&"):
+            targets.add(_abs(here, path))
+
+    seg, segs = [], []
+    for w in _tokens(cmd) + [";"]:
+        if w in SEPARATORS:
+            segs.append(seg)
+            seg = []
+        else:
+            seg.append(w)
+    for seg in segs:
+        words, i = [], 0
+        while i < len(seg):
+            w = seg[i]
+            if re.fullmatch(r">{1,2}|>\||&>{1,2}", w):
+                if i + 1 < len(seg):
+                    add(seg[i + 1])
+                i += 2
+                if words and words[-1].isdigit():
+                    words.pop()
+                continue
+            if w.startswith(">&") or w.startswith("<"):
+                i += 2 if w in ("<", "<<", "<<<", "<&", ">&") and i + 1 < len(seg) else 1
+                if words and words[-1].isdigit():
+                    words.pop()
+                continue
+            words.append(w)
+            i += 1
+        while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+            words.pop(0)
+        if not words:
+            continue
+        cmd0, rest = os.path.basename(words[0]), words[1:]
+        if cmd0 == "cd" and rest:
+            here = _abs(here, rest[0])
+        elif cmd0 == "tee":
+            for a in _args(rest):
+                add(a)
+        elif cmd0 in ("sed", "perl") and any(re.match(r"-[A-Za-z]*i|--in-place", a) for a in rest if a.startswith("-")):
+            script, pos, k = False, [], 0
+            while k < len(rest):
+                a = rest[k]
+                if a in ("-e", "-f", "-E") and cmd0 == "perl" or a in ("-e", "-f"):
+                    script, k = True, k + 1
+                elif not a.startswith("-"):
+                    pos.append(a)
+                k += 1
+            for a in pos if script else pos[1:]:
+                add(a)
+        elif cmd0 in ("cp", "mv"):
+            pos = _args(rest)
+            if pos:
+                add(pos[-1])
+        elif cmd0 == "dd":
+            for a in rest:
+                if a.startswith("of="):
+                    add(a[3:])
+        elif cmd0 == "rm":
+            for a in _args(rest):
+                add(a)
+        elif cmd0 == "git" and rest and rest[0] in ("checkout", "restore"):
+            for a in _args(rest[1:]):
+                add(a)
+    return targets
+
+
+def _bash_writes_to(c, target):
+    """True when Bash call `c` writes to `target` (an absolute path)."""
+    if "targets" not in c:
+        c["targets"] = write_targets(c["key"], c["cwd"])
+    return target in c["targets"]
 
 
 def _same(refused, c):
@@ -198,7 +279,11 @@ def _same(refused, c):
         return refused["key"] == c["key"]
     if _abs(refused["cwd"], refused["key"]) != _abs(c["cwd"], c["key"]):
         return False
-    return refused["sig"] is None or c["sig"] is None or refused["sig"] == c["sig"]
+    # two edits of one file differ by their text; a Write or NotebookEdit replaces the whole file, so a
+    # refused Edit redone by a Write (or the other way round) is the same change
+    if refused["tool"] in ("Edit", "MultiEdit") and c["tool"] in ("Edit", "MultiEdit"):
+        return refused["sig"] is None or c["sig"] is None or refused["sig"] == c["sig"]
+    return True
 
 
 def _redo(refused, later, since):
@@ -215,7 +300,7 @@ def _redo(refused, later, since):
 
 
 def _what(c, redact):
-    q = clean(c["key"], 60, redact)
+    q = _quote(clean(c["key"], 60, redact))
     return f'Bash: "{q}"' if c["kind"] == "bash" else f'{c["tool"]} "{q}"'
 
 

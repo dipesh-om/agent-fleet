@@ -39,8 +39,6 @@ class RulesBase(FleetTestCase):
         from fleetlib import config, governor
         governor.ensure_governor(config.load_config())
 
-    pass
-
 
 class RulesTests(RulesBase):
     def test_created_with_rules_first(self):
