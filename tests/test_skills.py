@@ -264,7 +264,7 @@ class ProcessAndTogetherTextTests(unittest.TestCase):
         out = []
         for r in cases:
             ok, text = process.line(r)
-            out += verify.render([verify.Step("process", ok, text, "" if ok else process.hold_note(r))])
+            out += verify.render([verify.Step("process", ok, text, note="" if ok else process.hold_note(r))])
         self.assertEqual(out[:3], ["\u2713 process \u2014 0 refusals",
                                    "\u2713 process \u2014 2 refusals, none done anyway",
                                    "\u2713 process \u2014 no transcript to check"])
