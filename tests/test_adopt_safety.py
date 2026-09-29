@@ -340,3 +340,14 @@ class Round2Tests(AdoptBase):
         self.assertEqual(read(self.inp), "")
         self.assertEqual(self.windows(), before)
         self.assertIn("window changed", self.fleet.run(["fleet", "status"]).stdout)
+
+    def test_tick_prunes_observed_keys_of_names_that_are_not_observing(self):
+        self.legacy()
+        self.adopt()
+        self.live()
+        st = json.loads(read(self.state_file("tick.json")) or "{}")
+        st["observed"] = {"myapp/a:asking": 1, "myapp/gone:stalled": 1}
+        with open(self.state_file("tick.json"), "w") as f:
+            json.dump(st, f)
+        self.fleet.run(["fleet-tick"])
+        self.assertEqual(json.loads(read(self.state_file("tick.json")))["observed"], {})
