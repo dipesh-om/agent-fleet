@@ -1,0 +1,3 @@
+$ fleet launch
+core: started
+cli: waiting (after: core)
