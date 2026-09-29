@@ -52,7 +52,18 @@ def _fail(msg):
     return 1
 
 
-def _remove(pos):
+def _only(opts, allowed, what):
+    """Refuse options that mean nothing for this form (a silently ignored flag hides mistakes)."""
+    extra = [k for k in opts if k not in allowed]
+    if extra:
+        return _fail(f"{', '.join(extra)} do{'es' if len(extra) == 1 else ''} not apply to {what}")
+    return None
+
+
+def _remove(pos, opts):
+    bad = _only(opts, ("--remove",), "--remove")
+    if bad:
+        return bad
     if len(pos) != 2:
         print(f"fleet adopt: expected <project> <track>\n{USAGE}", file=sys.stderr)
         return 1
@@ -63,8 +74,17 @@ def _remove(pos):
     if not rec.get("adopted"):
         return _fail(f"{name} is not adopted (fleet started it); use fleet stop")
     supervisor.unregister(name)
+    _forget(name)
     print(f"{name}: no longer watched; its tmux window ({rec['tmux_target'].replace('=', '')}) was not touched")
     return 0
+
+
+def _forget(name):
+    try:
+        from .. import tick
+        tick.forget_observed(name)
+    except Exception:
+        pass  # the next tick prunes it anyway
 
 
 def _project_file(proj):
@@ -90,23 +110,36 @@ def _track_settings(proj, track):
 
 
 def _live(pos, opts):
+    bad = _only(opts, ("--live", "--restart", "--no-restart"), "--live")
+    if bad:
+        return bad
     if len(pos) != 2:
         print(f"fleet adopt: expected <project> <track>\n{USAGE}", file=sys.stderr)
         return 1
     if opts.get("--restart") and opts.get("--no-restart"):
         return _fail("--restart and --no-restart contradict each other")
     name = f"{pos[0]}/{pos[1]}"
-    rec = supervisor.get(name)
-    if rec is None:
-        return _fail(f"{name} is not registered")
-    if not rec.get("adopted"):
-        return _fail(f"{name} is not adopted (fleet started it); nothing to cut over")
-    fields = {"observe": False}
-    if opts.get("--restart"):
-        fields["restart"] = True
-    supervisor.update(name, fields)
+    seen = {}
+
+    def flip(rec):
+        if rec is None:
+            raise ValueError(f"{name} is not registered")
+        if not rec.get("adopted"):
+            raise ValueError(f"{name} is not adopted (fleet started it); nothing to cut over")
+        rec["observe"] = False
+        if opts.get("--restart"):
+            rec["restart"] = True
+        elif opts.get("--no-restart"):
+            rec["restart"] = False
+        rec.update(_track_settings(pos[0], pos[1]))  # the project file may have changed since adoption
+        seen.update(rec)
+    try:
+        supervisor.modify(name, flip)
+    except ValueError as e:
+        return _fail(str(e))
+    _forget(name)
     print(f"{name}: live. fleet-tick now sends its events to the governor and fleet-say works on it.")
-    if opts.get("--restart") or rec.get("restart"):
+    if seen.get("restart"):
         print("relaunch is ON: if Claude exits there, the supervisor runs `claude --resume` in that window. "
               "Only safe once the old supervisor is off for this session.")
     else:
@@ -130,8 +163,10 @@ def _run(args) -> int:
     except ValueError as e:
         print(f"fleet adopt: {e}\n{USAGE}", file=sys.stderr)
         return 1
+    if opts.get("--remove") and opts.get("--live"):
+        return _fail("--live does not apply to --remove (and the other way round)")
     if opts.get("--remove"):
-        return _remove(pos)
+        return _remove(pos, opts)
     if opts.get("--live"):
         return _live(pos, opts)
     missing = [f for f in VALUE_FLAGS if f not in opts]
@@ -167,12 +202,12 @@ def _run(args) -> int:
     if len(matches) > 1:
         return _fail(f"more than one window in '{parsed[0]}' is named '{parsed[1]}'; rename one first "
                      "(adopting would be ambiguous)")
-    pid, panes = matches[0]
+    pid, panes, wid = matches[0]
     if panes != 1:
         return _fail(f"window {target} has {panes} panes; adopt needs a window with exactly one pane")
     restart = bool(opts.get("--restart"))
     rec = {"name": name, "cwd": cwd, "session_id": sid, "kind": "track", "project": proj, "track": track,
-           "adopted": True, "tmux_target": exact, "restart": restart, "observe": True, "enabled": True,
+           "adopted": True, "tmux_target": exact, "window_id": wid, "restart": restart, "observe": True, "enabled": True,
            **_track_settings(proj, track)}
 
     def guard(old, everyone):

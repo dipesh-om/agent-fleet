@@ -61,6 +61,8 @@ def _launch(p, t, cfg, merged_cache=None):
     """(status, line). status: ok (started), running, waiting or failed."""
     name = f"{p.name}/{t.name}"
     rec = supervisor.get(name)
+    if rec and rec.get("adopted"):
+        return RUNNING, f"{t.name}: adopted (fleet did not start it and will not touch it); see fleet adopt --remove"
     if rec is not None and rec.get("enabled", True):
         return RUNNING, f"{t.name}: already running"
     pending, unknown = [], False

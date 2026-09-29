@@ -341,6 +341,9 @@ def _say(name, msg, now, cap):
     if not one_line(msg.strip()).strip():  # judged after flattening: "\x07" is empty too
         return False, "empty", "empty message"
     if not tmux.windows().get(name):
+        if tmux.window_state(name) == "changed":
+            return False, "down", (f"{name}: its adopted tmux window was replaced (a new window has the same name); "
+                                   "re-adopt with fleet adopt --force")
         return False, "down", f"{name} is not running"
     if cap and len(_recent(_load(), name, now)) >= CAP:
         return False, "cap", (f"cap reached: {CAP} nudges to {name} in the last hour "
@@ -538,12 +541,19 @@ def main(argv):
         print(f"fleet-say: {e}", file=sys.stderr)
         return 1
     rec = supervisor.get(name)
-    if rec and rec.get("adopted") and rec.get("observe") and "--adopted" not in seen:
-        print(f"fleet-say: {name} is adopted and still observe-only: the supervisor that started it may "
-              "be typing into the same window, and two writers garble the session. Cut over with "
-              f"`fleet adopt --live {rec.get('project')} {rec.get('track')}` once the old supervisor is off, "
-              "or pass --adopted for a one-off message you type yourself", file=sys.stderr)
-        return 1
+    if supervisor.observing(rec):
+        if "--adopted" not in seen:
+            print(f"fleet-say: {name} is adopted and not yet cut over (observing; a human can pass --adopted for "
+                  "a one-off message; the governor never may): the supervisor that started it may be typing "
+                  "into the same window, and two writers garble the session. Cut over with "
+                  f"`fleet adopt --live {rec.get('project')} {rec.get('track')}` once the old supervisor is off",
+                  file=sys.stderr)
+            return 1
+        gov = tmux.pane_id(tmux.session(), "governor")
+        if gov and os.environ.get("TMUX_PANE") == gov:
+            print(f"fleet-say: {name} is observing; --adopted is for a human, not the governor. "
+                  "Tell the human instead", file=sys.stderr)
+            return 1
     ok, code, note = say_ex(name, pos[1], time.time(), "--no-cap" not in seen)
     if ok:
         print(f"{name}: {note}" if note else f"sent to {name}")

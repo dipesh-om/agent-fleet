@@ -79,8 +79,8 @@ tmux session are refused.
 The timer that `fleet setup` installs is already on, so an adoption starts
 **observe-only**: real ticks detect events for the session and log each one once to
 `tick.log` (`observed: myapp/a ...`) but send nothing to the governor, and
-`fleet-say` refuses to type into it (`--adopted` overrides, for one message you
-type yourself). This is what keeps the old supervisor and fleet from both driving
+`fleet-say` refuses to type into it (`--adopted` overrides, for one message a human
+types; the governor is refused even with it). This is what keeps the old supervisor and fleet from both driving
 the same window while you compare.
 
 0. **Write the project's `fleet.yaml`** listing the track (`fleet plan`, or by hand),
@@ -109,7 +109,9 @@ the same window while you compare.
    $ fleet adopt --live myapp a --restart  # also relaunch with --resume if Claude exits
    ```
 
-   `--live` changes nothing else in the record. Use `--restart` only after the old
+   `--live` flips only the observing switch (and re-reads model, mode and env from the
+   project file if the track is there). The restart setting carries over from the adoption
+   unless you pass `--restart` or `--no-restart`. Use `--restart` only after the old
    supervisor is off for that session: a second supervisor relaunching the same
    window is exactly the collision to avoid. Without `--restart` (the default,
    also spelled `--no-restart`) the session stays watch-only and is never
@@ -119,7 +121,9 @@ the same window while you compare.
    launchd agent `dev.agent-fleet.tick`, as in [setup-local.md](setup-local.md)).
 
 **Never let both systems type into the same session.** Two supervisors nudging
-one window interleave their text and confuse the agent. Keep the old one
+one window interleave their text and confuse the agent. A window that is closed and recreated under the same name is treated as gone, not as the
+adopted one: fleet remembers the tmux window id, and `fleet status` shows `window changed`
+(re-adopt with `--force`). Keep the old one
 disabled for a session before it goes live in fleet.
 
 Adopted sessions are never stopped or started by fleet: `fleet stop` and

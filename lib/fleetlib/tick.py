@@ -92,7 +92,7 @@ def _check_sessions(p, st, live, now, tz=None, dry=False):
         got = _step(f"{name} detectors", one)
         if got is None:
             continue
-        if rec.get("observe") and not dry:
+        if supervisor.observing(rec) and not dry:
             _note_observed(st, name, got)  # detected, logged once, never sent to the governor
             continue
         conds.extend(got)
@@ -112,6 +112,51 @@ def _note_observed(st, name, conds):
             log(f"observed: {name} {c.text}")
 
 
+def forget_observed(name):
+    """Drop `name`'s remembered observed conditions from tick.json (best effort, under the tick lock)."""
+    fd = _lock_fd()
+    try:
+        end = time.time() + 2
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() > end:
+                    return  # a tick is running; it prunes on its own
+                time.sleep(0.05)
+        st = events.load_state()
+        keys = [k for k in st.get("observed", {}) if events._name(k) == name]
+        if keys:
+            for k in keys:
+                del st["observed"][k]
+            events.save_state(st)
+    finally:
+        os.close(fd)
+
+
+def _prune_observed(st):
+    """Forget observed conditions of names that are no longer observing records."""
+    watching = {s["name"] for s in supervisor.all_sessions() if supervisor.observing(s)}
+    seen = st.get("observed", {})
+    for k in [k for k in seen if events._name(k) not in watching]:
+        del seen[k]
+
+
+def _hold_observed(lines, dry):
+    """Real ticks log, and drop, event lines about an observing record's track."""
+    if dry:
+        return lines
+    keep = []
+    for line in lines:
+        name = line.split(":", 1)[0]
+        if supervisor.observing(supervisor.get(name)):
+            log(f"observed: {line}")
+        else:
+            keep.append(line)
+    return keep
+
+
 def _check_github(p, dry):
     snap = ghwatch.snapshot(p)
     if snap is None:
@@ -129,8 +174,8 @@ def _check_project(cfg, p, st, live, now, dry):
     if got:
         lines += got[0]
         limit = got[1]
-    lines += _step(f"{p.name} github", lambda: _check_github(p, dry), []) or []
-    lines += _step(f"{p.name} quality", lambda: quality.suggestions(cfg, p, st, now), []) or []
+    lines += _hold_observed(_step(f"{p.name} github", lambda: _check_github(p, dry), []) or [], dry)
+    lines += _hold_observed(_step(f"{p.name} quality", lambda: quality.suggestions(cfg, p, st, now), []) or [], dry)
     return lines, limit
 
 
@@ -178,6 +223,7 @@ def _run(dry):
     if cfg is None:
         cfg = copy.deepcopy(config.DEFAULTS)
     st = events.load_state()
+    _prune_observed(st)
     lines = []
     out = []
 

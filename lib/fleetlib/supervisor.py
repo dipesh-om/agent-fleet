@@ -22,6 +22,11 @@ class RegistryError(Exception):
     pass
 
 
+def observing(rec) -> bool:
+    """An adopted record that fleet only watches. Fails closed: a record without `observe` observes."""
+    return bool(rec and rec.get("adopted")) and rec.get("observe", True)
+
+
 def _read(strict):
     p = paths.sessions_path()
     try:
@@ -102,6 +107,13 @@ def replace(rec, guard=None):
     return new
 
 
+def modify(name, fn):
+    """Locked read-modify-write of one record: fn(record) edits it in place (or raises to refuse)."""
+    with _edit() as d:
+        rec = next((s for s in d["sessions"] if s["name"] == name), None)
+        fn(rec)
+
+
 def unregister(name):
     with _edit() as d:
         d["sessions"] = [s for s in d["sessions"] if s["name"] != name]
@@ -180,15 +192,15 @@ def sync():
         if rec.get("adopted"):
             # Somebody else's window: watch-only unless the human opted in (`fleet adopt --restart`),
             # and even then never created, only relaunched (--resume) when Claude has left a bare shell.
-            if not rec.get("restart") or rec.get("observe", True):
+            if not rec.get("restart") or observing(rec):
                 continue  # observing: another supervisor may still drive this window
-            sess, _, win = (rec.get("tmux_target") or "").replace("=", "").partition(":")
-            panes = tmux.window_matches(sess, win)
-            if name not in existing or len(panes) != 1:
-                acted.append(f"{name}: SKIP (adopted window is gone)"
-                             if not panes else f"{name}: SKIP (adopted window is ambiguous)")
-            elif panes[0][1] != 1:
-                acted.append(f"{name}: SKIP (adopted window has {panes[0][1]} panes)")
+            state, row = tmux.adopted_window(rec.get("tmux_target") or "", rec.get("window_id"))
+            if state == "changed":
+                acted.append(f"{name}: SKIP (adopted window changed: re-adopt with --force)")
+            elif state == "gone" or name not in existing:
+                acted.append(f"{name}: SKIP (adopted window is gone)")
+            elif row[1] != 1:
+                acted.append(f"{name}: SKIP (adopted window has {row[1]} panes)")
             elif not existing[name] and (not os.path.isdir(rec["cwd"]) or not has_transcript(rec)):
                 acted.append(f"{name}: SKIP (adopted: no session to resume)")
             elif not existing[name]:

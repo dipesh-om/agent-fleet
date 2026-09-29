@@ -1,8 +1,11 @@
 """fleet adopt: observe-only until cut-over, and the refusals that keep other people's windows safe."""
+import json
 import os
+import subprocess
 import time
 
-from tests.test_adopt import ASK, AdoptBase, read, wait_for
+from tests.helpers import REPO
+from tests.test_adopt import ASK, SID, AdoptBase, read, wait_for
 
 
 class ObserveTests(AdoptBase):
@@ -176,3 +179,164 @@ class AdoptSafetyTests(AdoptBase):
         self.assertEqual(rec["rc"], "a")
         self.assertTrue(rec["model"])
         self.assertIn("CLAUDE_CODE_SUBAGENT_MODEL", rec["env"])
+
+
+def pr(sha):
+    return json.dumps([{"number": 1, "headRefName": "base-a", "isDraft": False, "mergeable": "MERGEABLE",
+                        "headRefOid": sha, "state": "OPEN", "isCrossRepository": False}])
+
+
+class Round2Tests(AdoptBase):
+    def state_file(self, name):
+        return os.path.join(self.fleet.home, ".local", "state", "fleet", name)
+
+    def pending(self):
+        return json.loads(read(self.state_file("tick.json")) or "{}").get("pending", [])
+
+    def set_gh(self, sha):
+        try:
+            os.unlink(os.path.join(self.fleet.home, ".stub", "gh.replies"))
+        except OSError:
+            pass
+        self.fleet.set_stub("gh", pr(sha))
+
+    def test_pr_events_for_an_observed_track_are_not_enqueued(self):
+        self.legacy()
+        self.adopt()
+        self.set_gh("aaa")
+        self.fleet.run(["fleet-tick"])
+        self.set_gh("bbb")
+        self.fleet.run(["fleet-tick"])
+        self.assertEqual(self.pending(), [])
+        self.assertIn("observed: myapp/a: PR #1 new commits", read(self.state_file("tick.log")))
+        self.set_gh("ccc")
+        d = self.fleet.run(["fleet-tick", "--dry-run"])
+        self.assertIn("myapp/a: PR #1", d.stdout)  # a dry run still shows what it would send
+        self.live()
+        self.fleet.run(["fleet-tick"])
+        self.assertTrue(any("myapp/a: PR #1" in x for x in self.pending()), self.pending())  # no governor: stays queued
+
+    def test_observing_helper_fails_closed(self):
+        from fleetlib import supervisor
+        self.assertTrue(supervisor.observing({"adopted": True}))
+        self.assertTrue(supervisor.observing({"adopted": True, "observe": True}))
+        self.assertFalse(supervisor.observing({"adopted": True, "observe": False}))
+        self.assertFalse(supervisor.observing({"observe": True}))
+        self.assertFalse(supervisor.observing(None))
+
+    def test_legacy_adopted_record_without_observe_is_observing(self):
+        self.legacy()
+        self.adopt()
+        recs = json.loads(read(self.paths.sessions_path()))
+        for r in recs["sessions"]:
+            r.pop("observe", None)
+        with open(self.paths.sessions_path(), "w") as f:
+            json.dump(recs, f)
+        r = self.fleet.run(["fleet-say", "myapp/a", "hi"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("observing", r.stderr)
+        self.assertRegex(self.fleet.run(["fleet", "status"]).stdout, r"observing")
+
+    def test_say_refusal_wording(self):
+        self.legacy()
+        self.adopt()
+        r = self.fleet.run(["fleet-say", "myapp/a", "hi"])
+        self.assertIn("(observing; a human can pass --adopted for a one-off message; the governor never may)",
+                      r.stderr)
+
+    def test_governor_cannot_use_adopted(self):
+        self.legacy()
+        self.adopt()
+        self.assertEqual(self.fleet.tmux("new-session", "-d", "-s", "fleet", "-n", "governor",
+                                         "sleep", "600").returncode, 0)
+        pane = self.fleet.tmux("list-panes", "-t", "=fleet:=governor", "-F", "#{pane_id}").stdout.strip()
+        env = dict(self.fleet.env, TMUX_PANE=pane)
+        cmd = [os.path.join(REPO, "bin", "fleet-say"), "myapp/a", "hi", "--adopted"]
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("governor", r.stderr)
+        self.assertEqual(read(self.inp), "")
+        env["TMUX_PANE"] = "%999"  # any other caller (a human's pane) may
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_live_rejects_inapplicable_flags(self):
+        self.legacy()
+        self.adopt()
+        for extra in (["--force"], ["--session-id", SID], ["--cwd", self.cwd], ["--tmux-target", "a:b"],
+                      ["--remove"]):
+            r = self.live(*extra)
+            self.assertEqual(r.returncode, 1, extra)
+            self.assertIn("--live", r.stderr)
+        self.assertTrue(self.sup.get("myapp/a")["observe"])
+
+    def test_remove_rejects_inapplicable_flags(self):
+        self.legacy()
+        self.adopt()
+        r = self.fleet.run(["fleet", "adopt", "--remove", "myapp", "a", "--force"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIsNotNone(self.sup.get("myapp/a"))
+
+    def test_live_no_restart_clears_and_plain_live_carries_over(self):
+        self.legacy()
+        self.adopt("--restart")
+        self.assertEqual(self.live().returncode, 0)
+        self.assertTrue(self.sup.get("myapp/a")["restart"])  # carried over from the adoption
+        self.assertEqual(self.live("--no-restart").returncode, 0)
+        self.assertFalse(self.sup.get("myapp/a")["restart"])
+
+    def test_live_refreshes_settings_from_the_project_file(self):
+        self.legacy()
+        self.adopt()
+        recs = json.loads(read(self.paths.sessions_path()))
+        for r in recs["sessions"]:
+            r["model"] = "stale"
+        with open(self.paths.sessions_path(), "w") as f:
+            json.dump(recs, f)
+        self.live()
+        self.assertNotEqual(self.sup.get("myapp/a")["model"], "stale")
+
+    def test_tick_state_forgets_observed_keys_of_non_observing_records(self):
+        self.legacy()
+        self.transcript(ASK, 5 * 60)
+        self.adopt()
+        self.fleet.run(["fleet-tick"])
+        self.assertTrue(json.loads(read(self.state_file("tick.json")))["observed"])
+        self.live()
+        self.assertEqual(json.loads(read(self.state_file("tick.json")))["observed"], {})
+        self.adopt("--force")
+        self.fleet.run(["fleet-tick"])
+        self.assertTrue(json.loads(read(self.state_file("tick.json")))["observed"])
+        self.fleet.run(["fleet", "adopt", "--remove", "myapp", "a"])
+        self.assertEqual(json.loads(read(self.state_file("tick.json")))["observed"], {})
+
+    def test_launch_on_adopted_says_so(self):
+        self.legacy()
+        self.adopt()
+        r = self.fleet.run(["fleet", "launch"])
+        self.assertIn("adopted", r.stdout + r.stderr)
+        self.assertTrue(self.sup.get("myapp/a")["adopted"])
+
+    def test_set_model_on_adopted_says_so(self):
+        self.legacy()
+        self.adopt()
+        r = self.fleet.run(["fleet", "set-model", "a", "controller", "opus"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("adopted", r.stdout)
+
+    def test_recreated_window_is_gone_not_adopted(self):
+        self.legacy()
+        self.adopt("--restart")
+        self.live()
+        self.fleet.tmux("new-window", "-d", "-t", "=legacy:", "-n", "keep", "sleep", "600")
+        self.fleet.tmux("kill-window", "-t", "=legacy:=myapp-a")
+        self.fleet.tmux("new-window", "-d", "-t", "=legacy:", "-n", "myapp-a", "sleep", "600")
+        before = self.windows()
+        self.assertNotIn("myapp/a", self.tmux.windows())
+        self.assertEqual(self.tmux.capture("myapp/a"), "")
+        self.assertEqual(self.sup.sync(), ["myapp/a: SKIP (adopted window changed: re-adopt with --force)"])
+        r = self.fleet.run(["fleet-say", "myapp/a", "hi"])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(read(self.inp), "")
+        self.assertEqual(self.windows(), before)
+        self.assertIn("window changed", self.fleet.run(["fleet", "status"]).stdout)

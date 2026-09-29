@@ -99,7 +99,7 @@ class DocsTests(unittest.TestCase):
         for w in ("fleet adopt", "fleet-tick --dry-run", "about an hour", "systemctl --user enable --now fleet-tick.timer",
                   "launchd", "Never let both systems type into the same session", "fleet adopt --remove",
                   "watch-only", "--restart", "fleet adopt --live", "observe-only", "adopted, not paused",
-                  "legacy:myapp-a", "Write the project's `fleet.yaml`", "already on", "off for that session"):
+                  "legacy:myapp-a", "carries over from the adoption", "window changed", "the governor is refused", "Write the project's `fleet.yaml`", "already on", "off for that session"):
             self.assertIn(w, r, w)
         self.assertRegex(read("README.md"), r"\|\s*`fleet adopt")
         self.assertIn("adopt", spec_commands())

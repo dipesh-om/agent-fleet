@@ -121,13 +121,13 @@ def build_rows(p, prs, now=None):
             if live is None:
                 live = tmux.windows()
             if name not in live:
-                row["state"] = "down"
+                row["state"] = "window changed" if tmux.window_state(name) == "changed" else "down"
             elif not live[name]:
                 row["state"] = "exited"
             else:
                 pane = tmux.capture(name) if STATE_HOOK is not None else ""
                 row["state"] = _refine(p, t, rec, info, pane) or "running"
-                if rec.get("adopted") and rec.get("observe"):
+                if supervisor.observing(rec):
                     row["state"] += " (observing)"
         rows.append(row)
     return rows

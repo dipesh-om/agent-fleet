@@ -39,24 +39,29 @@ def exact_target(sess, window):
 
 
 def _adopted():
-    """(record name, exact target) of every adopted record."""
+    """[(record name, exact target, window id or None)] of every adopted record."""
     try:
         with open(paths.sessions_path()) as f:
             recs = json.load(f)["sessions"]
-        return [(s["name"], s["tmux_target"]) for s in recs if s.get("adopted") and s.get("tmux_target")]
+        return [(s["name"], s["tmux_target"], s.get("window_id")) for s in recs
+                if s.get("adopted") and s.get("tmux_target")]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 
 
 def adopted_target(name):
     """The stored tmux target of an adopted record, else None."""
-    return dict(_adopted()).get(name)
+    return next((t for n, t, _ in _adopted() if n == name), None)
 
 
 def _target(name):
     # "=" forces exact matching; plain names match by prefix (myapp -> myapp/api).
-    # An adopted session lives wherever it already was: its record stores the target.
-    return adopted_target(name) or f"={session()}:={name}"
+    # An adopted session lives wherever it already was. Its record stores the window id, which no
+    # rename or same-named replacement can inherit; without one (older record) the exact name is used.
+    for n, target, wid in _adopted():
+        if n == name:
+            return wid or target
+    return f"={session()}:={name}"
 
 
 def server_up():
@@ -133,34 +138,74 @@ def windows():
             out[n] = has_claude(int(pid), kids, comm)
         except ValueError:
             out[n] = False
-    for n, target in adopted:  # windows of other tmux sessions, found by their stored target
+    for n, target, wid in adopted:  # windows of other tmux sessions, found by their stored target
         out.pop(n, None)
-        pid = window_pid(*target.replace("=", "").split(":", 1))
-        if pid is not None:
-            out[n] = has_claude(pid, kids, comm)
+        state, row = adopted_window(target, wid)
+        if state == "ok":
+            out[n] = has_claude(row[0], kids, comm)
+    return out
+
+
+def _rows(sess):
+    r = tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}\t#{pane_pid}\t#{window_panes}\t#{window_id}")
+    if r.returncode != 0:
+        return None
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 4 and parts[1].strip().isdigit() and parts[2].strip().isdigit():
+            out.append((parts[0], int(parts[1]), int(parts[2]), parts[3].strip()))
     return out
 
 
 def window_matches(sess, window):
-    """[(pane pid, pane count)] of every window with exactly this name in that tmux session.
+    """[(pane pid, pane count, window id)] of every window with exactly this name in that tmux session.
 
     Matched in Python: tmux target syntax falls back to prefix matching for some commands."""
-    r = tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}\t#{pane_pid}\t#{window_panes}")
-    if r.returncode != 0:
-        return []
-    out = []
-    for line in r.stdout.splitlines():
-        n, _, rest = line.partition("\t")
-        pid, _, panes = rest.partition("\t")
-        if n == window and pid.strip().isdigit() and panes.strip().isdigit():
-            out.append((int(pid), int(panes)))
-    return out
+    return [(pid, panes, wid) for n, pid, panes, wid in (_rows(sess) or []) if n == window]
+
+
+def adopted_window(target, wid):
+    """("ok", (pid, panes, id)) | ("changed", None) | ("gone", None) for an adopted record's window.
+
+    With a stored window id only that very window counts; a same-named replacement is "changed"."""
+    sess, _, win = target.replace("=", "").partition(":")
+    rows = _rows(sess)
+    if rows is None:
+        return "gone", None
+    if wid:
+        for n, pid, panes, i in rows:
+            if i == wid:
+                return "ok", (pid, panes, i)
+        return ("changed" if any(n == win for n, *_ in rows) else "gone"), None
+    hits = [(pid, panes, i) for n, pid, panes, i in rows if n == win]
+    return ("ok", hits[0]) if hits else ("gone", None)
+
+
+def window_state(name):
+    """None for a normal record; "ok", "changed" or "gone" for an adopted one."""
+    for n, target, wid in _adopted():
+        if n == name:
+            return adopted_window(target, wid)[0]
+    return None
 
 
 def window_pid(sess, window):
     """Pane pid of the window with exactly this name in that tmux session, else None."""
     m = window_matches(sess, window)
     return m[0][0] if m else None
+
+
+def pane_id(sess, window):
+    """The pane id (%N) of the window with exactly this name, else None."""
+    r = tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}\t#{pane_id}")
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        n, _, pid = line.partition("\t")
+        if n == window:
+            return pid.strip() or None
+    return None
 
 
 def capture(name, lines=200, escapes=False):
