@@ -103,3 +103,54 @@ def read(cwd, sid) -> Info:
             continue
         subs.append(Sub(path=sp, mtime=sm, finished=done))
     return Info(exists=True, mtime=mtime, last_text=text, last_is_final=final, subagents=subs)
+
+
+def size(path) -> int:
+    """Current size of a transcript file (0 when missing)."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _texts(rec):
+    """Strings a record carries as user input: a prompt, its text blocks, or a queued message."""
+    if rec.get("type") == "queue-operation":
+        c = rec.get("content")
+        return [c] if isinstance(c, str) else []
+    if rec.get("type") != "user":
+        return []
+    msg = rec.get("message")
+    c = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(c, str):
+        return [c]
+    if isinstance(c, list):
+        return [b["text"] for b in c if isinstance(b, dict) and isinstance(b.get("text"), str)]
+    return []
+
+
+def user_texts_since(path, offset) -> list:
+    """User-input strings written to the transcript after byte `offset`, never raising.
+
+    A partial last line (write in progress) and unparseable lines are skipped. If the file is
+    now smaller than `offset` it is read from the start.
+    """
+    try:
+        with open(path, "rb") as f:
+            end = f.seek(0, os.SEEK_END)
+            f.seek(offset if 0 <= offset <= end else 0)
+            data = f.read()
+    except OSError:
+        return []
+    out = []
+    for raw in data.split(b"\n")[:-1] if not data.endswith(b"\n") else data.split(b"\n"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.extend(_texts(rec))
+    return out

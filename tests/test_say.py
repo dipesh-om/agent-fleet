@@ -474,6 +474,7 @@ class SayTests(FleetTestCase):
 
         def lit(name, text):
             if "go on" in text:
+                wait_for(lambda: self.tmux.input_box(real_cap(name)) == "")  # the C-u has been drawn
                 frozen["text"] = real_cap(name, escapes=True)  # what the pane showed before the typing
             r = real_lit(name, text)
             if "go on" in text:
@@ -492,7 +493,7 @@ class SayTests(FleetTestCase):
         with mock.patch.object(self.tmux, "send_literal", lit), mock.patch.object(self.tmux, "capture", cap), \
                 mock.patch.object(self.tmux, "send_keys", keys):
             self.assertEqual(self.say.say("myapp/api", "go on", 1000.0), (False, "send to myapp/api failed"))
-        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), repr(self.keys()) + self.tmux.capture("myapp/api"))
         self.assertEqual(self.lines(), [])
 
     def test_leading_spaces_of_a_draft_are_kept_exactly(self):
@@ -502,9 +503,148 @@ class SayTests(FleetTestCase):
         self.assertEqual(self.cli("myapp/api", "ok").returncode, 0)
         self.assertEqual(self.wait_lines(1), ['(Your unsent draft was: "   indented draft") / ok'])
 
-    def test_leading_spaces_survive_a_refused_send(self):
-        os.environ["STUB_SLOWCLEAR"] = "1"
+    def test_leading_spaces_survive_a_restore(self):
+        os.environ["STUB_RAW"] = "1"
         self.start()
         self.draft("   indented draft")
-        self.assertEqual(self.say.say_ex("myapp/api", "ok", 9.0)[:2], (False, "draft"))
-        self.assertIn("❯    indented draft", self.tmux.capture("myapp/api"))
+        with self.failing("go on", "send_literal"):
+            self.assertEqual(self.say.say_ex("myapp/api", "go on", 9.0)[:2], (False, "failed"))
+        self.assertTrue(wait_for(lambda: "❯    indented draft\n" in self.tmux.capture("myapp/api")),
+                        self.tmux.capture("myapp/api"))
+
+    # ---- fix round 4: delivery is confirmed in the session transcript ----
+
+    def transcript_path(self, name="myapp/api"):
+        from fleetlib import transcript
+        rec = self.sup.get(name)
+        return transcript.path_for(rec["cwd"], rec["session_id"])
+
+    def transcript_texts(self, name="myapp/api"):
+        try:
+            with open(self.transcript_path(name)) as f:
+                return [json.loads(l)["message"]["content"] for l in f if l.strip()]
+        except OSError:
+            return []
+
+    def fast(self, wait=0.6, settle=0.4):
+        import contextlib
+        from unittest import mock
+        st = contextlib.ExitStack()
+        st.enter_context(mock.patch.object(self.say, "DELIVERY_WAIT", wait))
+        st.enter_context(mock.patch.object(self.say, "SETTLE", settle))
+        st.enter_context(mock.patch.object(self.say, "CHANGE_WAIT", 0.5))
+        return st
+
+    def test_delivery_is_confirmed_in_the_transcript(self):
+        self.start()
+        self.assertEqual(self.cli("myapp/api", "hello there").returncode, 0)
+        self.assertEqual(self.transcript_texts(), ["hello there"])
+
+    def test_an_earlier_identical_message_does_not_confirm(self):
+        os.environ["STUB_DROP"] = "99"
+        self.start()
+        os.makedirs(os.path.dirname(self.transcript_path()), exist_ok=True)
+        with open(self.transcript_path(), "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "hello there"}}) + "\n")
+        with self.fast():
+            self.assertEqual(self.say.say_ex("myapp/api", "hello there", 5.0)[:2], (False, "undelivered"))
+
+    def test_retry_without_a_dialog_just_retypes(self):
+        os.environ["STUB_DROP"] = "1"
+        self.start()
+        with self.fast():
+            self.assertEqual(self.say.say_ex("myapp/api", "hello there", 5.0), (True, "sent", ""))
+        self.assertEqual(self.wait_lines(1), ["hello there"])
+        self.assertEqual(self.keys(), "hello there<CR>hello there<CR>")  # no Escape, no other key
+        self.assertEqual(len(self.read_say()["myapp/api"]), 1)  # one nudge, not two
+
+    def test_retry_with_a_known_dialog_sends_escape_first_and_nothing_else(self):
+        os.environ["STUB_DIALOG_ONCE"] = "1"
+        self.start()
+        with self.fast():
+            self.assertEqual(self.say.say_ex("myapp/api", "hello there", 5.0), (True, "sent", ""))
+        self.assertEqual(self.wait_lines(1), ["hello there"])
+        self.assertEqual(self.keys(), "hello there<CR>\x1bhello there<CR>")  # never Enter/arrows/digits at the dialog
+        self.assertEqual(len(self.read_say()["myapp/api"]), 1)
+
+    def test_undelivered_exits_4(self):
+        import io
+        import contextlib
+        os.environ["STUB_DROP"] = "99"
+        self.start()
+        err = io.StringIO()
+        with self.fast(), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = self.say.main(["myapp/api", "hello there"])
+        self.assertEqual(rc, 4)
+        self.assertIn("not delivered", err.getvalue())
+        self.assertEqual(self.keys().count("hello there<CR>"), 2)  # first try and exactly one retry
+        self.assertEqual((self.box(), self.lines()), ("", []))
+        self.assertNotIn("myapp/api", self.read_say())
+
+    def test_not_delivered_puts_the_draft_back(self):
+        os.environ["STUB_NOENTER"] = "1"  # Enter does nothing: the message just sits in the box
+        self.start()
+        self.draft("half typed")
+        with self.fast():
+            ok, code, note = self.say.say_ex("myapp/api", "hello there", 5.0)
+        self.assertEqual((ok, code), (False, "undelivered"))
+        self.assertIn("not delivered", note)
+        self.assertTrue(wait_for(lambda: self.box() == "half typed"), self.tmux.capture("myapp/api"))
+        self.assertNotIn("myapp/api", self.read_say())
+        msg = '(Your unsent draft was: "half typed") / hello there'
+        keys = self.keys()
+        self.assertEqual(keys.count(msg), 2)  # one retry, and its own unsent copy was cleared first
+        self.assertIn(msg + "<CR>\x15" + msg, keys)
+
+    def test_a_late_arrival_is_not_typed_twice(self):
+        os.environ["STUB_DELAY"] = "1.0"
+        self.start()
+        with self.fast(wait=0.5, settle=1.6):
+            self.assertEqual(self.say.say_ex("myapp/api", "hello there", 5.0), (True, "sent", ""))
+        self.assertEqual(self.keys(), "hello there<CR>")
+        self.assertEqual(self.transcript_texts(), ["hello there"])
+
+    def test_a_session_without_a_transcript_record_cannot_be_confirmed(self):
+        self.tmux.ensure_server()
+        self.tmux.new_window("myapp/ui", self.repo, "claude")
+        self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/ui")))
+        self.assertTrue(wait_for(lambda: "❯" in self.tmux.capture("myapp/ui")))
+        self.assertEqual(self.say.say_ex("myapp/ui", "hello there", 5.0), (True, "sent", ""))
+
+    def test_transcript_reader_ignores_old_and_partial_lines(self):
+        from fleetlib import transcript
+        p = os.path.join(self.fleet.home, "t.jsonl")
+        self.assertEqual((transcript.size(p), transcript.user_texts_since(p, 0)), (0, []))
+        rec = lambda **k: json.dumps(k) + "\n"  # noqa: E731
+        with open(p, "w") as f:
+            f.write(rec(type="user", message={"content": "old one"}))
+        off = transcript.size(p)
+        with open(p, "a") as f:
+            f.write(rec(type="user", message={"content": [{"type": "text", "text": "block text"}, {"type": "image"}]}))
+            f.write(rec(type="queue-operation", operation="enqueue", content="queued text"))
+            f.write(rec(type="assistant", message={"content": [{"type": "text", "text": "not a user"}]}))
+            f.write("garbage\n")
+            f.write('{"type": "user", "message": {"content": "half wri')
+        self.assertEqual(transcript.user_texts_since(p, off), ["block text", "queued text"])
+        self.assertEqual(transcript.user_texts_since(p, 10 ** 9)[:1], ["old one"])  # file shrank: start over
+
+    def test_a_long_confirmation_wait_does_not_block_other_sessions(self):
+        import threading
+        os.environ["STUB_DELAY"] = "1.5"
+        self.start()
+        self.start("myapp/ui")
+        done = {}
+
+        def slow():
+            with self.fast(wait=3.0, settle=0.2):
+                done["a"] = self.say.say_ex("myapp/api", "slow one", 5.0)
+        t = threading.Thread(target=slow)
+        t.start()
+        time.sleep(0.4)
+        t0 = time.time()
+        with self.fast(wait=3.0, settle=0.2):
+            r = self.say.say_ex("myapp/ui", "other", 5.0)
+        self.assertEqual(r[:2], (True, "sent"))
+        t.join()
+        self.assertEqual(done["a"][:2], (True, "sent"))
+        self.assertLess(time.time() - t0, 2.2)  # a global lock would add the other session's wait

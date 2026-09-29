@@ -36,8 +36,20 @@ leading whitespace) with `/`, `!`, `#`, `?` or `@` gets "Message from the
 governor: " in front so the TUI never sees a command, bash mode, memory note,
 help or file mention.
 
-Nudges are capped at 2 per session per rolling hour (`say.json`, guarded by a
-lock so concurrent calls cannot both take the last slot). `--no-cap` neither
+Delivery is confirmed: the message text must show up in the target session's
+transcript (registry session id, `fleetlib.transcript`) within DELIVERY_WAIT
+seconds. If not, one retry: a last look for a late arrival, Escape only when the
+pane shows a KNOWN_DIALOGS dialog (never Enter, arrows or digits: a dialog is
+never accepted or changed), our own unsent copy is cleared, the text is retyped
+and awaited again. Still absent: our text is removed, the draft put back and the
+result is code "undelivered" (exit 4, `not delivered ...`) so the caller reports
+a failure. A session with no registry record cannot be confirmed and counts as
+sent. The retry is not a second nudge. Limit: the retry only runs when the box
+is empty or holds a single line that is a prefix of our own text.
+
+Nudges are capped at 2 per session per rolling hour (`say.json`, one sender per
+session at a time under a lock so concurrent calls cannot both take the last
+slot; other sessions are not blocked). `--no-cap` neither
 checks nor records. Only a successful send is recorded.
 """
 import contextlib
@@ -49,7 +61,7 @@ import sys
 import tempfile
 import time
 
-from . import config, paths, tmux, tracksel
+from . import config, paths, supervisor, tmux, tracksel, transcript
 
 CAP = 2
 WINDOW = 3600
@@ -58,6 +70,11 @@ RESTORE_TRIES = 60
 RESTORE_BUDGET = 10.0  # seconds; bounds how long a restore can hold the lock
 CHANGE_WAIT = 2.0
 MAX_TEXT = 4000
+DELIVERY_WAIT = 30.0  # seconds to wait for the message to show up in the session transcript
+SETTLE = 2.0          # extra look for a late arrival before retyping
+# Lower-case fragments of Claude Code dialogs that may swallow typed input. Only these get an Escape.
+KNOWN_DIALOGS = ("do you trust", "trust this folder", "trust the files", "do you want to",
+                 "enter to confirm", "esc to cancel", "help improve claude", "how is claude doing")
 PREFIX = "Message from the governor: "
 SPECIAL = ("/", "!", "#", "?", "@")
 PLACEHOLDERS = (re.compile(r'^Try ".*"$'),)
@@ -74,13 +91,18 @@ def _path():
 
 
 @contextlib.contextmanager
-def _locked():
-    with open(os.path.join(paths.state_dir(), "say.lock"), "a") as f:
+def _flock(fname):
+    with open(os.path.join(paths.state_dir(), fname), "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         try:
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _locked(name):
+    """One sender per session at a time (cap check, send, confirm, record); other sessions are free."""
+    return _flock("say-" + re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".lock")
 
 
 def _load():
@@ -99,12 +121,13 @@ def _recent(d, name, now):
 
 
 def _record(name, now):
-    d = _load()
-    d[name] = _recent(d, name, now) + [now]
-    fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix="say.", suffix=".tmp")
-    with os.fdopen(fd, "w") as f:
-        json.dump(d, f, indent=2)
-    os.replace(tmp, _path())
+    with _flock("say.json.lock"):
+        d = _load()
+        d[name] = _recent(d, name, now) + [now]
+        fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix="say.", suffix=".tmp")
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, _path())
 
 
 def one_line(text):
@@ -206,7 +229,7 @@ class Pane:
 
     @property
     def empty(self):
-        return self.box == "" or self.placeholder
+        return self.text == "" or self.placeholder
 
     @property
     def unsafe(self):
@@ -218,9 +241,21 @@ def _wait_change(name, before):
     end = time.time() + CHANGE_WAIT
     while True:
         p = Pane(name)
-        if p.box != before or time.time() >= end:
+        if p.text != before or time.time() >= end:
             return p
         time.sleep(0.05)
+
+
+def _settled(name, p, quiet=0.3):
+    """Wait (at most CHANGE_WAIT) until the box has stopped changing, e.g. text still being typed."""
+    end = time.time() + CHANGE_WAIT
+    since = time.time()
+    while time.time() < end and time.time() - since < quiet:
+        time.sleep(0.05)
+        q = Pane(name)
+        if q.text != p.text:
+            p, since = q, time.time()
+    return p
 
 
 def _clear(name, box, tries, budget=None):
@@ -238,7 +273,7 @@ def _clear(name, box, tries, budget=None):
         p = _wait_change(name, prev)
         if p.idx is not None and p.empty and not p.cont:
             return p
-        prev = p.box
+        prev = p.text
     return None
 
 
@@ -249,7 +284,7 @@ def _restore(name, draft):
         return False
     if p.text == draft and not p.placeholder:
         return True
-    if not p.empty and not _clear(name, p.box, RESTORE_TRIES, RESTORE_BUDGET):
+    if not p.empty and not _clear(name, p.text, RESTORE_TRIES, RESTORE_BUDGET):
         return False
     return tmux.send_literal(name, draft).returncode == 0
 
@@ -260,9 +295,10 @@ def say_ex(name, msg, now, cap=True):
     """Type `msg` into session `name`. Returns (ok, code, note).
 
     code: "sent", "empty", "down", "cap", "busy", "draft" (multi-line, or could
-    not clear), "toolong" or "failed" (tmux error).
+    not clear), "toolong", "failed" (tmux error) or "undelivered" (typed, but
+    the message never showed up in the session transcript).
     """
-    with _locked():
+    with _locked(name):
         return _say(name, msg, now, cap)
 
 
@@ -294,13 +330,73 @@ def _say(name, msg, now, cap):
             return False, "draft", (f"could not clear the unsent draft in {name}; "
                                     + ("draft restored" if restored else f'draft restore incomplete (it was: "{draft}")')
                                     + ", nothing sent")
+    path = _transcript_path(name)
+    off = transcript.size(path) if path else 0
     lit = tmux.send_literal(name, text)
     if lit.returncode != 0 or tmux.send_keys(name, "Enter").returncode != 0:
-        undone = _undo(name, draft, before.box, lit.returncode == 0)
+        undone = _undo(name, draft, before.text, lit.returncode == 0)
         return False, "failed", f"send to {name} failed" + ("" if undone else "; draft restore incomplete")
+    if path and not _seen(path, off, text[:80], DELIVERY_WAIT) and not _retry(name, text, path, off):
+        undone = _undo(name, draft, "", False)
+        return False, "undelivered", (f"not delivered: {name} did not show the message after a retry; "
+                                      "report this as a failure, do not assume it was received"
+                                      + ("" if undone else "; draft restore incomplete"))
     if cap:
         _record(name, now)
     return True, "sent", ""
+
+
+def _transcript_path(name):
+    rec = supervisor.get(name)
+    if not rec or not rec.get("cwd") or not rec.get("session_id"):
+        return None  # not a registered session: delivery cannot be confirmed
+    return transcript.path_for(rec["cwd"], rec["session_id"])
+
+
+def _seen(path, off, needle, wait):
+    """Did a user record containing `needle` appear after byte `off` within `wait` seconds?"""
+    end = time.time() + wait
+    while True:
+        if any(needle in t for t in transcript.user_texts_since(path, off)):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.1)
+
+
+def _known_dialog(plain):
+    low = plain.lower()
+    return any(k in low for k in KNOWN_DIALOGS)
+
+
+def _retry(name, text, path, off):
+    """The message did not show up: try once more. True when it arrived.
+
+    Order: a last look for a late arrival (so it is never typed twice); Escape,
+    only when the pane shows a known dialog (never Enter, arrows or digits, so a
+    dialog is never accepted or changed); remove our own unsent copy from the
+    box; retype; wait again. Anything unexpected in the pane means give up.
+    """
+    needle = text[:80]
+    if _seen(path, off, needle, SETTLE):
+        return True
+    if _known_dialog(tmux.capture(name, lines=0)):  # the visible screen only, not old scrollback
+        if tmux.send_keys(name, "Escape").returncode != 0:
+            return False
+        end = time.time() + SETTLE
+        while _known_dialog(tmux.capture(name, lines=0)) and time.time() < end:
+            time.sleep(0.05)
+        if _seen(path, off, needle, 0):
+            return True
+    pane = Pane(name)
+    if pane.unsafe:
+        return False
+    if not pane.empty:
+        if not text.startswith(pane.text[:80]) or _clear(name, pane.text, CLEAR_TRIES) is None:
+            return False  # not our text, or it will not clear: leave it alone
+    if tmux.send_literal(name, text).returncode != 0 or tmux.send_keys(name, "Enter").returncode != 0:
+        return False
+    return _seen(path, off, needle, DELIVERY_WAIT)
 
 
 def _undo(name, draft, before, typed):
@@ -309,10 +405,15 @@ def _undo(name, draft, before, typed):
     `before` is the box text before typing; when text was typed, wait (up to
     CHANGE_WAIT) for the redraw to show it so it is not mistaken for the old box.
     """
-    p = _wait_change(name, before) if typed else Pane(name)
+    p = _settled(name, _wait_change(name, before)) if typed else Pane(name)
     ok = True
+    if typed and p.idx is not None and p.empty:
+        # The redraw may simply be late. Keys are handled in order, so one more C-u
+        # removes the typed text whenever it lands, before the draft is typed back.
+        tmux.send_keys(name, "C-u")
+        p = _settled(name, Pane(name))
     if p.idx is not None and not p.empty and p.text != draft:
-        ok = _clear(name, p.box, RESTORE_TRIES, RESTORE_BUDGET) is not None
+        ok = _clear(name, p.text, RESTORE_TRIES, RESTORE_BUDGET) is not None
     if draft and ok:
         ok = _restore(name, draft)
     return ok
@@ -356,4 +457,4 @@ def main(argv):
         print(f"sent to {name}")
         return 0
     print(f"fleet-say: {note}", file=sys.stderr)
-    return 3 if code == "cap" else 1
+    return {"cap": 3, "undelivered": 4}.get(code, 1)
