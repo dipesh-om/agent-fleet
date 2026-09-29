@@ -14,9 +14,6 @@ PLANNER = os.path.join(REPO, "skills", "fleet-planner", "SKILL.md")
 GOVERNOR = os.path.join(REPO, "skills", "fleet-governor", "SKILL.md")
 TEMPLATE = os.path.join(REPO, "skills", "fleet-governor", "state-template.md")
 
-# fleet-say and fleet-verify land with Tasks 12 and 13; until then bin/ lacks them.
-LANDING_LATER = {"fleet-say", "fleet-verify"}
-
 NEVER = (
     "merging into, or force-pushing, `base` or `main`",
     "changing interface documents or `mergeOrder`, or deciding product questions",
@@ -24,6 +21,7 @@ NEVER = (
     "deleting branches or worktrees it did not create",
     "writing a track's code (it steers; tracks build)",
     "changing any model or effort setting without the human's yes in chat (it may only suggest)",
+    "accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only the Escape that `fleet-say` sends on its single retry to a known dialog is allowed)",
     "working around an action Claude's safety checks refused: it tells the human",
 )
 
@@ -87,8 +85,6 @@ class SkillTests(unittest.TestCase):
         for sub in subs:
             self.assertIn(sub, cli.COMMANDS, sub)
         for helper in set(re.findall(r"\bfleet-[a-z]+\b", body)):
-            if helper in LANDING_LATER:
-                continue
             self.assertTrue(os.path.exists(os.path.join(REPO, "bin", helper)), helper)
 
     def test_batch_examples_are_real_tick_output(self):
@@ -111,6 +107,15 @@ class SkillTests(unittest.TestCase):
     def test_governor_reads_template_and_prompt_names_skill(self):
         self.assertEqual(governor._header(), read(TEMPLATE))
         self.assertIn("Use the fleet-governor skill.", read(os.path.join(REPO, "lib", "fleetlib", "governor.py")))
+
+
+class SayDeliveryTests(unittest.TestCase):
+    def test_skill_tells_the_governor_what_exit_4_means(self):
+        body = read(GOVERNOR)
+        self.assertIn("Exit 4", body)
+        self.assertIn("not delivered", body)
+        self.assertIn("unconfirmed", body)
+        self.assertRegex(body, r"Never\s+answer, accept or change a dialog")
 
 
 if __name__ == "__main__":

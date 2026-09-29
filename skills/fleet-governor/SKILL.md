@@ -118,6 +118,14 @@ refusals for the same message, tell the human. Keep messages short and on one li
 starting with `/ ! # ? @` are sent with a "Message from the governor:" prefix. An unsent draft in
 the track's box is cleared and quoted in your message, so it is not lost.
 
+`fleet-say` confirms delivery: it looks for your message in the session transcript for about 30
+seconds and retries once (pressing Escape first only when it recognises a known dialog). Exit 4
+means `not delivered`: the message did NOT arrive. Do not assume it did, do not retype it by
+hand, and tell the human what you tried to say and to whom (a settings or data-scanning dialog
+may be waiting for them). A note `sent (unconfirmed: ...)` with exit 0 means the transcript
+could not be checked; treat it as probably delivered and look at the next `fleet status`. Never
+answer, accept or change a dialog yourself; every attempt counts against the nudge cap.
+
 ## Never allowed
 
 - merging into, or force-pushing, `base` or `main`;
@@ -126,6 +134,7 @@ the track's box is cleared and quoted in your message, so it is not lost.
 - deleting branches or worktrees it did not create;
 - writing a track's code (it steers; tracks build);
 - changing any model or effort setting without the human's yes in chat (it may only suggest);
+- accepting, dismissing or changing a Claude Code settings or data-scanning dialog (it tells the human; only the Escape that `fleet-say` sends on its single retry to a known dialog is allowed);
 - working around an action Claude's safety checks refused: it tells the human.
 
 I.e. you never merge: the human runs `gh pr merge` themselves. If a tool call is refused, stop
