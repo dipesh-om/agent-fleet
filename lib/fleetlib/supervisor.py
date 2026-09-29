@@ -167,6 +167,10 @@ def launch_cmd(rec):
         # Claude Code's deny rules (deny beats allow in every mode). The flag takes a list, so it goes
         # before other flags: the prompt at the very end must not be read as one more rule.
         parts.append("--disallowedTools " + sq(",".join(rec["disallowed"])))
+    if rec.get("user_settings_only"):
+        # Only the user's own settings: a repo's committed hooks, allow rules and MCP servers are not
+        # loaded. After --disallowedTools, whose list must not read the flags below as more rules.
+        parts.append("--setting-sources 'user' --strict-mcp-config")
     if rec.get("rc"):
         parts.append("--remote-control " + sq(rec["rc"]))
     if has_transcript(rec):

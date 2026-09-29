@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import time
 import unittest
@@ -74,7 +75,7 @@ class StartTests(InvBase):
                          ("investigator", "myapp", "opus", "plan"))
         self.assertIs(rec["run_tests"], False)
         self.assertIn("--permission-mode 'plan'", self.sup.launch_cmd(rec))
-        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus; read-only (enforced by plan mode))")
+        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus; read-only (enforced by plan mode); not a sandbox)")
         self.assertEqual(rec["cwd"], self.wt)
         self.assertIsNone(rec["effort"])
         self.assertRegex(rec["report"], r"/fleet/governor/reports/\d{4}-\d\d-\d\d-why-does-the-cache")
@@ -121,14 +122,29 @@ class StartTests(InvBase):
         cmd = self.sup.launch_cmd(self.rec())
         deny = ("'Edit,Write,NotebookEdit,Bash(git push:*),Bash(gh:*),Bash(fleet:*),Bash(fleet-*:*),"
                 "Bash(tmux:*)'")
-        self.assertIn("--permission-mode 'plan' --disallowedTools " + deny + " --remote-control 'investigate' "
+        self.assertIn("--permission-mode 'plan' --disallowedTools " + deny + " --setting-sources 'user' "
+                      "--strict-mcp-config --remote-control 'investigate' "
                       "--session-id ", cmd)
         self.go("--stop")
         self.go("--run-tests", "myapp", Q)
         cmd = self.sup.launch_cmd(self.rec())
         self.assertIn("--permission-mode 'auto' --disallowedTools 'Bash(git push:*),Bash(gh:*),Bash(fleet:*),"
-                      "Bash(fleet-*:*),Bash(tmux:*)' --remote-control", cmd)
+                      "Bash(fleet-*:*),Bash(tmux:*)' --setting-sources 'user' --strict-mcp-config --remote-control", cmd)
         self.assertNotIn("Edit", cmd)
+
+    def test_prompt_stays_last_with_user_settings(self):
+        self.go("myapp", Q)
+        w = shlex.split(self.sup.launch_cmd(self.rec()))
+        self.assertEqual(w[w.index("--setting-sources") + 1], "user")
+        self.assertTrue(w[-1].startswith("Read and follow your brief: "))
+        self.assertEqual(w.count("--strict-mcp-config"), 1)
+
+    def test_user_settings_flags_generic(self):
+        rec = {"name": "a/b", "cwd": "/tmp", "session_id": "s", "disallowed": ["X"], "rc": "r", "prompt": "hi",
+               "user_settings_only": True}
+        self.assertIn("--disallowedTools 'X' --setting-sources 'user' --strict-mcp-config --remote-control 'r' "
+                      "--session-id 's' 'hi'", self.sup.launch_cmd(rec))
+        self.assertNotIn("--setting-sources", self.sup.launch_cmd({**rec, "user_settings_only": False}))
 
     def test_disallowed_generic(self):
         rec = {"name": "a/b", "cwd": "/tmp", "session_id": "s", "disallowed": ["X", "Y(z:*)"], "rc": "r", "prompt": "hi"}

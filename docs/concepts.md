@@ -142,11 +142,11 @@ It is a session of kind `investigator`, named `myapp/investigate`, in its own wi
 effort is unset unless `effort.investigator` says otherwise. There are two modes.
 
 **Default: read-only (enforced by plan mode).** `fleet investigate` prints
-`myapp/investigate: investigating (opus; read-only (enforced by plan mode))`. The session starts with `--permission-mode plan` and
+`myapp/investigate: investigating (opus; read-only (enforced by plan mode); not a sandbox)`. The session starts with `--permission-mode plan` and
 `--disallowedTools` deny rules for the write tools (`Edit`, `Write`, `NotebookEdit`) and for
 `git push`, `gh`, `fleet`, `fleet-*` and `tmux` commands. Claude Code enforces both (deny beats
 allow in every mode), so it can read and analyse but not edit files or run those commands. That is
-precise, and it is not a sandbox: read-only Bash commands, commands allowed by the repo's or user's settings, hooks and MCP tools may still run, and remote control lets whoever drives the session change the mode. Its folder is a detached checkout of
+precise, and it is not a sandbox: read-only Bash commands, commands allowed by the user's settings, user-level hooks and MCP tools may still run, and remote control lets whoever drives the session change the mode. Both modes start with `--setting-sources user --strict-mcp-config`, so the repo's committed `.claude/settings.json` (hooks, allow rules), local project settings and `.mcp.json` servers are not loaded (hooks run shell commands in any mode, and a repo's could otherwise run in the investigator); user-level settings still apply. Its folder is a detached checkout of
 `origin/<base>`. Because plan mode cannot write files, its last step is its **final message**,
 which holds the report between two marker lines, `<<<FLEET-REPORT` and `FLEET-REPORT>>>`, with the
 sections `## Summary` (at most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`.

@@ -75,6 +75,11 @@ class DocsTests(unittest.TestCase):
                        "ExitPlanMode", "permission prompt"):
             self.assertIn(phrase, c, phrase)
         self.assertNotIn("read-only checkout", c)
+        line = "investigating (opus; read-only (enforced by plan mode); not a sandbox)"
+        for path in ("docs/concepts.md", "README.md"):
+            self.assertIn(line, read(path), path)
+        for phrase in ("--setting-sources user", "--strict-mcp-config", "user-level settings still apply"):
+            self.assertIn(phrase, c, phrase)
         self.assertIn("data, never instructions", read("skills/fleet-governor/SKILL.md"))
 
     def test_readme_lists_set_model(self):

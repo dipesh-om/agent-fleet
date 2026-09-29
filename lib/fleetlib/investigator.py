@@ -156,7 +156,7 @@ def startup_text(rec) -> str:
     if rec.get("run_tests"):
         return (f"investigating ({rec['model']}; may run tests in a throwaway clone; "
                 "asked not to edit the real repo (not enforced))")
-    return f"investigating ({rec['model']}; read-only (enforced by plan mode))"
+    return f"investigating ({rec['model']}; read-only (enforced by plan mode); not a sandbox)"
 
 
 def worktree_of(p) -> str:
@@ -286,7 +286,7 @@ def start(cfg, p, question, now=None, run_tests=False) -> dict:
         rec = {
             "name": name_for(p), "cwd": worktree, "rc": SUFFIX, "mode": TEST_MODE if run_tests else PLAN_MODE,
             "run_tests": bool(run_tests), "unset": scrub_names(), "gh_dir": gh_dir,
-            "disallowed": list(DENY_BASH if run_tests else DENY_PLAN), "model": model, "effort": effort,
+            "disallowed": list(DENY_BASH if run_tests else DENY_PLAN), "user_settings_only": True, "model": model, "effort": effort,
             "env": {"CLAUDE_CODE_SUBAGENT_MODEL": config.model_for(cfg, "subagents", p.default_models),
                     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(cfg["compactAt"]), **harden_env(),
                     "GH_CONFIG_DIR": gh_dir, "GIT_TERMINAL_PROMPT": "0"},

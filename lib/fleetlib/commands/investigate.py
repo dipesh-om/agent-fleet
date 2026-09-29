@@ -5,7 +5,7 @@ from .. import config, investigator, project
 
 USAGE = ('usage: fleet investigate [--run-tests] <project> "<question>"\n'
          "       fleet investigate --status | --stop\n"
-         "default: read-only, enforced by plan mode; --run-tests: may run tests in a throwaway clone "
+         "default: read-only, enforced by plan mode, not a sandbox; --run-tests: may run tests in a throwaway clone "
          "(not enforced)")
 
 
