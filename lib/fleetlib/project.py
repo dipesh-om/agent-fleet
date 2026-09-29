@@ -58,6 +58,8 @@ class Project:
     notes: list
     tracks: dict = field(default_factory=dict)
     authority: dict = None  # defaults.authority as written (None when absent)
+    default_models: dict = None  # defaults.models as written
+    default_effort: dict = None  # defaults.effort as written
 
 
 def _check_keys(mapping, allowed, where):
@@ -212,7 +214,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     p = Project(name=name, dir=pdir, repo=repo, base=base, checks=_list(data, "checks"),
                 merge_order=merge_order, forbidden=_list(data, "forbidden"),
                 notes=_list(data, "notes"), tracks=tracks,
-                authority=authority)
+                authority=authority, default_models=dict(dmodels), default_effort=dict(deffort))
     launch_order(p)  # raises on a cycle
     return p
 

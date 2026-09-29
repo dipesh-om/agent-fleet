@@ -4,7 +4,9 @@ import os
 
 from . import paths
 
-ROLES = ("controller", "subagents", "reviewer", "governor", "planner")
+ROLES = ("controller", "subagents", "reviewer", "governor", "planner", "investigator")
+# Roles whose model is not in DEFAULTS (or the written file): supplied here, overridable in config.yaml.
+ROLE_FALLBACK = {"investigator": "opus"}
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 DEFAULTS = {
@@ -21,7 +23,7 @@ DEFAULTS = {
 
 # Actions the governor may be told to ask the human about first. Merging is not one of them:
 # nothing in agent-fleet merges a PR, and may_merge only records whether the human allowed it.
-AUTHORITY_ACTIONS = ("rebase", "launch", "restart", "set_model", "stop", "push")
+AUTHORITY_ACTIONS = ("rebase", "launch", "restart", "set_model", "stop", "push", "investigate")
 AUTHORITY_KEYS = ("ask_before", "may_merge")
 
 DEFAULT_FILE = """\
@@ -141,7 +143,8 @@ def model_for(cfg, role, project_models=None, track_value=None) -> str:
         return check_model(track_value, f"track {role} model")
     if (project_models or {}).get(role):
         return check_model(project_models[role], f"defaults.models.{role}")
-    return check_model(cfg["models"][role], f"models.{role}")
+    value = cfg["models"].get(role) or ROLE_FALLBACK.get(role)
+    return check_model(value if value is not None else cfg["models"][role], f"models.{role}")
 
 
 def effort_for(cfg, role, project_effort=None, track_value=None):
