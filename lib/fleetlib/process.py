@@ -229,14 +229,14 @@ def check(files, since=None, redact=None) -> Result:
     calls = []
     for n, path in enumerate(files):
         try:
-            if since is not None and os.path.getmtime(path) < since:
-                continue
+            mtime = os.path.getmtime(path)
         except OSError:
             continue
-        got = _calls(path, n)
-        if got or os.path.exists(path):
-            res.files += 1
-        calls += got
+        old = since is not None and mtime < since
+        res.files += 1  # it exists: a transcript that predates the branch just has nothing to report
+        if old:
+            continue
+        calls += _calls(path, n)
     calls.sort(key=lambda c: c["order"])
     seen = set()
     for n, c in enumerate(calls):

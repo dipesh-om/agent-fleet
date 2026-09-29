@@ -157,7 +157,7 @@ class CheckTests(FleetTestCase):
         path = t.save()
         os.utime(path, (1_000_000_000, 1_000_000_000))
         r = process.check([path], since=1_700_000_000)
-        self.assertEqual((r.files, r.refusals), (0, 0))
+        self.assertEqual((r.files, r.refusals), (1, 0))
 
     def test_refusal_in_subagent_file_matched_in_parent(self):
         parent = self.tr("s1")
