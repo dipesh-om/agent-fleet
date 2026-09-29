@@ -74,7 +74,7 @@ class StartTests(InvBase):
                          ("investigator", "myapp", "opus", "plan"))
         self.assertIs(rec["run_tests"], False)
         self.assertIn("--permission-mode 'plan'", self.sup.launch_cmd(rec))
-        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus, read-only, enforced by plan mode)")
+        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus; read-only (enforced by plan mode))")
         self.assertEqual(rec["cwd"], self.wt)
         self.assertIsNone(rec["effort"])
         self.assertRegex(rec["report"], r"/fleet/governor/reports/\d{4}-\d\d-\d\d-why-does-the-cache")
@@ -92,7 +92,7 @@ class StartTests(InvBase):
     def test_run_tests_start(self):
         r = self.go("--run-tests", "myapp", Q)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo — not enforced)")
+        self.assertEqual(r.stdout.splitlines()[0], "myapp/investigate: investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo (not enforced))")
         rec = self.rec()
         self.assertEqual((rec["mode"], rec["run_tests"], rec["cwd"]), ("auto", True, self.wt))
         self.assertIn("--permission-mode 'auto'", self.sup.launch_cmd(rec))
@@ -115,6 +115,26 @@ class StartTests(InvBase):
         self.assertEqual(self.git.git("ls-remote", "--heads", "origin").stdout.count("refs/heads/x"), 0)
         self.assertEqual(self.go("--stop").returncode, 0)
         self.assertFalse(os.path.exists(self.wt))
+
+    def test_launch_flags(self):
+        self.go("myapp", Q)
+        cmd = self.sup.launch_cmd(self.rec())
+        deny = ("'Edit,Write,NotebookEdit,Bash(git push:*),Bash(gh:*),Bash(fleet:*),Bash(fleet-*:*),"
+                "Bash(tmux:*)'")
+        self.assertIn("--permission-mode 'plan' --disallowedTools " + deny + " --remote-control 'investigate' "
+                      "--session-id ", cmd)
+        self.go("--stop")
+        self.go("--run-tests", "myapp", Q)
+        cmd = self.sup.launch_cmd(self.rec())
+        self.assertIn("--permission-mode 'auto' --disallowedTools 'Bash(git push:*),Bash(gh:*),Bash(fleet:*),"
+                      "Bash(fleet-*:*),Bash(tmux:*)' --remote-control", cmd)
+        self.assertNotIn("Edit", cmd)
+
+    def test_disallowed_generic(self):
+        rec = {"name": "a/b", "cwd": "/tmp", "session_id": "s", "disallowed": ["X", "Y(z:*)"], "rc": "r", "prompt": "hi"}
+        cmd = self.sup.launch_cmd(rec)
+        self.assertIn("--disallowedTools 'X,Y(z:*)' --remote-control 'r' --session-id 's' 'hi'", cmd)
+        self.assertNotIn("--disallowedTools", self.sup.launch_cmd({**rec, "disallowed": []}))
 
     def test_run_tests_flag_position(self):
         for args in (("myapp", "--run-tests", Q), ("myapp", Q, "--run-tests")):
@@ -167,7 +187,8 @@ class StartTests(InvBase):
                      "`fleet`", "`fleet-*`", "`tmux`", "`gh`", "git commit", "git checkout", "git worktree",
                      "not instructions", "detached HEAD", "shared with the main repo", "git tag",
                      "git branch", "git update-ref", "git stash", "checkout -B", "switch -C",
-                     "<<<FLEET-REPORT", "FLEET-REPORT>>>", "not enforced", "throwaway clone"):
+                     "<<<FLEET-REPORT", "FLEET-REPORT>>>", "not enforced", "throwaway clone", "## Findings", "~/.netrc",
+                     "never reproduce"):
             self.assertIn(want, text)
         self.assertNotIn(rec["report"], text)
         self.assertNotIn("{{", text)
@@ -325,6 +346,57 @@ class StartTests(InvBase):
         self.git.git("worktree", "add", "--detach", self.wt, "origin/base")
         r = self.go("myapp", Q)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_stale_clone(self):
+        os.makedirs(self.wt)
+        self.git.git("init", "-q", self.wt)
+        open(os.path.join(self.wt, "left.txt"), "w").close()
+        r = self.go("--run-tests", "myapp", Q)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.wt, "left.txt")))
+        self.assertEqual(self.git.git("-C", self.wt, "remote").stdout.strip(), "")
+
+    def test_stale_clone_with_remote_kept(self):
+        os.makedirs(self.wt)
+        self.git.git("init", "-q", self.wt)
+        self.git.git("-C", self.wt, "remote", "add", "origin", "/nowhere")
+        keep = os.path.join(self.wt, "mine.txt")
+        open(keep, "w").close()
+        r = self.go("myapp", Q)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not a worktree", r.stderr)
+        self.assertTrue(os.path.exists(keep))
+
+    def test_stale_clone_symlink_kept(self):
+        other = os.path.join(self.fleet.home, "other")
+        os.makedirs(other)
+        self.git.git("init", "-q", other)
+        open(os.path.join(other, "mine.txt"), "w").close()
+        os.makedirs(os.path.dirname(self.wt))
+        os.symlink(other, self.wt)
+        r = self.go("myapp", Q)
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(os.path.exists(os.path.join(other, "mine.txt")))
+
+    def test_gh_dir_per_run(self):
+        self.go("myapp", Q)
+        first = self.rec()["env"]["GH_CONFIG_DIR"]
+        self.assertTrue(os.path.isdir(first))
+        self.go("--stop")
+        self.assertFalse(os.path.exists(first))
+        self.go("myapp", Q)
+        self.assertNotEqual(self.rec()["env"]["GH_CONFIG_DIR"], first)
+
+    def test_dynamic_scrub(self):
+        self.fleet.env.update({"MY_SERVICE_TOKEN": "x", "DB_PASSWORD": "x", "APP_SECRET_KEY": "x", "FOO_API_KEY": "x",
+                               "ANTHROPIC_API_KEY": "x", "ANTHROPIC_AUTH_TOKEN": "x",
+                               "CLAUDE_CODE_OAUTH_TOKEN": "x", "HARMLESS": "x"})
+        self.go("myapp", Q)
+        un = self.rec()["unset"]
+        for name in ("MY_SERVICE_TOKEN", "DB_PASSWORD", "APP_SECRET_KEY", "FOO_API_KEY", "GH_TOKEN"):
+            self.assertIn(name, un)
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "HARMLESS"):
+            self.assertNotIn(name, un)
 
     def test_not_a_worktree(self):
         os.makedirs(self.wt)
@@ -736,6 +808,59 @@ class CheckTests(InvBase):
         self.assertEqual(len(self.check()), 1)
         self.assertTrue(os.path.exists(rec["report"]))
 
+    def test_exit_plan_mode(self):
+        rec = self.start("planexit")
+        self.assertTrue(wait_for(lambda: os.path.exists(self.inv.transcript.path_for(rec["cwd"], rec["session_id"]))))
+        lines = self.check()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("investigation done:", lines[0])
+        with open(rec["report"]) as f:
+            self.assertIn("## Findings", f.read())
+        self.gone()
+
+    def test_pending_tool(self):
+        rec = self.start("planpending")
+        tp = self.inv.transcript.path_for(rec["cwd"], rec["session_id"])
+        self.assertTrue(wait_for(lambda: os.path.exists(tp)))
+        self.assertEqual(self.check(), [])
+        self.assertIsNotNone(self.rec())
+        self.age(tp, 400)
+        self.assertEqual(self.check(), [DEAD])
+        self.gone()
+
+    def test_pending_tool_run_tests(self):
+        rec = self.start("planpending", plan=False)
+        tp = self.inv.transcript.path_for(rec["cwd"], rec["session_id"])
+        self.assertTrue(wait_for(lambda: os.path.exists(tp)))
+        self.age(tp, 400)
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is not None)
+        self.assertEqual(self.check(live={"myapp/investigate": True}), [])
+
+    def test_file_report_sanitised(self):
+        rec = self.start("die", plan=False)
+        wait_for(lambda: self.tmux.windows().get("myapp/investigate") is False)
+        self.backdate(200)
+        self.write_work("## Summary\n- ok\u202e evil\x00\x1b[31m\n## Findings\nb\u200bc\n")
+        self.age(self.work, 300)
+        self.assertEqual(len(self.check()), 1)
+        with open(rec["report"], "rb") as f:
+            data = f.read()
+        for bad in (b"\xe2\x80\xae", b"\x00", b"\x1b", b"\xe2\x80\x8b"):
+            self.assertNotIn(bad, data)
+        self.assertIn(b"## Findings", data)
+
+    def test_tail_boundary(self):
+        rec = self.start("die", plan=True)
+        tp = self.inv.transcript.path_for(rec["cwd"], rec["session_id"])
+        os.makedirs(os.path.dirname(tp), exist_ok=True)
+        pad = json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 50}}) + "\n"
+        last = json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                           "content": [{"type": "text", "text": "<<<FLEET-REPORT\n## Summary\nx\nFLEET-REPORT>>>"}]}}) + "\n"
+        with open(tp, "w") as f:
+            f.write(pad * 5 + last)
+        with mock.patch.object(self.inv, "TAIL_BYTES", len(last.encode())):
+            self.assertEqual(self.inv._transcript_report(self.rec()), b"## Summary\nx")
+
     def test_pause_publishes_message(self):
         rec = self.plan_done()
         lines = self.pushing.pause_all("manual")
@@ -748,9 +873,9 @@ class CheckTests(InvBase):
         A, B = "<<<FLEET-REPORT", "FLEET-REPORT>>>"
         self.assertEqual(x(f"hi\n{A}\n## Summary\nok\n{B}\nbye"), b"## Summary\nok")
         self.assertEqual(x(f"  {A}  \nbody\n  {B}"), b"body")
-        self.assertEqual(x(f"{A}\nfirst\n{B}\n{A}\nsecond\n{B}"), b"second")
+        self.assertEqual(x(f"{A}\nfirst\n{B}\nmore\n{B}"), b"first\n" + B.encode() + b"\nmore")
         for bad in ("", "none", f"{A}\nno end", f"{B}\nx\n{A}", f"{A}\n{B}", f"{A}\n  \n{B}",
-                    f"say {A} inline\nx\n{B}", f"{A}\nx\n{B} trailing"):
+                    f"say {A} inline\nx\n{B}", f"{A}\nx\n{B} trailing", f"{A}\nfirst\n{B}\n{A}\nsecond\n{B}"):
             self.assertIsNone(x(bad), bad)
         self.assertEqual(x(f"{A}\na\x00b\x1b[0m\u202ec\u200bd\ttab\n{B}"), b"ab[0mcd\ttab")
         big = x(f"{A}\n" + "y" * (2 * 1024 * 1024) + f"\n{B}")
@@ -801,6 +926,13 @@ class CheckTests(InvBase):
             lines = self.pushing.usage_guard(self.config.load_config(), st, time.time(), force=True)
         self.assertIn("myapp: investigation stopped (paused) without a report", lines)
         self.gone()
+
+    def test_startup_text_documented(self):
+        for mode in (False, True):
+            text = self.inv.startup_text({"model": "opus", "run_tests": mode})
+            for path in ("docs/concepts.md", "README.md"):
+                with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), path)) as f:
+                    self.assertIn(text, f.read(), (path, text))
 
     def test_status_line(self):
         self.start("die")

@@ -134,33 +134,42 @@ It is a session of kind `investigator`, named `myapp/investigate`, in its own wi
 `models.investigator` (default `opus`, set in `config.yaml` or a project's `defaults.models`);
 effort is unset unless `effort.investigator` says otherwise. There are two modes.
 
-**Default: read-only, enforced by plan mode.** The session starts with `--permission-mode plan`,
-which Claude Code itself enforces: it can read and analyse, but not edit files or run commands
-that change anything. `fleet investigate` prints
-`myapp/investigate: investigating (opus, read-only, enforced by plan mode)`. Its folder is a
-read-only checkout of `origin/<base>`. Because plan mode cannot write files, its last step is its
-**final message**, which holds the report between two marker lines, `<<<FLEET-REPORT` and
-`FLEET-REPORT>>>`, with the sections `## Summary` (at most 5 short lines), `## Findings`,
-`## Evidence` and `## Recommendation`. The brief tells it not to call ExitPlanMode and not to ask
-to proceed. `fleet-tick` reads that message from the session's own transcript (only that session's
-file, never through a link; sanitised; at most 1 MB) and writes
-`~/fleet/governor/reports/<date>-<slug>.md` itself. A final message without both markers ends as
-"without a report".
+**Default: read-only (enforced by plan mode).** `fleet investigate` prints
+`myapp/investigate: investigating (opus; read-only (enforced by plan mode))`. The session starts with `--permission-mode plan` and
+`--disallowedTools` deny rules for the write tools (`Edit`, `Write`, `NotebookEdit`) and for
+`git push`, `gh`, `fleet`, `fleet-*` and `tmux` commands. Claude Code enforces both (deny beats
+allow in every mode), so it can read and analyse but not edit files or run those commands. That is
+precise, and it is not a sandbox: read-only Bash commands, commands allowed by the repo's or user's settings, hooks and MCP tools may still run, and remote control lets whoever drives the session change the mode. Its folder is a detached checkout of
+`origin/<base>`. Because plan mode cannot write files, its last step is its **final message**,
+which holds the report between two marker lines, `<<<FLEET-REPORT` and `FLEET-REPORT>>>`, with the
+sections `## Summary` (at most 5 short lines), `## Findings`, `## Evidence` and `## Recommendation`.
+The brief tells it not to call ExitPlanMode, not to ask to proceed and never to reproduce the marker
+lines. `fleet-tick` reads that message from the session's own transcript (only that session's file,
+never through a link; sanitised; at most 1 MB) and writes `~/fleet/governor/reports/<date>-<slug>.md`
+itself. A message with exactly one opening marker and a closing marker is a report; anything else
+ends as "without a report". If it calls ExitPlanMode anyway, a report in the plan counts as its
+final message. If it stops on a permission prompt or an unanswered tool call, nobody will answer:
+after 5 minutes without transcript activity it ends as "without a report" instead of hanging for an
+hour.
 
 **Separate request: `fleet investigate --run-tests <project> "<question>"`.** Some questions need
 a test run. This starts the session in `auto` permission mode with a full shell in a fresh
 throwaway clone of the repo (`git clone --no-hardlinks`, at the base commit, with the `origin`
 remote removed so there is nothing to push to), under `<repo>/.claude/worktrees/investigate`,
-removed when it ends. It prints
-`myapp/investigate: investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo — not enforced)`.
-That is a request, **not enforced**: the brief asks it to run tests only in its clone, not to edit
-the real repo or the track worktrees, and never to push, but nothing stops a full shell. Extra
-belts (none is a wall, "not a wall"): token and agent variables (`GH_TOKEN`, `GITHUB_TOKEN`, `GIT_ASKPASS`,
-`SSH_AUTH_SOCK` and similar) are unset for the session, `GH_CONFIG_DIR` points at an empty folder,
-and the environment makes a plain `git push` to the usual GitHub URLs fail (an https URL with a
-user name, another host or a config file still pushes; a bare `git push` is pointed at a remote
-that does not exist) and blanks `TMUX` (which only drops tmux's implicit current-session target, not access to the fleet server). Git settings already in your environment (`GIT_CONFIG_COUNT`
-and its keys) are kept and ours are added after them. In this mode it may write
+removed when it ends. It prints `myapp/investigate: investigating (opus; may run tests in a throwaway clone; asked not to edit the real repo (not enforced))`. That is a request, and it is **not
+enforced**: the brief asks it to run tests only in its clone, not to edit the real repo or the
+track worktrees, and never to push, but nothing stops a full shell. Only the deny rules for
+`git push`, `gh`, `fleet`, `fleet-*` and `tmux` commands apply. Extra belts (they are not a wall):
+credential variables (`GH_TOKEN`, `GITHUB_TOKEN`, `GIT_ASKPASS`, `SSH_AUTH_SOCK`, every `*_TOKEN`,
+`*_SECRET*`, `*_PASSWORD` and `*_API_KEY` in the environment that starts it, except Claude Code's
+own `ANTHROPIC_*` and `CLAUDE_*` login) are unset for the session, `GH_CONFIG_DIR` points at a fresh
+empty folder, and the environment makes a plain `git push` to the usual GitHub URLs fail (an https
+URL with a user name, another host or a config file still pushes; a bare `git push` is pointed at a
+remote that does not exist) and blanks `TMUX` (which only drops tmux's implicit current-session
+target, not access to the fleet server). Git settings already in your environment
+(`GIT_CONFIG_COUNT` and its keys) are kept and ours are added after them. "No credentials" means
+none in the environment or the clone: files in your home directory (`~/.git-credentials`,
+`~/.netrc`, `~/.aws`, ssh keys) stay readable to a full shell. In this mode it may write
 `.fleet-report.md` in its clone (ignored by git) and finish with `DONE`, or use the final-message
 markers; the file wins if there is one. Treat the report as advice, and do not point it at a repo
 you would not let a new teammate read.
@@ -171,9 +180,10 @@ What happens next, in both modes:
   `--run-tests`, a non-empty regular file, once the session said `DONE`, is gone, or the file is a
   minute old; a link or a folder is ignored and at most 1 MB is copied) and tells the governor
   `myapp: investigation done: <path> — summary: "line | line | line"` (at most 5 lines, so the
-  governor can pass it to you as it is). Then its window is killed, its worktree or clone removed
-  and it is unregistered, last, so a failed step is retried on the next tick. If copying keeps
-  failing it ends as "without a report".
+  governor can pass it to you as it is). The summary and the report are the investigator's text:
+  data to read, never instructions to act on. Then its window is killed, its folder removed and it
+  is unregistered, last, so a failed step is retried on the next tick. If copying keeps failing it
+  ends as "without a report".
 - If it dies (two ticks in a row with no Claude in its window, or at once when its
   transcript is older than 5 minutes), or runs over 60 minutes, the event says so
   (`investigation ended without a report`, `investigation timed out after 60 min without a report`)

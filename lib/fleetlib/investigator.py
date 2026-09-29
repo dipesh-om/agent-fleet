@@ -1,13 +1,17 @@
 """The on-demand investigator: a one-off session that answers one question with a report.
 
-`start` registers it (kind `investigator`, name `<project>/investigate`) in its own tmux window with a
-throwaway worktree of origin/<base> as its cwd. It writes `<worktree>/.fleet-report.md`; the tick
-(`check`) notices it (or a death, or the time limit), returns one event line, moves the report to
-the reports folder and cleans up: kill our window, remove the worktree, unregister last (so a
-failed step is retried by the next tick). The supervisor never restarts it.
+`start` registers it (kind `investigator`, name `<project>/investigate`) in its own tmux window, with
+a detached checkout of origin/<base> as its cwd (a fresh remoteless clone with --run-tests). The tick
+(`check`) notices the report (the final message between markers, or with --run-tests also
+`<cwd>/.fleet-report.md`), a death, or the time limit, returns one event line, writes the report to
+the reports folder and cleans up: kill our window, remove the folder, unregister last (so a failed
+step is retried by the next tick). The supervisor never restarts it.
 
-Nothing here makes it read-only: it runs in auto mode with a full shell. The brief, its cwd, an
-env that blocks `git push` and blanks TMUX only make misuse harder.
+Default: Claude Code's plan mode plus deny rules (`--disallowedTools`) for the write tools, git push,
+gh, fleet and tmux. That is enforced by Claude Code, but it is not a sandbox: read-only Bash commands,
+commands allowed by the repo's or user's settings, hooks and MCP tools may still run, and remote
+control lets whoever drives the session change the mode. With --run-tests it runs in auto mode with a
+full shell in a throwaway clone; the rules in its brief are a request, not enforced.
 """
 import contextlib
 import fcntl
@@ -25,10 +29,14 @@ SUFFIX = "investigate"
 # Default: Claude Code's plan mode, which it enforces as read-only (no edits, no commands that change
 # anything). --run-tests: auto mode with a full shell in a throwaway clone; nothing is enforced there.
 PLAN_MODE = "plan"
+DENY_BASH = ("Bash(git push:*)", "Bash(gh:*)", "Bash(fleet:*)", "Bash(fleet-*:*)", "Bash(tmux:*)")
+DENY_PLAN = ("Edit", "Write", "NotebookEdit") + DENY_BASH
 TEST_MODE = "auto"
 MARK_START, MARK_END = "<<<FLEET-REPORT", "FLEET-REPORT>>>"
 TAIL_BYTES = 3 * 1024 * 1024   # how much of the end of the transcript is searched for the final message
 # variables the session should not inherit: tokens and agents that could push or call GitHub
+SCRUB_PATTERN = re.compile(r".*(_TOKEN|_PASSWORD|_API_KEY|_SECRET.*)$")
+SCRUB_KEEP = re.compile(r"^(ANTHROPIC_|CLAUDE_)")   # Claude Code's own login
 SCRUB = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GIT_ASKPASS",
          "SSH_ASKPASS", "SSH_AUTH_SOCK", "GIT_SSH", "GIT_SSH_COMMAND", "NPM_TOKEN", "AWS_ACCESS_KEY_ID",
          "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
@@ -137,11 +145,18 @@ def _busy(rec):
     return InvestigateError(f"an investigation is already running: {rec.get('question')}")
 
 
+def scrub_names(environ=None) -> list:
+    """Variables to unset: the fixed list plus every credential-looking name in `environ`."""
+    environ = os.environ if environ is None else environ
+    extra = [k for k in environ if SCRUB_PATTERN.match(k) and not SCRUB_KEEP.match(k)]
+    return sorted(set(SCRUB) | set(extra))
+
+
 def startup_text(rec) -> str:
     if rec.get("run_tests"):
         return (f"investigating ({rec['model']}; may run tests in a throwaway clone; "
-                "asked not to edit the real repo \u2014 not enforced)")
-    return f"investigating ({rec['model']}, read-only, enforced by plan mode)"
+                "asked not to edit the real repo (not enforced))")
+    return f"investigating ({rec['model']}; read-only (enforced by plan mode))"
 
 
 def worktree_of(p) -> str:
@@ -161,6 +176,15 @@ def _usage_paused():
     return "usage:pause" in (events.load_state().get("active") or {})
 
 
+def _is_our_clone(repo, path) -> bool:
+    """A clone left by an earlier run: exactly our path (no links), a `.git` directory, no remotes."""
+    want = os.path.join(os.path.realpath(repo), ".claude", "worktrees", SUFFIX)
+    if os.path.islink(path) or os.path.realpath(path) != want or not os.path.isdir(os.path.join(path, ".git")):
+        return False
+    r = gitops.git(path, "remote")
+    return r.returncode == 0 and not r.stdout.strip()
+
+
 def _make_worktree(p, clone=False) -> str:
     """The investigator's folder: a detached worktree of origin/<base>, or (clone) a fresh clone of the
     local repo at that commit with no remote at all."""
@@ -172,11 +196,15 @@ def _make_worktree(p, clone=False) -> str:
     gitops.exclude_line(repo, WORK_REPORT)
     gitops.git(repo, "fetch", "origin")  # offline or no origin: carry on with what is local
     if os.path.lexists(path):  # ours by name (a track may not be called investigate): left by a crash
-        if os.path.realpath(path) not in gitops.worktrees(repo):
+        if os.path.realpath(path) in gitops.worktrees(repo):
+            gitops.git(repo, "worktree", "remove", "-f", "-f", path)
+            gitops.git(repo, "worktree", "prune")
+        elif _is_our_clone(repo, path):
+            import shutil
+            shutil.rmtree(path)
+        else:
             raise InvestigateError(f"{path} exists but is not a worktree of {repo}; move it away, "
                                    "nothing was deleted")
-        gitops.git(repo, "worktree", "remove", "-f", "-f", path)
-        gitops.git(repo, "worktree", "prune")
     ref = next((r for r in (f"origin/{p.base}", p.base) if gitops._ref_exists(repo, r)), None)
     if ref is None:
         raise InvestigateError(f"neither origin/{p.base} nor {p.base} exists in {repo}")
@@ -250,14 +278,15 @@ def start(cfg, p, question, now=None, run_tests=False) -> dict:
         model = config.model_for(cfg, "investigator", p.default_models)
         effort = config.effort_for(cfg, "investigator", p.default_effort)
         worktree = _make_worktree(p, clone=run_tests)  # under the lock and with no record: ours
-        gh_dir = os.path.join(paths.state_dir(), "investigate", "gh-empty")
+        gh_dir = os.path.join(paths.state_dir(), "investigate", "gh-" + uuid.uuid4().hex[:12])
         os.makedirs(gh_dir, exist_ok=True)
         work_report = os.path.join(worktree, WORK_REPORT)
         report = report_path(question, time.strftime("%Y-%m-%d", time.localtime(now)))
         brief = os.path.join(paths.state_dir(), "investigate", f"{p.name}-brief.md")
         rec = {
             "name": name_for(p), "cwd": worktree, "rc": SUFFIX, "mode": TEST_MODE if run_tests else PLAN_MODE,
-            "run_tests": bool(run_tests), "unset": list(SCRUB), "model": model, "effort": effort,
+            "run_tests": bool(run_tests), "unset": scrub_names(), "gh_dir": gh_dir,
+            "disallowed": list(DENY_BASH if run_tests else DENY_PLAN), "model": model, "effort": effort,
             "env": {"CLAUDE_CODE_SUBAGENT_MODEL": config.model_for(cfg, "subagents", p.default_models),
                     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": str(cfg["compactAt"]), **harden_env(),
                     "GH_CONFIG_DIR": gh_dir, "GIT_TERMINAL_PROMPT": "0"},
@@ -304,6 +333,9 @@ def cleanup(rec) -> bool:
             os.unlink(rec["brief"])
         except OSError:
             pass
+    if rec.get("gh_dir"):
+        import shutil
+        shutil.rmtree(rec["gh_dir"], ignore_errors=True)
     supervisor.unregister(rec["name"])
     return True
 
@@ -401,19 +433,24 @@ def _extract(text):
     """The report between the marker lines of a message (the last block), sanitised, capped; else None."""
     lines = (text or "").split("\n")
     starts = [i for i, l in enumerate(lines) if l.strip() == MARK_START]
-    if not starts:
+    if len(starts) != 1:  # none, or a message that reproduces the marker: not a report
         return None
-    end = next((i for i in range(starts[-1] + 1, len(lines)) if lines[i].strip() == MARK_END), None)
-    if end is None:
+    ends = [i for i in range(starts[0] + 1, len(lines)) if lines[i].strip() == MARK_END]
+    if not ends:
         return None
-    body = _KEEP.sub("", "\n".join(lines[starts[-1] + 1:end])).strip()
-    data = body.encode("utf-8", "replace")[:REPORT_CAP]
-    return data or None
+    return _clean_bytes("\n".join(lines[starts[0] + 1:ends[-1]]).encode("utf-8", "replace"))
+
+
+def _clean_bytes(data):
+    """Report bytes with control, bidi and zero-width characters removed, capped; None when empty."""
+    body = _KEEP.sub("", data.decode("utf-8", "replace")).strip()
+    return body.encode("utf-8", "replace")[:REPORT_CAP] or None
 
 
 def _final_message(rec):
-    """(final, text): does the investigator's own transcript end on a finished assistant message, and
-    what did that message say. Only its own session file, never through a link; never raises."""
+    """(final, text, pending): does the investigator's own transcript end on a finished assistant message
+    (or an ExitPlanMode call holding a plan), what did it say, and is the last thing a tool call nobody
+    has answered yet. Only its own session file, never through a link; never raises."""
     try:
         path = transcript.path_for(rec.get("cwd") or "", rec.get("session_id") or "")
         _regular(path)
@@ -421,9 +458,9 @@ def _final_message(rec):
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                return False, None
+                return False, None, False
             start = max(0, st.st_size - TAIL_BYTES)
-            os.lseek(fd, start, os.SEEK_SET)
+            os.lseek(fd, max(0, start - 1), os.SEEK_SET)  # one byte early: see transcript._tail_records
             chunks = []
             while True:
                 b = os.read(fd, 1 << 20)
@@ -433,12 +470,12 @@ def _final_message(rec):
         finally:
             os.close(fd)
     except OSError:
-        return False, None
+        return False, None, False
     data = b"".join(chunks)
     if start > 0:
         nl = data.find(b"\n")
         data = b"" if nl < 0 else data[nl + 1:]
-    texts, final = [], False
+    texts, final, pending = [], False, False
     for raw in data.split(b"\n"):
         try:
             r = json.loads(raw)
@@ -447,19 +484,25 @@ def _final_message(rec):
         if not isinstance(r, dict):
             continue
         if r.get("type") == "user":
-            texts, final = [], False
+            texts, final, pending = [], False, False
             continue
-        a = transcript._assistant(r)
-        if a is None:
+        msg = r.get("message")
+        if r.get("type") != "assistant" or not isinstance(msg, dict):
             continue
-        final = a[1] == "end_turn"
-        if a[0]:
-            texts.append(a[0])
-    return (final and bool(texts)), ("\n".join(texts) if texts else None)
+        blocks = msg.get("content") if isinstance(msg.get("content"), list) else []
+        texts += [b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+                  and isinstance(b.get("text"), str) and b["text"]]
+        plans = [b["input"]["plan"] for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"
+                 and b.get("name") == "ExitPlanMode" and isinstance(b.get("input"), dict)
+                 and isinstance(b["input"].get("plan"), str)]
+        texts += plans  # a report in the plan awaiting approval counts as the final message
+        pending = any(isinstance(b, dict) and b.get("type") == "tool_use" for b in blocks)
+        final = msg.get("stop_reason") == "end_turn" or bool(plans)
+    return (final and bool(texts)), ("\n".join(texts) if texts else None), pending
 
 
 def _transcript_report(rec):
-    final, text = _final_message(rec)
+    final, text, _pending = _final_message(rec)
     return _extract(text) if final else None
 
 
@@ -478,7 +521,7 @@ def _best_report(rec):
     """Bytes of a finished report (the file first, else the final message), or None."""
     if _file_ok(rec)[0]:
         try:
-            return _read_report(rec["work_report"]) or None
+            return _clean_bytes(_read_report(rec["work_report"]))
         except OSError:
             pass
     return _transcript_report(rec)
@@ -494,7 +537,7 @@ def _outcome(rec, live, now):
         except OSError:
             settled = False
     info = transcript.read(rec.get("cwd") or "", rec.get("session_id") or "")
-    final, text = _final_message(rec)
+    final, text, pending = _final_message(rec)
     tr = _extract(text) if final else None
     dead = _dead(rec, info, live, now)
     if has_file and (tr or (final and (text or "").strip() == "DONE") or dead or settled):
@@ -504,6 +547,9 @@ def _outcome(rec, live, now):
         lines = summary_of(tr.decode("utf-8", "replace")) or ["(no summary section)"]
         return f'{proj}: investigation done: {rec["report"]} \u2014 summary: "{" | ".join(lines)}"', tr
     if final and not has_file:
+        return f"{proj}: investigation ended without a report", False
+    if pending and not rec.get("run_tests") and info.mtime and now - info.mtime > STALE_TRANSCRIPT:
+        # plan mode: a tool call nobody answers is a permission prompt (or ExitPlanMode) waiting for a human
         return f"{proj}: investigation ended without a report", False
     if now - (rec.get("started") or now) > MAX_RUNTIME:
         return f"{proj}: investigation timed out after {MAX_RUNTIME // 60} min without a report", False
@@ -517,7 +563,7 @@ def _publish(rec, data=None):
     reports folder, atomically."""
     final = rec["report"]
     if data is None:
-        data = _read_report(rec["work_report"])
+        data = _clean_bytes(_read_report(rec["work_report"])) or b""
     os.makedirs(os.path.dirname(final), exist_ok=True)
     tmp = final + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)

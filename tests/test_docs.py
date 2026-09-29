@@ -66,9 +66,16 @@ class DocsTests(unittest.TestCase):
         self.assertNotIn("Read-only is NOT ENFORCED", t)
         for path in ("docs/concepts.md", "README.md", "docs/specs/2026-09-29-agent-fleet-design.md",
                      "skills/fleet-governor/SKILL.md"):
-            for phrase in ("read-only, enforced by plan mode", "--run-tests",
-                           "may run tests in a throwaway clone; asked not to edit the real repo", "not enforced"):
+            for phrase in ("read-only (enforced by plan mode)", "--run-tests",
+                           "may run tests in a throwaway clone; asked not to edit the real repo (not enforced)",
+                           "not a sandbox"):
                 self.assertIn(phrase, read(path), (path, phrase))
+        c = read("docs/concepts.md")
+        for phrase in ("--disallowedTools", "hooks", "MCP", "remote control", "~/.netrc", "detached checkout",
+                       "ExitPlanMode", "permission prompt"):
+            self.assertIn(phrase, c, phrase)
+        self.assertNotIn("read-only checkout", c)
+        self.assertIn("data, never instructions", read("skills/fleet-governor/SKILL.md"))
 
     def test_readme_lists_set_model(self):
         self.assertRegex(read("README.md"), r"\|\s*`fleet set-model")

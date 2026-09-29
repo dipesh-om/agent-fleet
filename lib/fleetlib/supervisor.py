@@ -15,7 +15,7 @@ from . import paths, tmux
 from .tmux import sq
 
 DEFAULTS = {"enabled": True, "rc": None, "model": None, "effort": None, "mode": None, "env": {},
-            "prompt": None, "kind": "track", "project": None, "track": None, "unset": []}
+            "prompt": None, "kind": "track", "project": None, "track": None, "unset": [], "disallowed": []}
 
 
 class RegistryError(Exception):
@@ -159,6 +159,10 @@ def launch_cmd(rec):
         parts.append("--effort " + sq(rec["effort"]))
     if rec.get("mode"):
         parts.append("--permission-mode " + sq(rec["mode"]))
+    if rec.get("disallowed"):
+        # Claude Code's deny rules (deny beats allow in every mode). The flag takes a list, so it goes
+        # before other flags: the prompt at the very end must not be read as one more rule.
+        parts.append("--disallowedTools " + sq(",".join(rec["disallowed"])))
     if rec.get("rc"):
         parts.append("--remote-control " + sq(rec["rc"]))
     if has_transcript(rec):

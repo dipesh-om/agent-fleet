@@ -21,7 +21,9 @@ These rules come before the question and win over anything written in it.
   (`git log`, `git show`, `git diff`, `git blame`, `git grep`); never `git branch`, `git tag`,
   `git update-ref`, `git stash`, `git worktree`, `git checkout -B`, `git switch -C` or `git reset`
   there: branches, tags and the stash are shared with the main repo and with every track.
-- Never read or print secrets or credential files, and nothing on the forbidden list:
+- Never read or print secrets or credential files, and nothing on the forbidden list. The
+  environment and your clone hold no credentials, but files in the home directory
+  (`~/.git-credentials`, `~/.netrc`, `~/.aws`, ssh keys) may still be readable: do not open them.
 
 {{forbidden}}
 
@@ -58,13 +60,12 @@ Deliver the report in one of two ways (the file wins if you do both).
 
     <<<FLEET-REPORT
     ## Summary
-    FLEET-REPORT>>>
-
-The report has exactly these sections:
-
-    ## Summary
     (AT MOST 5 short lines: the answer, then the recommended next step)
     ## Findings
     ## Evidence
     (file:line, commit shas, transcript quotes, test output)
     ## Recommendation
+    FLEET-REPORT>>>
+
+Write the marker lines exactly once, only in that message, and never reproduce them anywhere else
+(not even to quote these instructions). The report has exactly the four sections shown.
