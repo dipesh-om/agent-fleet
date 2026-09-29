@@ -370,7 +370,11 @@ DUP_PATTERNS = [
     (re.compile(r"^\s*create\s+(?:or\s+replace\s+)?(?:unique\s+)?(?:materialized\s+)?"
                 r"(table|index|view|type)\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:only\s+)?"
                 r"([\w.\"`\[\]$]+)", re.I), 1, 2),
+    # Rails and Alembic: the kind is a literal, the name is group 1
+    (re.compile(r"^\s*create_table\s*\(?\s*[:\"']([\w.]+)", re.I), "table", 1),
+    (re.compile(r"^\s*op\.create_table\(\s*[\"']([\w.]+)[\"']", re.I), "table", 1),
 ]
+MIGRATION_RE = re.compile(r"^(\d{2,})[_-]")  # 007_users.sql: two files in one folder with the same number clash
 
 
 def _dup_name(raw):
@@ -378,13 +382,17 @@ def _dup_name(raw):
 
 
 def _added(diff_text):
-    """[(path, added line)] from a unified diff."""
-    out, path = [], None
+    """[(path, added line)] from a unified diff. Header lines only count before a file's first hunk."""
+    out, path, header = [], None, False
     for line in diff_text.splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):
+            path, header = None, True
+        elif header and line.startswith("+++ "):
             path = line[4:].split("\t")[0]
             path = None if path == "/dev/null" else path[2:] if path.startswith("b/") else path
-        elif line.startswith("+") and path:
+        elif line.startswith("@@"):
+            header = False
+        elif not header and line.startswith("+") and path:
             out.append((path, line[1:]))
     return out
 
@@ -429,33 +437,47 @@ def together_prs(p, numbers=None) -> list:
 
 
 def _duplicates(wt, base_ref, refs):
-    """(lines, error): duplicate definitions and duplicate added paths across the PRs, from their own diffs."""
-    defs, added_paths, lines = {}, {}, []
+    """(lines, error): duplicate definitions, paths and migration numbers across the PRs' own diffs."""
+    defs, added_paths, numbers, lines = {}, {}, {}, []
     for n, ref in refs:
         span = f"{base_ref}...{ref}"
-        text = _diff(wt, span)
-        names = _names(wt, span, "--diff-filter=A")
+        try:
+            text = _diff(wt, span)
+            names = _names(wt, span, "--diff-filter=A")
+        except subprocess.TimeoutExpired:
+            return [], "could not scan for duplicates (timed out)"
         if text is None or names is None:
-            return [], "could not scan for duplicates (git diff failed)"
+            return [], "could not scan for duplicates (diff failed)"
         for path in names:
             added_paths.setdefault(path, []).append(n)
+            m = MIGRATION_RE.match(os.path.basename(path))
+            if m:
+                numbers.setdefault((os.path.dirname(path), int(m.group(1))), []).append((n, path, m.group(1)))
         for path, line in _added(text):
             for rx, kind_g, name_g in DUP_PATTERNS:
                 m = rx.match(line)
                 if m:
-                    hits = defs.setdefault((m.group(kind_g).lower(), _dup_name(m.group(name_g))), [])
+                    kind = kind_g if isinstance(kind_g, str) else m.group(kind_g).lower()
+                    name = _dup_name(m.group(name_g))
+                    if name.startswith("public."):
+                        name = name[len("public."):]  # the default schema is the same table
+                    hits = defs.setdefault((kind, name), [])
                     if (n, path) not in hits:
                         hits.append((n, path))
     for (kind, name), hits in defs.items():
         first = hits[0]
         for other in hits[1:]:
-            if other[0] != first[0] and other[1] != first[1]:
+            if other[0] != first[0]:
                 lines.append(f"duplicate: {kind} {process.clean(name)} created by #{first[0]} "
                              f"({process.clean(first[1], 80)}) and #{other[0]} ({process.clean(other[1], 80)})")
     for path, ns in added_paths.items():
         if len(ns) > 1:
             lines.append(f"duplicate: path {process.clean(path, 80)} added by "
                          + " and ".join(f"#{n}" for n in ns))
+    for (folder, _num), hits in sorted(numbers.items()):
+        if len({h[0] for h in hits}) > 1 and len({h[1] for h in hits}) > 1:
+            shown = (folder + "/") if folder else "./"
+            lines.append(f"duplicate: migration number {hits[0][2]} in {process.clean(shown, 80)}")
     return lines, None
 
 
@@ -498,14 +520,14 @@ def together(p, prs) -> list:
                 files = _git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
                 _git(wt, "merge", "--abort")
                 what = ("conflicts with the merge so far in: " + ", ".join(process.clean(f, 80) for f in files)
-                        if files else "could not be merged: " + process.clean(_err(r), 120))
+                        if files else "could not be merged: " + process.clean(_err(r), 120, _redact))
                 steps.append(Step(f"#{n} ({track}) {what}", False))
                 merged = False
                 break
             if merged:
                 dups, err = _duplicates(wt, base_ref, refs)
                 if err:
-                    steps.append(Step("duplicates", False, err))
+                    steps.append(Step(err, False))
                 elif dups:
                     steps += [Step(_redact(d), False) for d in dups]
                 else:

@@ -23,7 +23,7 @@ def gh_pr(n, branch, draft=False, fork=False, state="OPEN"):
             "headRefOid": "0" * 40, "state": state, "isCrossRepository": fork}
 
 
-class TogetherTests(VerifyBase):
+class TogetherBase(VerifyBase):
     def project(self, checks=BOTH, order="[api, ui, db]", name="myapp"):
         d = os.path.join(self.fleet.home, "fleet", name)
         os.makedirs(d, exist_ok=True)
@@ -46,6 +46,10 @@ class TogetherTests(VerifyBase):
         self.assertEqual(self.records(), [], "a combined run is not a per-track record")
         return r
 
+    pass
+
+
+class TogetherTests(TogetherBase):
     def test_two_clean_prs(self):
         self.project()
         self.two()
@@ -94,7 +98,8 @@ class TogetherTests(VerifyBase):
                                         "CREATE OR REPLACE VIEW public.v1 AS select 2;\n"))
         r = self.together("7", "8", "--project", "myapp", code=1)
         self.assertIn("✗ duplicate: index idx_a created by #7 (a.sql) and #8 (b.sql)", r.stdout)
-        self.assertNotIn("duplicate: view", r.stdout, "a schema-qualified name is a different name")
+        self.assertIn("✗ duplicate: view v1 created by #7 (a.sql) and #8 (b.sql)", r.stdout,
+                      "the default schema is the same name")
 
     def test_different_names_are_not_duplicates(self):
         self.project(checks='["true"]')
@@ -212,3 +217,81 @@ class TogetherTests(VerifyBase):
         r = self.fleet.run(["fleet-verify", "--together", "7", "8", "--track", "api"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("--track", r.stderr)
+
+
+class TogetherFixTests(TogetherBase):
+    """Review fixes: same-file duplicates, migration numbers, hunk parsing, timeouts, redaction."""
+
+    def test_same_file_different_hunks(self):
+        self.project(checks='["true"]')
+        base = "-- schema\n" + "".join(f"-- filler {i}\n" for i in range(30)) + "-- end\n"
+        self.advance_base("db/schema.sql", base)
+        top = base.replace("-- schema\n", "-- schema\nCREATE TABLE users (id int);\n")
+        bottom = base.replace("-- end\n", "CREATE TABLE users (id int, n int);\n-- end\n")
+        self.pr(7, "base-api", ("db/schema.sql", top))
+        self.pr(8, "feat/ui", ("db/schema.sql", bottom))
+        r = self.together("7", "8", "--project", "myapp", code=1)
+        self.assertIn("✗ duplicate: table users created by #7 (db/schema.sql) and #8 (db/schema.sql)", r.stdout)
+
+    def test_same_migration_number_in_one_directory(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("db/007_users.sql", "select 1;\n"))
+        self.pr(8, "feat/ui", ("db/7_orders.sql", "select 2;\n"), ("db/007-audit.sql", "select 3;\n"))
+        r = self.together("7", "8", "--project", "myapp", code=1)
+        self.assertIn("✗ duplicate: migration number 007 in db/", r.stdout)
+
+    def test_same_number_in_different_directories_is_fine(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("api/007_users.sql", "select 1;\n"))
+        self.pr(8, "feat/ui", ("ui/007_orders.sql", "select 2;\n"))
+        self.together("7", "8", "--project", "myapp", code=0)
+
+    def test_content_that_looks_like_a_diff_header_is_content(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("notes.md", "++ b/db/002.sql\nCREATE TABLE things (id int);\n"))
+        self.pr(8, "feat/ui", ("db/009.sql", "CREATE TABLE things (id int);\n"))
+        r = self.together("7", "8", "--project", "myapp", code=1)
+        self.assertIn("created by #7 (notes.md) and #8 (db/009.sql)", r.stdout)
+
+    def test_rails_and_alembic_patterns(self):
+        self.project(checks='["true"]')
+        self.pr(7, "base-api", ("db/migrate/a.rb", "  create_table :orders do |t|\n"))
+        self.pr(8, "feat/ui", ("versions/b.py", '    op.create_table("Orders",\n'))
+        r = self.together("7", "8", "--project", "myapp", code=1)
+        self.assertIn("✗ duplicate: table orders created by #7 (db/migrate/a.rb) and #8 (versions/b.py)", r.stdout)
+
+    def test_duplicate_scan_timeout_is_a_failure(self):
+        import subprocess
+        from unittest import mock
+        from fleetlib import verify
+        p = self.load()
+        self.two()
+        chosen = verify.together_prs(p, [7, 8])
+        with mock.patch("fleetlib.verify._diff", side_effect=subprocess.TimeoutExpired("git", 1)):
+            steps = verify.together(p, chosen)
+        self.assertIn(("could not scan for duplicates (timed out)", False), [(s.name, s.ok) for s in steps])
+
+    def test_merge_error_text_is_redacted(self):
+        import subprocess
+        from unittest import mock
+        from fleetlib import verify
+        key = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+        p = self.load()
+        self.two()
+        chosen = verify.together_prs(p, [7, 8])
+        real = verify._git
+
+        def fake(cwd, *args, **kw):
+            if args[:1] == ("merge",) and "--abort" not in args:
+                return subprocess.CompletedProcess(args, 1, "", f"fatal: bad {key}")
+            return real(cwd, *args, **kw)
+        with mock.patch("fleetlib.verify._git", side_effect=fake):
+            steps = verify.together(p, chosen)
+        text = "\n".join(verify.render(steps))
+        self.assertIn("could not be merged", text)
+        self.assertNotIn(key, text)
+
+    def load(self):
+        from fleetlib import config, project
+        self.project()
+        return project.load_project("myapp", config.load_config())
