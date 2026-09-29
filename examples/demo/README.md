@@ -56,6 +56,7 @@ Only `core` starts; `cli` waits for `core` to be merged.
 
 ```console
 $ fleet launch
+checks for demo: python3 -m unittest -q
 core: started
 cli: waiting (after: core)
 ```

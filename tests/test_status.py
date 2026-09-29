@@ -108,7 +108,7 @@ class StatusTests(StatusBase):
         calls = [c for c in self.fleet.stub_log("gh") if c[:2] == ["pr", "list"]]
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][calls[0].index("--state") + 1], "all")
-        self.assertEqual(calls[0][calls[0].index("--json") + 1], "number,headRefName,state,isDraft")
+        self.assertEqual(calls[0][calls[0].index("--json") + 1], "number,headRefName,state,isDraft,isCrossRepository")
 
     def test_gh_failures_give_question_mark_not_a_crash(self):
         for kw in ({"code": 1}, {"out": "garbage"}, {"out": '{"a": 1}'}):

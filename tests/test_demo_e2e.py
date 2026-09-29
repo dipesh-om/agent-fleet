@@ -145,7 +145,7 @@ class DemoE2E(FleetTestCase):
         # 1. launch: core starts, cli waits
         self.gh("[]")
         r = self.run_cmd("launch-1", "fleet", "launch")
-        self.assertEqual(r.stdout.splitlines(), ["core: started", "cli: waiting (after: core)"])
+        self.assertEqual(r.stdout.splitlines(), ["checks for demo: python3 -m unittest -q", "core: started", "cli: waiting (after: core)"])
         self.assertTrue(wait_for(lambda: "demo/core" in self.windows()))
         self.assertNotIn("demo/cli", self.windows())
         self.assertNotIn("demo/cli", self.sessions())
