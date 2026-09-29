@@ -151,7 +151,9 @@ def launch_cmd(rec):
     --resume is only safe when the pinned session's transcript exists;
     otherwise the session is created with --session-id and the first prompt.
     """
-    parts = [f"cd {sq(rec['cwd'])} &&"]
+    # bin/ entry scripts run under umask 077 and tmux passes it on; a session's own files (docker
+    # bind mounts read them) get the usual 022. Fleet's state files use explicit modes instead.
+    parts = [f"cd {sq(rec['cwd'])} && umask 022 &&"]
     env = rec.get("env") or {}
     unset = rec.get("unset") or []
     if env or unset:

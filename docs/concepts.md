@@ -57,6 +57,14 @@ from ledger lines; done is the number with a ledger line such as
 separators, and the middle part may be any note). Plans with no task ids fall back to
 `- [x]` / `- [ ]` checkboxes.
 
+## File permissions
+
+Fleet's commands run under `umask 077`: the state directory is `0700` and `sessions.json`,
+`tick.log`, the governor's files and the investigator's reports are `0600`. The tmux server
+would pass that umask on, so every session is launched with `umask 022` (`cd DIR && umask 022
+&& claude ...`): files a track creates are `0644` and a docker bind mount (the Supabase CLI,
+for one) can read them.
+
 ## The governor
 
 The governor is one long-lived Claude session plus a non-AI scheduler

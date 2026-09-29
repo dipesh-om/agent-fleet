@@ -8,6 +8,8 @@ interactive=1
 for a in "$@"; do case "$a" in -p|--print|--version|auth) interactive=0;; esac; done
 python3 "$here/_reply.py" claude "$@"
 code=$?
+# STUB_TOUCH=<path>: create that file, to show the umask the session runs under
+[ -n "$STUB_TOUCH" ] && : > "$STUB_TOUCH"
 printf '%s\n' "$@" > "$HOME/.stub/claude.argv.$(basename "$PWD")"
 env | grep '^CLAUDE_' | sort > "$HOME/.stub/claude.env.$(basename "$PWD")"
 if [ "$interactive" = 0 ] || [ "$code" != 0 ]; then exit "$code"; fi

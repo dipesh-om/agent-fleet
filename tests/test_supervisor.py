@@ -206,3 +206,50 @@ class SupervisorTests(FleetTestCase):
             except OSError:
                 return False
         self.assertTrue(wait_for(got))
+
+
+class SessionUmaskTests(FleetTestCase):
+    """Fleet's own files are private (umask 077), but what a session creates is 0644 (bind mounts)."""
+
+    def setUp(self):
+        super().setUp()
+        from fleetlib import supervisor, tmux
+        self.sup, self.tmux = supervisor, tmux
+        self.cwd = os.path.join(self.fleet.home, "repo")
+        os.makedirs(self.cwd)
+
+    def rec(self, **kw):
+        return self.sup.register({"name": "myapp/api", "cwd": self.cwd, "prompt": "Read and follow: /x/b.md", **kw})
+
+    def test_launch_cmd_sets_umask_after_cd(self):
+        c = self.sup.launch_cmd(self.rec())
+        self.assertTrue(c.startswith("cd %s && umask 022 && claude " % self.tmux.sq(self.cwd)), c)
+        c = self.sup.launch_cmd(self.rec(env={"A": "b"}))
+        self.assertIn(" && umask 022 && env 'A=b' claude", c)
+
+    def test_session_files_are_0644(self):
+        out = os.path.join(self.cwd, "made-by-track")
+        self.rec(env={"STUB_TOUCH": out})
+        r = self.fleet.run(["fleet-supervisor", "sync"])  # bin/ sets umask 077; tmux inherits it
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(wait_for(lambda: os.path.exists(out)))
+        self.assertEqual(os.stat(out).st_mode & 0o777, 0o644)
+
+    def test_relaunched_session_files_0644(self):
+        out = os.path.join(self.cwd, "made-after-restart")
+        self.rec(env={"STUB_TOUCH": out})
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        self.tmux.ensure_server()
+        self.tmux.new_window("myapp/api", self.cwd, "exec bash -l")
+        self.assertTrue(wait_for(lambda: "myapp/api" in self.tmux.windows()))
+        self.assertEqual(self.sup.sync(), ["myapp/api: restarted"])
+        self.assertTrue(wait_for(lambda: os.path.exists(out)))
+        self.assertEqual(os.stat(out).st_mode & 0o777, 0o644)
+
+    def test_docs_explain_the_split(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "docs", "concepts.md")) as f:
+            t = f.read()
+        self.assertIn("## File permissions", t)
+        self.assertIn("umask 022", t)

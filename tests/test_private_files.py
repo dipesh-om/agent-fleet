@@ -52,6 +52,25 @@ class PrivateFilesTests(FleetTestCase):
         self.assertEqual(mode(self.inv.reports_dir()), 0o700)
         self.assertEqual(mode(final), 0o600)
 
+    def test_fleet_files_private_at_any_umask(self):
+        from fleetlib import config, supervisor
+        for um in (0o022, 0o077):
+            with self.subTest(umask=oct(um)):
+                os.umask(um)
+                self.tick.log("observed: hello")
+                self.events.save_state({"a": 1})
+                supervisor.register({"name": "myapp/api", "cwd": "/x"})
+                self.governor.ensure_governor(config.load_config())
+                final = os.path.join(self.inv.reports_dir(), "x%o.md" % um)
+                self.inv._publish({"report": final}, b"# report\n")
+                self.assertEqual(mode(self.paths.state_dir()), 0o700)
+                self.assertEqual(mode(self.paths.governor_dir()), 0o700)
+                self.assertEqual(mode(self.inv.reports_dir()), 0o700)
+                st = self.paths.state_dir()
+                for f in (self.paths.sessions_path(), os.path.join(st, "tick.log"), os.path.join(st, "tick.json"),
+                          os.path.join(self.paths.governor_dir(), "state.md"), final):
+                    self.assertEqual(mode(f), 0o600, f)
+
     def test_every_bin_sets_a_private_umask(self):
         for path in sorted(glob.glob(os.path.join(REPO, "bin", "*"))):
             text = open(path).read()
