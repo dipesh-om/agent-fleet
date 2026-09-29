@@ -140,6 +140,34 @@ class ProjectTests(FleetTestCase):
         self.assertIn("tracks.Bad", self.err(self.base_text.replace("  types:", "  Bad:")))
         self.assertIn("v3-api", self.err(self.base_text.replace("v3-types", "v3-api")))
 
+    def test_unknown_keys_rejected_with_hint(self):
+        m = self.err(self.base_text.replace("mergeOrder:", "mergeorder:"))
+        self.assertIn("mergeorder", m)
+        self.assertIn("mergeOrder", m)
+        m = self.err(self.base_text.replace("compactAt: 50 }", "compactAt: 50, modle: x }"))
+        self.assertIn("defaults.modle", m)
+        m = self.err(self.base_text.replace("brief: briefs/types.md", "brief: briefs/types.md, stopafter: x"))
+        self.assertIn("tracks.types.stopafter", m)
+        self.assertIn("stopAfter", m)
+        self.assertIn("tracks.types.zzz", self.err(self.base_text.replace(
+            "brief: briefs/types.md", "brief: briefs/types.md, zzz: 1")))
+
+    def test_track_branch_not_base_or_main(self):
+        self.assertIn("tracks.types.branch", self.err(self.base_text.replace("v3-types", "v3")))
+        self.assertIn("tracks.types.branch", self.err(self.base_text.replace("v3-types", "main")))
+
+    def test_names_full_match(self):
+        self.assertIn("tracks.", self.err(self.base_text.replace("  types:", '  "types\\n":')))
+        with self.assertRaises(self.project.ProjectError):
+            self.project.check_project_name("myapp\n")
+
+    def test_shipped_yaml_files_valid(self):
+        for rel in ("examples/demo/fleet.yaml", "templates/fleet.yaml"):
+            with open(os.path.join(REPO, rel)) as f:
+                text = f.read()
+            self.write(text.replace("~/src/slugify", "/tmp/x").replace("~/work/myapp", "/tmp/x"))
+            self.project.load_project("myapp")
+
     def test_cycle(self):
         text = self.base_text.replace("stopAfter", "after: [ui]\n    stopAfter")
         self.assertIn("after cycle: api → ui → api", self.err(text))

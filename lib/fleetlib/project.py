@@ -1,4 +1,5 @@
 """fleet.yaml: load, validate and resolve a project and its tracks; render briefs."""
+import difflib
 import os
 import re
 import sys
@@ -9,6 +10,8 @@ from . import config, paths
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 TRACK_KEYS = ("branch", "brief", "after", "setup", "stopAfter", "mode", "model", "subagents",
               "reviewer", "effort", "compactAt", "plan")
+TOP_KEYS = ("repo", "base", "checks", "mergeOrder", "forbidden", "notes", "defaults", "tracks")
+DEFAULTS_KEYS = ("mode", "models", "effort", "compactAt")
 
 
 class ProjectError(Exception):
@@ -17,7 +20,7 @@ class ProjectError(Exception):
 
 def check_project_name(name) -> str:
     """A project name is a folder name under the projects dir: same rule as tracks, minus 'governor'."""
-    if not isinstance(name, str) or not NAME_RE.match(name):
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise ProjectError(f"project name '{name}' must match [a-z0-9][a-z0-9_-]{{0,39}} "
                            "(lowercase letters, digits, - and _)")
     if name == "governor":
@@ -54,6 +57,16 @@ class Project:
     forbidden: list
     notes: list
     tracks: dict = field(default_factory=dict)
+
+
+def _check_keys(mapping, allowed, where):
+    for key in mapping:
+        if key not in allowed:
+            near = difflib.get_close_matches(str(key), allowed, n=1, cutoff=0.6)
+            if not near:
+                near = [a for a in allowed if a.lower() == str(key).lower()]
+            hint = f" (did you mean '{near[0]}'?)" if near else f" (allowed: {', '.join(allowed)})"
+            raise ProjectError(f"{where + '.' if where else ''}{key}: unknown key{hint}")
 
 
 def _wrap(key, fn, *args):
@@ -101,6 +114,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
         raise ProjectError(f"{fpath}: {e}")
     if not isinstance(data, dict):
         raise ProjectError(f"{fpath}: expected a mapping")
+    _check_keys(data, TOP_KEYS, "")
     pdir = os.path.dirname(fpath)
     name = check_project_name(os.path.basename(pdir))
 
@@ -116,6 +130,7 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     defaults = data.get("defaults") or {}
     if not isinstance(defaults, dict):
         raise ProjectError("defaults: expected a mapping")
+    _check_keys(defaults, DEFAULTS_KEYS, "defaults")
     dmodels = defaults.get("models") or {}
     deffort = defaults.get("effort") or {}
     if not isinstance(dmodels, dict):
@@ -135,10 +150,11 @@ def load_project(name_or_path: str, cfg=None) -> Project:
     tracks = {}
     for i, (tname, raw) in enumerate(raw_tracks.items()):
         tname = str(tname)
-        if not NAME_RE.match(tname):
+        if not NAME_RE.fullmatch(tname):
             raise ProjectError(f"tracks.{tname}: name must match [a-z0-9][a-z0-9_-]{{0,39}}")
         if not isinstance(raw, dict):
             raise ProjectError(f"tracks.{tname}: expected a mapping")
+        _check_keys(raw, TRACK_KEYS, f"tracks.{tname}")
         for key in ("branch", "brief"):
             if not raw.get(key):
                 raise ProjectError(f"tracks.{tname}.{key}: missing")
@@ -170,6 +186,9 @@ def load_project(name_or_path: str, cfg=None) -> Project:
         if t.branch in seen:
             raise ProjectError(f"tracks.{t.name}.branch: '{t.branch}' is already used by track {seen[t.branch]}")
         seen[t.branch] = t.name
+        if t.branch in (base, "main"):
+            raise ProjectError(f"tracks.{t.name}.branch: '{t.branch}' is the base/main branch; "
+                               "a track needs its own branch")
         for a in t.after:
             if a not in tracks:
                 raise ProjectError(f"tracks.{t.name}.after: unknown track '{a}'")

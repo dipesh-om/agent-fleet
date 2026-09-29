@@ -71,7 +71,7 @@ def run(args) -> int:
         print(f"fleet set-model: '{alias}' would be read as a YAML value, not a name; "
               "use an alias such as sonnet", file=sys.stderr)
         return 1
-    if not ALIAS_RE.match(alias):
+    if not ALIAS_RE.fullmatch(alias):
         print(f"fleet set-model: '{alias}' is not a model alias; use an alias such as sonnet or opus",
               file=sys.stderr)
         return 1
