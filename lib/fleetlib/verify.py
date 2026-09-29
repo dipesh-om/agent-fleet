@@ -5,6 +5,8 @@ no other worktree is touched. The PR and base are fetched into private refs (ref
 also removed at the end, so concurrent runs never share FETCH_HEAD or origin/<base>.
 The gate must never pass falsely: a git failure while scanning, an empty `checks` list and a check
 that cannot run all fail the run. Findings from the secret scan name the file and the rule, never the text.
+`together` (fleet-verify --together) merges several track PRs in order onto base and checks the whole;
+it records nothing in verify.jsonl, so quality never counts a combined run against one track.
 An unknown PR exits 1 with `PR not found` and records nothing (there is no track to blame).
 """
 import os
@@ -349,3 +351,176 @@ def render(steps) -> list:
             lines[-1] += " — " + s.detail.splitlines()[0]
             lines += ["    " + d for d in s.detail.splitlines()[1:]]
     return lines + files
+
+
+# ---- fleet-verify --together: several PRs merged in order onto base, in one throwaway worktree ----
+
+# What two PRs must not both add. Each entry is (regex, kind group, name group), matched against ADDED
+# lines only, case-insensitively. Extend it for other ecosystems (e.g. a migration tool's own syntax).
+DUP_PATTERNS = [
+    (re.compile(r"^\s*create\s+(?:or\s+replace\s+)?(?:unique\s+)?(?:materialized\s+)?"
+                r"(table|index|view|type)\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:only\s+)?"
+                r"([\w.\"`\[\]$]+)", re.I), 1, 2),
+]
+
+
+def _dup_name(raw):
+    return re.sub(r"[\"`\[\]]", "", raw).lower()
+
+
+def _added(diff_text):
+    """[(path, added line)] from a unified diff."""
+    out, path = [], None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].split("\t")[0]
+            path = None if path == "/dev/null" else path[2:] if path.startswith("b/") else path
+        elif line.startswith("+") and path:
+            out.append((path, line[1:]))
+    return out
+
+
+def together_prs(p, numbers=None) -> list:
+    """[(number, track, head sha)] in merge order. Only heads of origin track branches are ever accepted.
+
+    With explicit numbers a PR that is unknown or not a track's raises (PRNotFound / NotTrackPR);
+    without, every open non-draft PR of a track branch is taken (forks and strangers are left out).
+    """
+    from . import ghwatch
+    picked = []
+    if numbers:
+        cand = [(n, None) for n in dict.fromkeys(numbers)]
+    else:
+        snap = ghwatch.snapshot(p)
+        if snap is None:
+            raise LookupError("could not list the open PRs (gh failed); pass PR numbers")
+        cand = [(int(k), v["track"]) for k, v in snap.items() if v.get("state") == "OPEN" and not v.get("isDraft")]
+    for n, want in cand:
+        try:
+            sha = pr_head(p, n)
+        except RuntimeError as e:
+            raise LookupError(f"cannot read PR #{n} from origin: {e}")
+        if not sha:
+            if numbers:
+                raise PRNotFound(f"PR not found: #{n}")
+            continue
+        owners = matching_tracks(p, sha)
+        if want is not None:
+            owners = [o for o in owners if o == want]
+        if not owners:
+            if numbers:
+                raise NotTrackPR(f"PR #{n} is not a track's PR: its head is not the head of any track branch "
+                                 "on origin; refusing to run checks")
+            continue
+        if len(owners) > 1:
+            raise LookupError(f"several tracks ({', '.join(owners)}) have the head of #{n}")
+        picked.append((n, owners[0], sha))
+    order = p.merge_order
+    return sorted(picked, key=lambda x: (order.index(x[1]) if x[1] in order else len(order), x[0]))
+
+
+def _duplicates(wt, base_ref, refs):
+    """(lines, error): duplicate definitions and duplicate added paths across the PRs, from their own diffs."""
+    defs, added_paths, lines = {}, {}, []
+    for n, ref in refs:
+        span = f"{base_ref}...{ref}"
+        text = _diff(wt, span)
+        names = _names(wt, span, "--diff-filter=A")
+        if text is None or names is None:
+            return [], "could not scan for duplicates (git diff failed)"
+        for path in names:
+            added_paths.setdefault(path, []).append(n)
+        for path, line in _added(text):
+            for rx, kind_g, name_g in DUP_PATTERNS:
+                m = rx.match(line)
+                if m:
+                    hits = defs.setdefault((m.group(kind_g).lower(), _dup_name(m.group(name_g))), [])
+                    if (n, path) not in hits:
+                        hits.append((n, path))
+    for (kind, name), hits in defs.items():
+        first = hits[0]
+        for other in hits[1:]:
+            if other[0] != first[0] and other[1] != first[1]:
+                lines.append(f"duplicate: {kind} {process.clean(name)} created by #{first[0]} "
+                             f"({process.clean(first[1], 80)}) and #{other[0]} ({process.clean(other[1], 80)})")
+    for path, ns in added_paths.items():
+        if len(ns) > 1:
+            lines.append(f"duplicate: path {process.clean(path, 80)} added by "
+                         + " and ".join(f"#{n}" for n in ns))
+    return lines, None
+
+
+def together(p, prs) -> list:
+    """Steps for merging `prs` [(number, track, sha)] in order onto origin/<base> and checking the result.
+
+    Nothing is pushed and nothing is recorded in verify.jsonl (it is not a per-track result).
+    """
+    steps = []
+    repo = p.repo
+    tag = f"together-{os.getpid()}"
+    base_ref = f"refs/fleet-verify/{tag}-base"
+    refs = [(n, f"refs/fleet-verify/{tag}-{n}") for n, _t, _s in prs]
+    try:
+        r = _git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+                 *[f"+refs/pull/{n}/head:{ref}" for n, ref in refs], f"+refs/heads/{p.base}:{base_ref}")
+        if r.returncode != 0:
+            steps.append(Step("fetch", False, _err(r)))
+            return steps
+        for (n, ref), (_n, _t, sha) in zip(refs, prs):
+            if _git(repo, "rev-parse", "--verify", ref).stdout.strip() != sha:
+                steps.append(Step("fetch", False, f"PR #{n} head changed while fetching; run again"))
+                return steps
+        steps.append(Step("fetch", True, f"{len(prs)} PRs"))
+        tmp = os.path.join(paths.state_dir(), "verify", tag)
+        wt = os.path.join(tmp, "wt")
+        try:
+            os.makedirs(tmp, exist_ok=True)
+            r = _git(repo, "worktree", "add", "--detach", wt, base_ref)
+            if r.returncode != 0:
+                steps.append(Step("worktree", False, _err(r)))
+                return steps
+            steps.append(Step("worktree", True, wt))
+            merged = True
+            for (n, ref), (_n, track, sha) in zip(refs, prs):
+                r = _git(wt, "merge", "--no-edit", sha)
+                if r.returncode == 0:
+                    steps.append(Step(f"merged #{n} ({track})", True))
+                    continue
+                files = _git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+                _git(wt, "merge", "--abort")
+                what = ("conflicts with the merge so far in: " + ", ".join(process.clean(f, 80) for f in files)
+                        if files else "could not be merged: " + process.clean(_err(r), 120))
+                steps.append(Step(f"#{n} ({track}) {what}", False))
+                merged = False
+                break
+            if merged:
+                dups, err = _duplicates(wt, base_ref, refs)
+                if err:
+                    steps.append(Step("duplicates", False, err))
+                elif dups:
+                    steps += [Step(_redact(d), False) for d in dups]
+                else:
+                    steps.append(Step("no duplicate definitions", True))
+                if not p.checks:
+                    steps.append(Step("checks", False, "none configured"))
+                for cmd in p.checks:
+                    if not cmd.strip():
+                        steps.append(Step("checks", False, "empty check command"))
+                        continue
+                    try:
+                        ok, detail = _run_check(cmd, wt)
+                    except Exception as e:
+                        ok, detail = False, f"error: {_redact(repr(e))}"
+                    steps.append(Step(cmd, ok, detail))
+                hits, err = _scan(wt, f"{base_ref}...HEAD")
+                steps.append(Step("secrets", not hits and not err, err or "\n".join(hits)))
+        finally:
+            _git(repo, "worktree", "remove", "--force", wt)
+            shutil.rmtree(tmp, ignore_errors=True)
+            _drop_refs(repo, [base_ref] + [ref for _n, ref in refs])
+            left = [tmp] if os.path.exists(tmp) else []
+            left += _refs_left(repo, [base_ref] + [ref for _n, ref in refs])
+            steps.append(Step("cleanup", not left, f"could not remove {', '.join(left)}" if left else ""))
+    finally:
+        _drop_refs(repo, [base_ref] + [ref for _n, ref in refs])
+    return steps
