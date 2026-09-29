@@ -229,6 +229,7 @@ class AdoptLiveTests(AdoptBase):
         self.assertNotIn("myapp/a", r.stdout)
         self.assertTrue(self.sup.get("myapp/a")["enabled"])
         self.sup.stop("myapp/a")  # defence in depth: never C-c an adopted pane
+        self.tmux.kill_window("myapp/a")
         self.assertEqual((self.windows(), self.keys(), self.pane()), before)
 
     def test_restart_optin_relaunches_only_in_that_target(self):
@@ -242,6 +243,17 @@ class AdoptLiveTests(AdoptBase):
         self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/a")))
         self.assertEqual(self.windows(), before)
         self.assertIn("--resume", self.fleet.stub_log("claude")[-1])
+
+    def test_watch_only_never_relaunches_a_bare_shell(self):
+        self.legacy()
+        self.adopt()
+        self.kill_claude()
+        self.assertTrue(wait_for(lambda: self.tmux.windows().get("myapp/a") is False))
+        before = (self.windows(), self.pane())
+        self.assertEqual(self.sup.sync(), [])
+        time.sleep(0.5)
+        self.assertEqual((self.windows(), self.pane()), before)
+        self.assertEqual(len(self.fleet.stub_log("claude")), 1)  # only the original start
 
     def test_gone_window_is_never_recreated(self):
         self.legacy()
