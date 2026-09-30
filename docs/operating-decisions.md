@@ -75,3 +75,21 @@ These practices were run by hand-written scripts during the build and are candid
 - parallel parts of one track, with their own stacks and port blocks;
 - memory, load and disk checks, and retiring finished tracks' stacks;
 - a weekly-limit threshold with lossless pause (WIP snapshots) and automatic resume.
+
+## Planned: resource governance (not started)
+
+Noted on 2026-09-30 at the human's request, to be designed later with its own spec. The fleet should govern the
+box's CPU, memory and storage itself instead of relying on the coordinator noticing trouble:
+
+- **Watch:** alert on low available memory, load above the core count (5-minute average, so short spikes don't
+  trigger it) and disk above ~85%, once per change of state.
+- **Admission:** start a new track, parallel part or heavy test run only when there is headroom. Scale the test
+  queue's slots to load and memory.
+- **Budgets:** per-track limits for database stacks and processes, and lean test stacks (no log or analytics
+  containers when tests do not use them).
+- **Retirement:** when a track's PR merges, close its session, stop its stack, prune its worktree and caches.
+- **Safe actions:** do these through commands the human has pre-approved, so a safety refusal never leaves the
+  box full while a script waits for the human.
+
+Incidents behind it: out-of-memory kills of running sessions on a 32 GB box, a full 96 GB disk (worktrees with
+dependencies plus stacks), load at 2.6× the core count, and about 20 GB held by stacks of finished tracks.
