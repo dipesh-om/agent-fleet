@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // heavy-run <kind> [--priority] -- <cmd...>   |   heavy-run --status
-// kind: install|build|snapshot|e2e-demo|stress. Exit code = the command's.
+// kind: install|build|verify|snapshot|e2e-demo|stress. Exit code = the command's.
 // Env: HEAVY_DIR (default ~/coord/heavy), HEAVY_POLL_MS (default 10000),
 //      HEAVY_NO_SCOPE=1 to skip systemd-run (tests only).
 import { spawn, spawnSync } from 'node:child_process';
@@ -22,7 +22,7 @@ function locked(name, args) {
   if (r.status !== 0) throw new Error(`heavy op ${name} failed: ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
-const usage = () => { console.error('usage: heavy-run <install|build|snapshot|e2e-demo|stress> [--priority] -- <cmd...>\n       heavy-run --status'); process.exit(2); };
+const usage = () => { console.error('usage: heavy-run <install|build|verify|snapshot|e2e-demo|stress> [--priority] -- <cmd...>\n       heavy-run --status'); process.exit(2); };
 
 const argv = process.argv.slice(2);
 if (argv[0] === '--status') { console.log(locked('status', {})); process.exit(0); }
