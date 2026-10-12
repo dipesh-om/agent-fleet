@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+// heavy-run <kind> [--priority] -- <cmd...>   |   heavy-run --status
+// kind: install|build|snapshot|e2e-demo|stress. Exit code = the command's.
+// Env: HEAVY_DIR (default ~/coord/heavy), HEAVY_POLL_MS (default 10000),
+//      HEAVY_NO_SCOPE=1 to skip systemd-run (tests only).
+import { spawn, spawnSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { CAPS, MEMORY_MAX } from '../lib/heavy/queue.mjs';
+
+const dir = process.env.HEAVY_DIR || path.join(os.homedir(), 'coord', 'heavy');
+const file = path.join(dir, 'queue.json');
+const plog = path.join(dir, 'priority.log');
+const lock = path.join(dir, 'queue.lock');
+const op = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'heavy', 'op.mjs');
+fs.mkdirSync(dir, { recursive: true });
+
+function locked(name, args) {
+  const r = spawnSync('flock', ['-x', lock, process.execPath, op, name, JSON.stringify({ file, plog, ...args })], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`heavy op ${name} failed: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+const usage = () => { console.error('usage: heavy-run <install|build|snapshot|e2e-demo|stress> [--priority] -- <cmd...>\n       heavy-run --status'); process.exit(2); };
+
+const argv = process.argv.slice(2);
+if (argv[0] === '--status') { console.log(locked('status', {})); process.exit(0); }
+const dd = argv.indexOf('--');
+if (dd < 0 || dd === argv.length - 1) usage();
+const [kind, ...flags] = argv.slice(0, dd);
+const cmd = argv.slice(dd + 1);
+if (!(kind in CAPS) || flags.some((f) => f !== '--priority')) usage();
+const priority = flags.includes('--priority');
+
+const id = `${process.pid}-${Date.now()}`;
+let child = null;
+let released = false;
+function cleanup() { if (!released) { released = true; try { locked('release', { id }); } catch {} } }
+function onSignal(sig) {
+  if (child) child.kill(sig); // wrapper then exits via child's 'exit'
+  else { cleanup(); process.exit(128 + (sig === 'SIGINT' ? 2 : 15)); }
+}
+process.on('SIGINT', () => onSignal('SIGINT'));
+process.on('SIGTERM', () => onSignal('SIGTERM'));
+process.on('exit', cleanup);
+
+locked('enqueue', { id, kind, pid: process.pid, priority });
+const poll = Number(process.env.HEAVY_POLL_MS || 10000);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let announced = false;
+while (!locked('admit', { id })) {
+  if (!announced) { console.error(`heavy-run: waiting for a ${kind} slot`); announced = true; }
+  await sleep(poll);
+}
+
+const full = process.env.HEAVY_NO_SCOPE === '1' ? cmd
+  : ['systemd-run', '--user', '--scope', '--quiet', '-p', `MemoryMax=${MEMORY_MAX[kind]}`, '--', ...cmd];
+child = spawn(full[0], full.slice(1), { stdio: 'inherit' });
+child.on('error', (e) => { console.error(`heavy-run: ${e.message}`); cleanup(); process.exit(127); });
+child.on('exit', (code, sig) => { cleanup(); process.exit(code ?? 128 + ({ SIGINT: 2, SIGTERM: 15 }[sig] || 1)); });
