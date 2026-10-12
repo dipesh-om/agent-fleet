@@ -23,8 +23,8 @@ test('admit true for install with 1 running, 20 GB, load 10', () => {
   assert.equal(admit({ kind: 'install', memAvailableGb: 20, load5: 10, running: run('install', 1) }), true);
 });
 test('caps and memory scopes match the plan', () => {
-  assert.deepEqual(CAPS, { snapshot: 1, build: 2, install: 2, 'e2e-demo': 1, stress: 1 });
-  assert.deepEqual(MEMORY_MAX, { install: '4G', build: '6G', snapshot: '8G', 'e2e-demo': '8G', stress: '12G' });
+  assert.deepEqual(CAPS, { snapshot: 1, build: 2, verify: 2, install: 2, 'e2e-demo': 1, stress: 1 });
+  assert.deepEqual(MEMORY_MAX, { install: '4G', build: '6G', verify: '14G', snapshot: '8G', 'e2e-demo': '8G', stress: '12G' });
 });
 test('admit rejects unknown kind', () => {
   assert.equal(admit({ kind: 'bogus', memAvailableGb: 32, load5: 1, running: [] }), false);
