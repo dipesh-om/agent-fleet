@@ -19,6 +19,10 @@ test('parsers: loadavg, pressure, MemAvailable, queue shapes', () => {
   assert.equal(queueLength({ waiting: [] }), 0);
   assert.equal(queueLength({}), null);
   assert.throws(() => eventRecord({ now: 0, kind: 'nope' }));
+  assert.throws(() => eventRecord({ now: 0, kind: 'ready', sec: 'abc' }));
+  // an unreadable loadavg is not a good sample, and a sample at `to` is outside the range
+  const r0 = weeklyReport({ samples: [{ t: '2026-10-12T00:00:00Z', kind: 'sample', load5: null, memAvailGb: 40 }, { t: '2026-10-19T00:00:00Z', kind: 'sample', load5: 1, memAvailGb: 40 }], from: '2026-10-12', to: '2026-10-19' });
+  assert.deepEqual([r0.samples, r0.pctSamplesWithinBudget], [1, 0]);
 });
 
 const S = (t, load5, memAvailGb) => ({ t, kind: 'sample', load5, memAvailGb });
