@@ -1,0 +1,11 @@
+[Unit]
+Description=Stop idle dev stacks and remove merged lanes (stacks-sweep)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Set SWEEP_ALLOW_PATTERN here to let it act while ~/coord/protected.txt does not exist yet.
+ExecStart=%h/.local/bin/stacks-sweep
+
+[Install]
+WantedBy=default.target

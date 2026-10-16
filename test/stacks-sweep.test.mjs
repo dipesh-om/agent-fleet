@@ -1,0 +1,107 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { executeSweep, parseActive, parseProtected, planSweep } from '../lib/stacks/sweep.mjs';
+
+const H = 3600 * 1000;
+const NOW = 1_000_000_000_000;
+const stack = (name, o = {}) => ({ name, project: `wbs-${name}`, running: true, clients: 0, worktree: `/w/${name}`, branch: `br-${name}`, dirty: false, ...o });
+const none = () => ({ merged: false, open: false });
+const plan = (stacks, o = {}) => planSweep({ stacks, now: NOW, lastActive: {}, active: new Set(), protectedNames: new Set(), prState: none, ...o });
+const by = (r) => Object.fromEntries(r.actions.map((a) => [a.stack.name, a.action]));
+
+test('idle: no client for 2 h is stopped, an idle stack not yet 2 h or one in use is kept', () => {
+  const last = { 'wbs-old': NOW - 2 * H, 'wbs-young': NOW - 119 * 60000, 'wbs-busy': NOW - 9 * H };
+  const r = plan([stack('old'), stack('young'), stack('busy', { clients: 2 }), stack('down', { running: false })], { lastActive: last });
+  assert.deepEqual(by(r), { old: 'stop', young: 'keep', busy: 'keep', down: 'keep' });
+  assert.equal(r.lastActive['wbs-busy'], NOW, 'a client connection refreshes the clock');
+});
+
+test('a stack seen for the first time starts its idle clock now', () => {
+  const r = plan([stack('new')]);
+  assert.equal(by(r).new, 'keep');
+  assert.equal(r.lastActive['wbs-new'], NOW);
+});
+
+test('protected: snapshot-builder, protected.txt names and paths, wb-live are skipped even when idle or merged', () => {
+  const last = { 'wbs-snapshot-builder': 0, 'wbs-keep': 0, 'wbs-live': 0 };
+  const r = plan([stack('snapshot-builder'), stack('keep'), stack('live', { worktree: '/home/u/work/wb-live' }), stack('named-path', { worktree: '/p/x' })], {
+    lastActive: last, protectedNames: new Set(['keep', '/p/x']), protectedPaths: ['/home/u/work/wb-live'], prState: () => ({ merged: true, open: false }),
+  });
+  assert.deepEqual(by(r), { 'snapshot-builder': 'skip', keep: 'skip', live: 'skip', 'named-path': 'skip' });
+});
+
+test('no protected.txt: only a stack on the explicit allow pattern is eligible', () => {
+  const last = { 'wbs-tmp-a': 0, 'wbs-lane': 0 };
+  const r = plan([stack('tmp-a'), stack('lane')], { lastActive: last, protectedNames: null, allow: /^tmp-/ });
+  assert.deepEqual(by(r), { 'tmp-a': 'stop', lane: 'skip' });
+  assert.deepEqual(by(plan([stack('lane')], { lastActive: last, protectedNames: null })), { lane: 'skip' });
+});
+
+test('merged lane is removed; open PR, unmerged, listed active, dirty worktree or a missing active-lanes file are not', () => {
+  const merged = () => ({ merged: true, open: false });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged })), { a: 'remove' });
+  assert.deepEqual(by(plan([stack('a')], { prState: () => ({ merged: true, open: true }) })), { a: 'keep' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['a']) })), { a: 'skip' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['br-a']) })), { a: 'skip' });
+  assert.deepEqual(by(plan([stack('a', { dirty: true })], { prState: merged })), { a: 'skip' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: null })), { a: 'skip' });
+  assert.deepEqual(by(plan([stack('nobranch', { branch: undefined, worktree: undefined })], { prState: merged })), { nobranch: 'keep' });
+});
+
+test('executeSweep: dry-run calls nothing; a real run stops/removes and reports', async () => {
+  const calls = [];
+  const deps = { stop: async (p) => calls.push(['stop', p]), removeStack: async (p) => calls.push(['rm', p]), removeWorktree: async (w) => calls.push(['wt', w]) };
+  const r = plan([stack('old'), stack('gone'), stack('ok')], { lastActive: { 'wbs-old': 0, 'wbs-gone': NOW, 'wbs-ok': NOW }, prState: (b) => ({ merged: b === 'br-gone', open: false }) });
+  assert.deepEqual((await executeSweep(r.actions, deps, { dryRun: true })).map((d) => [d.project, d.action, d.dryRun]), [['wbs-old', 'stop', true], ['wbs-gone', 'remove', true]]);
+  assert.deepEqual(calls, []);
+  await executeSweep(r.actions, deps);
+  assert.deepEqual(calls, [['stop', 'wbs-old'], ['rm', 'wbs-gone'], ['wt', '/w/gone']]);
+});
+
+test('parsers: protected.txt keeps names and paths and drops comments; a missing active-lanes file is null', () => {
+  assert.deepEqual([...parseProtected('# x\nfoo\n  /a/b  # note\n\n')], ['foo', '/a/b']);
+  assert.equal(parseActive(null), null);
+  assert.deepEqual([...parseActive('one\ntwo\n')], ['one', 'two']);
+});
+
+test('bin/stacks-sweep --dry-run over a fake docker/gh/git changes nothing and reports the plan', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-'));
+  const log = path.join(dir, 'calls.log');
+  fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh
+echo "$@" >> ${log}
+case "$1" in
+  ps) printf 'wbs-idle-db-1\\trunning\\twbs-idle\\nwbs-gone-db-1\\texited\\twbs-gone\\nwbs-snapshot-builder-db-1\\trunning\\twbs-snapshot-builder\\n';;
+  exec) echo 0;;
+esac
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$*" in *br-gone*--state\\ merged*|*"--head br-gone"*"merged"*) echo '[{"number":1}]';; *) echo '[]';; esac
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh
+case "$*" in
+  *"worktree list"*) printf 'worktree ${dir}/wt/idle\\nbranch refs/heads/br-idle\\n\\nworktree ${dir}/wt/gone\\nbranch refs/heads/br-gone\\n\\n';;
+  *status*) ;;
+esac
+`, { mode: 0o755 });
+  fs.mkdirSync(path.join(dir, 'coord'));
+  fs.writeFileSync(path.join(dir, 'coord', 'protected.txt'), '# none\n');
+  fs.writeFileSync(path.join(dir, 'coord', 'active-lanes.txt'), 'someone-else\n');
+  fs.mkdirSync(path.join(dir, 'state'));
+  fs.writeFileSync(path.join(dir, 'state', 'last-active.json'), JSON.stringify({ 'wbs-idle': 0 }));
+  const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'stacks-sweep');
+  const out = execFileSync(process.execPath, [bin, '--dry-run'], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, COORD_DIR: path.join(dir, 'coord'), SWEEP_STATE_DIR: path.join(dir, 'state'), SWEEP_REPO: dir, SWEEP_PROTECT_PATHS: '' },
+  });
+  assert.match(out, /\[dry-run\] stop\s+wbs-idle/);
+  assert.match(out, /\[dry-run\] remove\s+wbs-gone/);
+  assert.match(out, /skip\s+wbs-snapshot-builder\s+protected/);
+  const calls = fs.readFileSync(log, 'utf8');
+  assert.doesNotMatch(calls, /^(stop|rm|volume rm)\b/m);
+  assert.equal(fs.readFileSync(path.join(dir, 'state', 'last-active.json'), 'utf8'), JSON.stringify({ 'wbs-idle': 0 }), 'dry-run leaves the state file alone');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

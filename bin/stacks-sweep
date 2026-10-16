@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+// stacks-sweep [--dry-run]
+// Stops dev stacks (compose project wbs-<lane>) with no Postgres client connection for 2 h (data kept) and removes the stack and
+// worktree of lanes whose PR is merged, unless COORD_DIR/active-lanes.txt lists the lane active (missing file: every lane is active). Never touches snapshot-builder, ~/work/wb-live or
+// anything named in protected.txt. Run from cron (wb-watch checks).
+// Env: COORD_DIR (default ~/coord; reads active-lanes.txt and protected.txt; no protected.txt: only SWEEP_ALLOW_PATTERN stacks are eligible), SWEEP_STATE_DIR (default ~/.local/state/stacks-sweep),
+//      SWEEP_REPO (default ~/work/workflow-builder, the repo whose worktrees are the lanes), SWEEP_GH_REPO (default dipesh-om/workflow-builder),
+//      SWEEP_PROTECT_PATHS (colon-separated, default ~/work/wb-live), DOCKER (default docker).
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { executeSweep, parseActive, parseProtected, planSweep } from '../lib/stacks/sweep.mjs';
+
+const home = os.homedir();
+const coord = process.env.COORD_DIR || path.join(home, 'coord');
+const stateDir = process.env.SWEEP_STATE_DIR || path.join(home, '.local', 'state', 'stacks-sweep');
+const repo = process.env.SWEEP_REPO || path.join(home, 'work', 'workflow-builder');
+const ghRepo = process.env.SWEEP_GH_REPO || 'dipesh-om/workflow-builder';
+const protectPaths = (process.env.SWEEP_PROTECT_PATHS || path.join(home, 'work', 'wb-live')).split(':').filter(Boolean);
+const [dockerBin, ...dockerPre] = (process.env.DOCKER || 'docker').split(/\s+/);
+const dryRun = process.argv.includes('--dry-run');
+if (process.argv.slice(2).some((a) => a !== '--dry-run')) { console.error('usage: stacks-sweep [--dry-run]'); process.exit(2); }
+
+const run = (bin, args, opts = {}) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+const docker = (...args) => run(dockerBin, [...dockerPre, ...args]);
+const readIf = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+const allow = process.env.SWEEP_ALLOW_PATTERN ? new RegExp(process.env.SWEEP_ALLOW_PATTERN) : null;
+
+// stacks: one per compose project wbs-*
+const rows = docker('ps', '-a', '--filter', 'label=com.docker.compose.project', '--format', '{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}').split('\n').filter(Boolean).map((l) => l.split('\t'));
+const projects = [...new Set(rows.map((r) => r[2]).filter((p) => p?.startsWith('wbs-')))];
+const worktrees = [];
+try {
+  let cur = {};
+  for (const line of run('git', ['-C', repo, 'worktree', 'list', '--porcelain']).split('\n')) {
+    if (line.startsWith('worktree ')) cur = { path: line.slice(9) };
+    else if (line.startsWith('branch ')) { cur.branch = line.slice(7).replace('refs/heads/', ''); worktrees.push(cur); }
+  }
+} catch {}
+const stacks = projects.map((project) => {
+  const name = project.slice(4);
+  const db = rows.find((r) => r[2] === project && r[0] === `${project}-db-1`);
+  const running = db?.[1] === 'running';
+  let clients = 0;
+  if (running) {
+    try { clients = Number(docker('exec', db[0], 'psql', '-U', 'postgres', '-d', 'postgres', '-Atc', "select count(*) from pg_stat_activity where backend_type='client backend' and pid<>pg_backend_pid()").trim()); } catch { clients = 1; } // unknown counts as in use
+  }
+  const wt = worktrees.find((w) => path.basename(w.path) === name);
+  let dirty = false;
+  if (wt) { try { dirty = run('git', ['-C', wt.path, 'status', '--porcelain']).trim() !== ''; } catch { dirty = true; } }
+  return { name, project, running, clients, worktree: wt?.path, branch: wt?.branch, dirty };
+});
+
+const prs = {};
+const prState = (branch) => (prs[branch] ??= (() => {
+  const q = (state) => JSON.parse(run('gh', ['pr', 'list', '--repo', ghRepo, '--head', branch, '--state', state, '--json', 'number', '--limit', '1']) || '[]').length > 0;
+  try { return { merged: q('merged'), open: q('open') }; } catch { return { merged: false, open: true }; } // unknown counts as not merged
+})());
+
+const stateFile = path.join(stateDir, 'last-active.json');
+let last = {};
+try { last = JSON.parse(readIf(stateFile) ?? '{}'); } catch {}
+const { actions, lastActive } = planSweep({
+  stacks, now: Date.now(), lastActive: last, prState,
+  active: parseActive(readIf(path.join(coord, 'active-lanes.txt'))), protectedNames: ((t) => (t == null ? null : parseProtected(t)))(readIf(path.join(coord, 'protected.txt'))), protectedPaths: protectPaths, allow,
+});
+
+const deps = {
+  stop: (project) => { const ids = docker('ps', '-q', '--filter', `label=com.docker.compose.project=${project}`).split('\n').filter(Boolean); if (ids.length) docker('stop', ...ids); },
+  removeStack: (project) => {
+    const ids = docker('ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`).split('\n').filter(Boolean);
+    if (ids.length) docker('rm', '-f', ...ids);
+    const vols = docker('volume', 'ls', '-q', '--filter', `label=com.docker.compose.project=${project}`).split('\n').filter(Boolean);
+    if (vols.length) docker('volume', 'rm', ...vols);
+  },
+  removeWorktree: (wt) => run('git', ['-C', repo, 'worktree', 'remove', wt]), // no --force: a dirty tree refuses
+};
+const done = await executeSweep(actions, deps, { dryRun });
+for (const a of actions) if (a.action !== 'keep') console.log(`${dryRun ? '[dry-run] ' : ''}${a.action.padEnd(6)} ${a.stack.project}  ${a.reason}`);
+if (!done.length && !actions.some((a) => a.action === 'skip')) console.log('nothing to do');
+if (!dryRun) { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(stateFile, JSON.stringify(lastActive)); }
