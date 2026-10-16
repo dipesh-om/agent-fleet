@@ -60,7 +60,7 @@ test('executeSweep: dry-run calls nothing; a real run stops/removes and reports'
   assert.deepEqual((await executeSweep(r.actions, deps, { dryRun: true })).map((d) => [d.project, d.action, d.dryRun]), [['wbs-old', 'stop', true], ['wbs-gone', 'remove', true]]);
   assert.deepEqual(calls, []);
   await executeSweep(r.actions, deps);
-  assert.deepEqual(calls, [['stop', 'wbs-old'], ['rm', 'wbs-gone'], ['wt', '/w/gone']]);
+  assert.deepEqual(calls, [['stop', 'wbs-old'], ['wt', '/w/gone'], ['rm', 'wbs-gone']]);
 });
 
 test('parsers: protected.txt keeps names and paths and drops comments; a missing active-lanes file is null', () => {
@@ -75,21 +75,23 @@ test('bin/stacks-sweep --dry-run over a fake docker/gh/git changes nothing and r
   fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh
 echo "$@" >> ${log}
 case "$1" in
-  ps) printf 'wbs-idle-db-1\\trunning\\twbs-idle\\nwbs-gone-db-1\\texited\\twbs-gone\\nwbs-snapshot-builder-db-1\\trunning\\twbs-snapshot-builder\\n';;
+  ps) printf 'wbs-idle-db-1\\trunning\\twbs-idle\\nwbs-gone-db-1\\texited\\twbs-gone\\nwbs-reused-db-1\\texited\\twbs-reused\\nwbs-workflow-builder-db-1\\trunning\\twbs-workflow-builder\\nwbs-snapshot-builder-db-1\\trunning\\twbs-snapshot-builder\\n';;
   exec) echo 0;;
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
-case "$*" in *br-gone*--state\\ merged*|*"--head br-gone"*"merged"*) echo '[{"number":1}]';; *) echo '[]';; esac
+case "$*" in *"--head br-gone"*"--state merged"*) echo '[{"number":1,"headRefOid":"tipgone","headRepositoryOwner":{"login":"dipesh-om"},"baseRefName":"main"}]';; *"--head br-reused"*"--state merged"*) echo '[{"number":2,"headRefOid":"oldtip","headRepositoryOwner":{"login":"dipesh-om"},"baseRefName":"main"}]';; *) echo '[]';; esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh
 case "$*" in
-  *"worktree list"*) printf 'worktree ${dir}/wt/idle\\nbranch refs/heads/br-idle\\n\\nworktree ${dir}/wt/gone\\nbranch refs/heads/br-gone\\n\\n';;
+  *"worktree list"*) printf 'worktree ${dir}/main\\nbranch refs/heads/main\\n\\nworktree ${dir}/wt/idle\\nbranch refs/heads/br-idle\\n\\nworktree ${dir}/wt/wb-gone\\nbranch refs/heads/br-gone\\n\\nworktree ${dir}/wt/reused\\nbranch refs/heads/br-reused\\n\\n';;
+  *rev-parse*br-gone*) echo tipgone;;
+  *rev-parse*) echo newtip;;
   *status*) ;;
 esac
 `, { mode: 0o755 });
   fs.mkdirSync(path.join(dir, 'coord'));
-  fs.writeFileSync(path.join(dir, 'coord', 'protected.txt'), '# none\n');
+  fs.writeFileSync(path.join(dir, 'coord', 'protected.txt'), '# none\nsomething-else\n');
   fs.writeFileSync(path.join(dir, 'coord', 'active-lanes.txt'), 'someone-else\n');
   fs.mkdirSync(path.join(dir, 'state'));
   fs.writeFileSync(path.join(dir, 'state', 'last-active.json'), JSON.stringify({ 'wbs-idle': 0 }));
@@ -100,8 +102,27 @@ esac
   assert.match(out, /\[dry-run\] stop\s+wbs-idle/);
   assert.match(out, /\[dry-run\] remove\s+wbs-gone/);
   assert.match(out, /skip\s+wbs-snapshot-builder\s+protected/);
+  assert.doesNotMatch(out, /(remove|stop)\s+wbs-reused/, 'a reused branch whose tip is not the merged head is kept');
   const calls = fs.readFileSync(log, 'utf8');
   assert.doesNotMatch(calls, /^(stop|rm|volume rm)\b/m);
   assert.equal(fs.readFileSync(path.join(dir, 'state', 'last-active.json'), 'utf8'), JSON.stringify({ 'wbs-idle': 0 }), 'dry-run leaves the state file alone');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('review hardening: restart resets the clock, ambiguous worktree skipped, empty files fail safe, a failing step does not stop the rest, worktree goes first', async () => {
+  // a stopped stack refreshes its clock, so one brought back up is not stopped at the next tick
+  assert.equal(plan([stack('d', { running: false })], { lastActive: { 'wbs-d': 0 } }).lastActive['wbs-d'], NOW);
+  assert.deepEqual(by(plan([stack('m', { ambiguous: true })], { lastActive: { 'wbs-m': 0 }, prState: () => ({ merged: true, open: false }) })), { m: 'skip' });
+  assert.equal(parseProtected('# only comments\n'), null);
+  assert.equal(parseActive(''), null);
+  // path entries of protected.txt protect everything under them
+  assert.deepEqual(by(plan([stack('p', { worktree: '/x/y/z' })], { lastActive: { 'wbs-p': 0 }, protectedNames: new Set(['/x/y']) })), { p: 'skip' });
+  // merged lane listed active by worktree basename
+  assert.deepEqual(by(plan([stack('a', { worktree: '/w/wb-a' })], { active: new Set(['wb-a']), prState: () => ({ merged: true, open: false }) })), { a: 'skip' });
+  const calls = [];
+  const deps = { stop: async () => { throw new Error('boom\nmore'); }, removeStack: async (p) => calls.push(['rm', p]), removeWorktree: async (w) => { calls.push(['wt', w]); if (w === '/w/bad') throw new Error('dirty'); } };
+  const r = plan([stack('old'), stack('bad'), stack('gone')], { lastActive: { 'wbs-old': 0, 'wbs-bad': NOW, 'wbs-gone': NOW }, prState: (b) => ({ merged: b !== 'br-old', open: false }) });
+  const done = await executeSweep(r.actions, deps);
+  assert.deepEqual(calls, [['wt', '/w/bad'], ['wt', '/w/gone'], ['rm', 'wbs-gone']]);
+  assert.deepEqual(done.map((d) => d.error), ['boom', 'dirty', undefined]);
 });

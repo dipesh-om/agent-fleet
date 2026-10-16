@@ -5,24 +5,28 @@
 // anything named in protected.txt. Run from cron (wb-watch checks).
 // Env: COORD_DIR (default ~/coord; reads active-lanes.txt and protected.txt; no protected.txt: only SWEEP_ALLOW_PATTERN stacks are eligible), SWEEP_STATE_DIR (default ~/.local/state/stacks-sweep),
 //      SWEEP_REPO (default ~/work/workflow-builder, the repo whose worktrees are the lanes), SWEEP_GH_REPO (default dipesh-om/workflow-builder),
-//      SWEEP_PROTECT_PATHS (colon-separated, default ~/work/wb-live), DOCKER (default docker).
+//      SWEEP_PROTECT_PATHS (colon-separated, added to ~/work/wb-live, which is always protected), SWEEP_ALLOW_PATTERN (unanchored regex on the lane name), DOCKER (default docker).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { executeSweep, parseActive, parseProtected, planSweep } from '../lib/stacks/sweep.mjs';
+import { executeSweep, parseActive, parseProtectedFile, planSweep } from '../lib/stacks/sweep.mjs';
 
 const home = os.homedir();
 const coord = process.env.COORD_DIR || path.join(home, 'coord');
 const stateDir = process.env.SWEEP_STATE_DIR || path.join(home, '.local', 'state', 'stacks-sweep');
 const repo = process.env.SWEEP_REPO || path.join(home, 'work', 'workflow-builder');
 const ghRepo = process.env.SWEEP_GH_REPO || 'dipesh-om/workflow-builder';
-const protectPaths = (process.env.SWEEP_PROTECT_PATHS || path.join(home, 'work', 'wb-live')).split(':').filter(Boolean);
+const realOr = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+const livePath = path.join(home, 'work', 'wb-live');
+const protectPaths = [...new Set([livePath, ...(process.env.SWEEP_PROTECT_PATHS || '').split(':').filter(Boolean)].flatMap((p) => [p, realOr(p)]))];
+// same derivation as scripts/lib/stack.mjs projectName() in workflow-builder
+const projectName = (dir) => `wbs-${dir.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').replace(/^wb-/, '')}`;
 const [dockerBin, ...dockerPre] = (process.env.DOCKER || 'docker').split(/\s+/);
 const dryRun = process.argv.includes('--dry-run');
 if (process.argv.slice(2).some((a) => a !== '--dry-run')) { console.error('usage: stacks-sweep [--dry-run]'); process.exit(2); }
 
-const run = (bin, args, opts = {}) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+const run = (bin, args, opts = {}) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, ...opts });
 const docker = (...args) => run(dockerBin, [...dockerPre, ...args]);
 const readIf = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const allow = process.env.SWEEP_ALLOW_PATTERN ? new RegExp(process.env.SWEEP_ALLOW_PATTERN) : null;
@@ -34,8 +38,8 @@ const worktrees = [];
 try {
   let cur = {};
   for (const line of run('git', ['-C', repo, 'worktree', 'list', '--porcelain']).split('\n')) {
-    if (line.startsWith('worktree ')) cur = { path: line.slice(9) };
-    else if (line.startsWith('branch ')) { cur.branch = line.slice(7).replace('refs/heads/', ''); worktrees.push(cur); }
+    if (line.startsWith('worktree ')) { cur = { path: line.slice(9), main: worktrees.length === 0 }; worktrees.push(cur); }
+    else if (line.startsWith('branch ')) cur.branch = line.slice(7).replace('refs/heads/', '');
   }
 } catch {}
 const stacks = projects.map((project) => {
@@ -44,18 +48,27 @@ const stacks = projects.map((project) => {
   const running = db?.[1] === 'running';
   let clients = 0;
   if (running) {
-    try { clients = Number(docker('exec', db[0], 'psql', '-U', 'postgres', '-d', 'postgres', '-Atc', "select count(*) from pg_stat_activity where backend_type='client backend' and pid<>pg_backend_pid()").trim()); } catch { clients = 1; } // unknown counts as in use
+    try { clients = parseInt(docker('exec', db[0], 'psql', '-U', 'postgres', '-d', 'postgres', '-Atc', "select count(*) from pg_stat_activity where backend_type='client backend' and pid<>pg_backend_pid()").trim(), 10); if (!Number.isFinite(clients)) clients = 1; } catch { clients = 1; } // unknown counts as in use
   }
-  const wt = worktrees.find((w) => path.basename(w.path) === name);
+  const matches = worktrees.filter((w) => projectName(path.basename(w.path)) === project);
+  const wt = matches.length === 1 && !matches[0].main ? matches[0] : undefined;
+  const ambiguous = matches.length > 1 || matches.some((w) => w.main);
   let dirty = false;
   if (wt) { try { dirty = run('git', ['-C', wt.path, 'status', '--porcelain']).trim() !== ''; } catch { dirty = true; } }
-  return { name, project, running, clients, worktree: wt?.path, branch: wt?.branch, dirty };
+  return { name, project, running, clients, worktree: wt?.path, branch: wt?.branch, dirty, ambiguous };
 });
 
+// Merged means: a PR from this repo's owner whose head is exactly the branch's current tip and whose base is the default branch.
+// Anything else (a later commit on a reused branch, a fork's same-named branch, main/master themselves, a gh failure) counts as not merged.
+const owner = ghRepo.split('/')[0];
 const prs = {};
 const prState = (branch) => (prs[branch] ??= (() => {
-  const q = (state) => JSON.parse(run('gh', ['pr', 'list', '--repo', ghRepo, '--head', branch, '--state', state, '--json', 'number', '--limit', '1']) || '[]').length > 0;
-  try { return { merged: q('merged'), open: q('open') }; } catch { return { merged: false, open: true }; } // unknown counts as not merged
+  if (/^(main|master|HEAD)$/.test(branch)) return { merged: false, open: true };
+  try {
+    const list = (state) => JSON.parse(run('gh', ['pr', 'list', '--repo', ghRepo, '--head', branch, '--state', state, '--json', 'number,headRefOid,headRepositoryOwner,baseRefName', '--limit', '30']) || '[]');
+    const tip = run('git', ['-C', repo, 'rev-parse', `refs/heads/${branch}`]).trim();
+    return { merged: list('merged').some((p) => p.headRefOid === tip && p.headRepositoryOwner?.login === owner && p.baseRefName === 'main'), open: list('open').length > 0 };
+  } catch { return { merged: false, open: true }; }
 })());
 
 const stateFile = path.join(stateDir, 'last-active.json');
@@ -63,7 +76,7 @@ let last = {};
 try { last = JSON.parse(readIf(stateFile) ?? '{}'); } catch {}
 const { actions, lastActive } = planSweep({
   stacks, now: Date.now(), lastActive: last, prState,
-  active: parseActive(readIf(path.join(coord, 'active-lanes.txt'))), protectedNames: ((t) => (t == null ? null : parseProtected(t)))(readIf(path.join(coord, 'protected.txt'))), protectedPaths: protectPaths, allow,
+  active: parseActive(readIf(path.join(coord, 'active-lanes.txt'))), protectedNames: parseProtectedFile(readIf(path.join(coord, 'protected.txt'))), protectedPaths: protectPaths, allow,
 });
 
 const deps = {
@@ -78,5 +91,6 @@ const deps = {
 };
 const done = await executeSweep(actions, deps, { dryRun });
 for (const a of actions) if (a.action !== 'keep') console.log(`${dryRun ? '[dry-run] ' : ''}${a.action.padEnd(6)} ${a.stack.project}  ${a.reason}`);
+for (const d of done) if (d.error) console.error(`FAILED ${d.action} ${d.project}: ${d.error}`);
 if (!done.length && !actions.some((a) => a.action === 'skip')) console.log('nothing to do');
 if (!dryRun) { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(stateFile, JSON.stringify(lastActive)); }
