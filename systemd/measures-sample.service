@@ -1,0 +1,10 @@
+[Unit]
+Description=Append a load/memory/heavy-queue sample (weekly measures)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=1min
+# The heavy queue file is only read; set HEAVY_QUEUE_FILE to point at it.
+Environment=HEAVY_QUEUE_FILE=%h/coord/heavy/queue.json
+ExecStart=%h/.local/bin/measures-sample

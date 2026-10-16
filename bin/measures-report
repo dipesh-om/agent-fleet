@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+// measures-report --from <iso> --to <iso> [--samples file] [--checks gh-checks.json] [--json]
+// Weekly measures. --samples defaults to SWEEP_STATE_DIR/samples.jsonl. --checks is a file of verify check runs
+// ([{pr, name, started_at, completed_at}]) that the weekly gh step produced; this tool never calls gh and never reads ~/coord.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { formatReport, parseJsonl, weeklyReport } from '../lib/measures/measures.mjs';
+
+const args = process.argv.slice(2);
+const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+const from = opt('--from');
+const to = opt('--to');
+if (!from || !to || [from, to].some((x) => Number.isNaN(new Date(x).getTime()))) { console.error('usage: measures-report --from <iso> --to <iso> [--samples file] [--checks file] [--json]'); process.exit(2); }
+const samplesFile = opt('--samples') || path.join(process.env.SWEEP_STATE_DIR || path.join(os.homedir(), '.local', 'state', 'stacks-sweep'), 'samples.jsonl');
+const samples = parseJsonl(fs.existsSync(samplesFile) ? fs.readFileSync(samplesFile, 'utf8') : '');
+const checks = opt('--checks') ? JSON.parse(fs.readFileSync(opt('--checks'), 'utf8')) : [];
+const r = weeklyReport({ samples, checks, from, to });
+console.log(args.includes('--json') ? JSON.stringify(r, null, 2) : formatReport(r));
