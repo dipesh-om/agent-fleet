@@ -24,6 +24,8 @@ const protectPaths = [...new Set([livePath, ...(process.env.SWEEP_PROTECT_PATHS 
 const projectName = (dir) => `wbs-${dir.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').replace(/^wb-/, '')}`;
 const [dockerBin, ...dockerPre] = (process.env.DOCKER || 'docker').split(/\s+/);
 const dryRun = process.argv.includes('--dry-run');
+// SWEEP_STOP_ONLY=1: only stop idle stacks; never remove a stack, its volumes or its worktree.
+const stopOnly = process.env.SWEEP_STOP_ONLY === '1';
 if (process.argv.slice(2).some((a) => a !== '--dry-run')) { console.error('usage: stacks-sweep [--dry-run]'); process.exit(2); }
 
 const run = (bin, args, opts = {}) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, ...opts });
@@ -76,7 +78,7 @@ let last = {};
 try { last = JSON.parse(readIf(stateFile) ?? '{}'); } catch {}
 const { actions, lastActive } = planSweep({
   stacks, now: Date.now(), lastActive: last, prState,
-  active: parseActive(readIf(path.join(coord, 'active-lanes.txt'))), protectedNames: parseProtectedFile(readIf(path.join(coord, 'protected.txt'))), protectedPaths: protectPaths, allow,
+  active: parseActive(readIf(path.join(coord, 'active-lanes.txt'))), protectedNames: parseProtectedFile(readIf(path.join(coord, 'protected.txt'))), protectedPaths: protectPaths, allow, stopOnly,
 });
 
 const deps = {
@@ -89,7 +91,7 @@ const deps = {
   },
   removeWorktree: (wt) => run('git', ['-C', repo, 'worktree', 'remove', wt]), // no --force: a dirty tree refuses
 };
-const done = await executeSweep(actions, deps, { dryRun });
+const done = await executeSweep(actions, deps, { dryRun, stopOnly });
 for (const a of actions) if (a.action !== 'keep') console.log(`${dryRun ? '[dry-run] ' : ''}${a.action.padEnd(6)} ${a.stack.project}  ${a.reason}`);
 for (const d of done) if (d.error) console.error(`FAILED ${d.action} ${d.project}: ${d.error}`);
 if (!done.length && !actions.some((a) => a.action === 'skip')) console.log('nothing to do');

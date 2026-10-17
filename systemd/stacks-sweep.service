@@ -8,6 +8,8 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 TimeoutStartSec=10min
 # Where active-lanes.txt / protected.txt are read from (explicit, not a hidden default).
 Environment=COORD_DIR=%h/coord
+# Stop-only (human decision, 17 Oct): idle stacks are stopped, nothing is ever removed. Remove this line to enable lane removal.
+Environment=SWEEP_STOP_ONLY=1
 # flock -n: a manual run and the timer never overlap.
 ExecStart=/usr/bin/flock -n %t/stacks-sweep.lock %h/.local/bin/stacks-sweep
 

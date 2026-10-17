@@ -46,10 +46,10 @@ test('merged lane is removed; open PR, unmerged, listed active, dirty worktree o
   const merged = () => ({ merged: true, open: false });
   assert.deepEqual(by(plan([stack('a')], { prState: merged })), { a: 'remove' });
   assert.deepEqual(by(plan([stack('a')], { prState: () => ({ merged: true, open: true }) })), { a: 'keep' });
-  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['a']) })), { a: 'skip' });
-  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['br-a']) })), { a: 'skip' });
-  assert.deepEqual(by(plan([stack('a', { dirty: true })], { prState: merged })), { a: 'skip' });
-  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: null })), { a: 'skip' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['a']) })), { a: 'keep' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['br-a']) })), { a: 'keep' });
+  assert.deepEqual(by(plan([stack('a', { dirty: true })], { prState: merged })), { a: 'keep' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: null })), { a: 'keep' });
   assert.deepEqual(by(plan([stack('nobranch', { branch: undefined, worktree: undefined })], { prState: merged })), { nobranch: 'keep' });
 });
 
@@ -118,11 +118,28 @@ test('review hardening: restart resets the clock, ambiguous worktree skipped, em
   // path entries of protected.txt protect everything under them
   assert.deepEqual(by(plan([stack('p', { worktree: '/x/y/z' })], { lastActive: { 'wbs-p': 0 }, protectedNames: new Set(['/x/y']) })), { p: 'skip' });
   // merged lane listed active by worktree basename
-  assert.deepEqual(by(plan([stack('a', { worktree: '/w/wb-a' })], { active: new Set(['wb-a']), prState: () => ({ merged: true, open: false }) })), { a: 'skip' });
+  assert.deepEqual(by(plan([stack('a', { worktree: '/w/wb-a' })], { active: new Set(['wb-a']), prState: () => ({ merged: true, open: false }) })), { a: 'keep' });
   const calls = [];
   const deps = { stop: async () => { throw new Error('boom\nmore'); }, removeStack: async (p) => calls.push(['rm', p]), removeWorktree: async (w) => { calls.push(['wt', w]); if (w === '/w/bad') throw new Error('dirty'); } };
   const r = plan([stack('old'), stack('bad'), stack('gone')], { lastActive: { 'wbs-old': 0, 'wbs-bad': NOW, 'wbs-gone': NOW }, prState: (b) => ({ merged: b !== 'br-old', open: false }) });
   const done = await executeSweep(r.actions, deps);
   assert.deepEqual(calls, [['wt', '/w/bad'], ['wt', '/w/gone'], ['rm', 'wbs-gone']]);
   assert.deepEqual(done.map((d) => d.error), ['boom', 'dirty', undefined]);
+});
+
+test('a merged lane that may not be removed is still stopped when idle 2 h', () => {
+  const merged = () => ({ merged: true, open: false });
+  const last = { 'wbs-a': NOW - 3 * H };
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: null, lastActive: last })), { a: 'stop' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, active: new Set(['a']), lastActive: last })), { a: 'stop' });
+});
+
+test('stop-only: a removable merged lane is never removed, only stopped when idle; executeSweep refuses remove', async () => {
+  const merged = () => ({ merged: true, open: false });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, stopOnly: true })), { a: 'keep' });
+  assert.deepEqual(by(plan([stack('a')], { prState: merged, stopOnly: true, lastActive: { 'wbs-a': NOW - 3 * H } })), { a: 'stop' });
+  const calls = [];
+  const deps = { stop: async (p) => calls.push(['stop', p]), removeStack: async (p) => calls.push(['rm', p]), removeWorktree: async (w) => calls.push(['wt', w]) };
+  const done = await executeSweep([{ stack: stack('x'), action: 'remove', reason: 'forced' }], deps, { stopOnly: true });
+  assert.deepEqual([done, calls], [[], []]);
 });
