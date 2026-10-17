@@ -17,6 +17,7 @@ test('parsers: loadavg, pressure, MemAvailable, queue shapes', () => {
   assert.equal(queueLength([1, 2]), 2);
   assert.equal(queueLength({ queue: [1] }), 1);
   assert.equal(queueLength({ waiting: [] }), 0);
+  assert.equal(queueLength({ seq: 1200, jobs: [1, 2, 3] }), 3); // the real heavy-queue shape
   assert.equal(queueLength({}), null);
   assert.throws(() => eventRecord({ now: 0, kind: 'nope' }));
   assert.throws(() => eventRecord({ now: 0, kind: 'ready', sec: 'abc' }));
