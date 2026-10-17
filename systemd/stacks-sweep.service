@@ -1,0 +1,17 @@
+[Unit]
+Description=Stop idle dev stacks and remove merged lanes (stacks-sweep)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Set SWEEP_ALLOW_PATTERN here to let it act while ~/coord/protected.txt does not exist yet.
+TimeoutStartSec=10min
+# Where active-lanes.txt / protected.txt are read from (explicit, not a hidden default).
+Environment=COORD_DIR=%h/coord
+# Stop-only (human decision, 17 Oct): idle stacks are stopped, nothing is ever removed. Remove this line to enable lane removal.
+Environment=SWEEP_STOP_ONLY=1
+# flock -n: a manual run and the timer never overlap.
+ExecStart=/usr/bin/flock -n %t/stacks-sweep.lock %h/.local/bin/stacks-sweep
+
+[Install]
+WantedBy=default.target
