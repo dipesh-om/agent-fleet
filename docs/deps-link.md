@@ -12,6 +12,8 @@ Store build measured: `heavy-run install -- npm ci` 220 s, 4.0G. The first workt
 
 - Store: `~/.cache/wb-node-modules/<hash>/` (`DEPS_LINK_ROOT` overrides), made `a-w`; `installs.log` gets `<iso> <hash> <seconds>` per build.
 - Farm: real `node_modules` dir, top-level entries linked per the mode above; `@wb/*` point at the worktree's own `apps/*` / `packages/*`; `.cache` is a local dir; each workspace's nested `node_modules` is linked the same way; `node_modules/.deps-link.json` = `{hash, mode, linkedAt}` (`partial:true` while building; a partial or other-mode farm is relinked).
+- Limit of hardlink mode (same user): the worktree's files are the store's inodes, so a `chmod` or an `npm install`/`rebuild` run inside a linked worktree (npm chmods `.bin` targets 0755) makes shared files writable. `deps-link --check` scans every store file for that; detach first.
+- `--gc` only sees worktrees under its dirs, and skips stores linked in the last 24 h; a worktree elsewhere should keep its store by being passed as a dir. Stores are renamed to `<hash>.trash-<pid>` before deletion; dead `.tmp-`/`.trash-` leftovers are swept.
 - A populated `node_modules` that deps-link did not create is never touched: remove it yourself first.
 - `deps-link --check <wt>`: changed lockfile, entries not linking into the store, writable store files.
 - `deps-link --detach <wt>`: replace the farm with a private `heavy-run install -- npm ci` (**do this before any `npm install` in a linked worktree**; a write into a linked package fails with EACCES by design).

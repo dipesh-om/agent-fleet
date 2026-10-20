@@ -6,7 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildStore, check, detach, ensureStore, linkFarm, lockHash, planLink, retainStores, scanInUse, storeDir, workspacesOf } from '../lib/deps/store.mjs';
+import { buildStore, check, detach, ensureStore, linkFarm, lockHash, planLink, removeStore, retainStores, scanInUse, sweepLeftovers, storeDir, workspacesOf } from '../lib/deps/store.mjs';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'deps-link');
 
@@ -216,7 +216,7 @@ test('gc keeps stores in use and the newest 5', async () => {
     const hashes = Array.from({ length: 8 }, (_, i) => `${i}`.repeat(64));
     for (const [i, h] of hashes.entries()) {
       await fsp.mkdir(path.join(f.root, h));
-      const t = new Date(Date.now() - (8 - i) * 60000); // 0 oldest ... 7 newest
+      const t = new Date(Date.now() - (8 - i) * 2 * 86400000); // 0 oldest ... 7 newest
       await fsp.utimes(path.join(f.root, h), t, t);
     }
     assert.deepEqual((await retainStores({ inUse: new Set(), root: f.root })).sort(), hashes.slice(0, 3));
@@ -251,9 +251,73 @@ test('bin/deps-link: links with a fake heavy-run, second call is a no-op, --chec
     assert.equal(fs.readFileSync(path.join(f.dir, 'heavy.log'), 'utf8').trim(), 'install -- npm ci');
     assert.match(run(wt), /already linked/);
     assert.equal(run('--check', wt), '');
-    assert.equal(run('--gc', f.dir).trim(), '0 store(s) removed, 1 in use');
+    assert.equal(run('--gc', f.dir).trim(), '0 leftover dir(s) swept, 0 store(s) removed, 1 in use');
     run('--detach', wt);
     assert.equal(fs.readFileSync(path.join(f.dir, 'heavy.log'), 'utf8').trim().split('\n').length, 2, 'detach ran a private install');
     assert.throws(() => run(path.join(f.dir, 'nowhere')));
+  } finally { await clean(f); }
+});
+
+test('removeStore leaves linked worktree files read-only, removes a store whole, and a store used today is not gc candidate', async () => {
+  const f = await fixture();
+  try {
+    const l = await link(f, fakeRun, 'hardlink');
+    const file = path.join(l.worktree, 'node_modules/pkg-a/index.js');
+    const before = fs.statSync(file).mode & 0o777;
+    await removeStore(l.hash, f.root);
+    assert.equal(fs.existsSync(l.store), false);
+    assert.deepEqual(fs.readdirSync(f.root).filter((e) => e.includes(l.hash)), [], 'no trash left behind');
+    assert.equal(fs.statSync(file).mode & 0o777, before, 'the worktree file keeps its read-only mode');
+    assert.match((await check(l.worktree, { root: f.root, nodeMajor: '24' })).join('\n'), /no longer exists/);
+    await assert.rejects(removeStore('../x', f.root), /not a store hash/);
+    const g = await link(f);
+    assert.deepEqual(await retainStores({ inUse: new Set(), newest: 0, root: f.root }), [], 'linked just now: gc keeps it');
+    void g;
+  } finally { await clean(f); }
+});
+
+test('check finds a writable store file left by npm or chmod in a hardlink farm', async () => {
+  const f = await fixture();
+  try {
+    const l = await link(f, fakeRun, 'hardlink');
+    assert.deepEqual(await check(l.worktree, { root: f.root, nodeMajor: '24' }), []);
+    fs.chmodSync(path.join(l.worktree, 'node_modules/@scope/b/index.js'), 0o755); // the shared inode
+    assert.match((await check(l.worktree, { root: f.root, nodeMajor: '24' })).join('\n'), /writable file/);
+  } finally { await clean(f); }
+});
+
+test('a workspace glob that leaves the repository is refused; a foreign nested node_modules is never deleted', async () => {
+  const f = await fixture();
+  try {
+    await fsp.writeFile(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['../victim'] }));
+    await fsp.mkdir(path.join(f.dir, 'victim'), { recursive: true });
+    await fsp.writeFile(path.join(f.dir, 'victim/package.json'), '{}');
+    await assert.rejects(workspacesOf(f.repo), /outside the repository/);
+    await fsp.writeFile(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['apps/*', 'packages/*'] }));
+    const l = await link(f);
+    await fsp.rm(path.join(l.worktree, 'apps/ops/node_modules'), { recursive: true });
+    await fsp.mkdir(path.join(l.worktree, 'apps/ops/node_modules/mine'), { recursive: true }); // a real install, no marker
+    await fsp.writeFile(path.join(l.worktree, 'apps/ops/node_modules/mine/x.js'), 'precious');
+    await assert.rejects(linkFarm({ store: l.store, worktree: l.worktree, workspaces: await workspacesOf(l.worktree), hash: l.hash }), /not created by deps-link/);
+    assert.equal(fs.readFileSync(path.join(l.worktree, 'apps/ops/node_modules/mine/x.js'), 'utf8'), 'precious');
+  } finally { await clean(f); }
+});
+
+test('a lock whose owner died before writing its pid is taken over; sweepLeftovers removes dead tmp dirs only', async () => {
+  const f = await fixture();
+  try {
+    const hash = await lockOf(f.repo);
+    await fsp.mkdir(path.join(f.root, `${hash}.lock`), { recursive: true });
+    const old = new Date(Date.now() - 120000);
+    await fsp.utimes(path.join(f.root, `${hash}.lock`), old, old);
+    const r = await ensureStore({ repo: f.repo, hash, run: fakeRun, root: f.root, pollMs: 5 });
+    assert.equal(r.built, true);
+    const dead = path.join(f.root, `${'a'.repeat(64)}.tmp-99999999`);
+    const live = path.join(f.root, `${'b'.repeat(64)}.tmp-${process.pid}`);
+    await fsp.mkdir(path.join(dead, 'd'), { recursive: true }); fs.chmodSync(path.join(dead, 'd'), 0o555); fs.chmodSync(dead, 0o555);
+    await fsp.mkdir(live);
+    assert.equal(await sweepLeftovers(f.root), 1);
+    assert.equal(fs.existsSync(dead), false);
+    assert.equal(fs.existsSync(live), true);
   } finally { await clean(f); }
 });

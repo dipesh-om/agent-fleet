@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MODES, check, defaultRun, detach, ensureStore, linkFarm, lockHash, readMarker, removeStore, retainStores, scanInUse, workspacesOf } from '../lib/deps/store.mjs';
+import { MODES, check, defaultRun, detach, ensureStore, linkFarm, lockHash, readMarker, removeStore, retainStores, scanInUse, sweepLeftovers, workspacesOf } from '../lib/deps/store.mjs';
 
 const root = process.env.DEPS_LINK_ROOT || undefined;
 const mode = process.env.DEPS_LINK_MODE || 'hardlink';
@@ -30,13 +30,14 @@ try {
     const used = await scanInUse(dirs.flatMap((d) => [d, ...(fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)) : [])]));
     const gone = await retainStores({ inUse: used, root });
     for (const h of gone) { await removeStore(h, root); console.log(`removed ${h.slice(0, 12)}`); }
-    console.log(`${gone.length} store(s) removed, ${used.size} in use`);
+    const swept = await sweepLeftovers(root);
+    console.log(`${swept} leftover dir(s) swept, ${gone.length} store(s) removed, ${used.size} in use`);
   } else if (a && !a.startsWith('-')) {
     const worktree = wt(a);
     const t0 = Date.now();
     const hash = lockHash(fs.readFileSync(path.join(worktree, 'package-lock.json'), 'utf8'), nodeMajor);
     const marker = await readMarker(worktree);
-    if (marker?.hash === hash && !marker.partial && (marker.mode ?? 'symlink') === mode) { console.log(`already linked (${hash.slice(0, 12)})`); process.exit(0); }
+    if (marker?.hash === hash && !marker.partial && (marker.mode ?? 'symlink') === mode && !(await check(worktree, { root })).length) { console.log(`already linked (${hash.slice(0, 12)})`); process.exit(0); }
     const { dir, built, seconds } = await ensureStore({ repo: worktree, hash, run: defaultRun, root });
     const { links } = await linkFarm({ store: dir, worktree, workspaces: await workspacesOf(worktree), hash, mode });
     console.log(`${built ? `built store in ${seconds} s, ` : ''}linked ${links} entries in ${(Date.now() - t0) / 1000} s (${hash.slice(0, 12)})`);
