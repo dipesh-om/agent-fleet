@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// deps-link <worktree>            link the worktree's node_modules to the shared read-only store of its lockfile (builds the store once)
+// deps-link --check <worktree>    report a changed lockfile, a broken link, a writable store file
+// deps-link --detach <worktree>   replace the links with a private `heavy-run install -- npm ci` (do this before any `npm install`)
+// deps-link --gc [dir ...]        remove stores no worktree uses, keeping the newest 5; dirs default to ~/work/* and ~/work/*/.claude/worktrees/*
+// Env: DEPS_LINK_MODE (symlink | hardlink, default hardlink: Turbopack refuses symlinks out of the project root), DEPS_LINK_ROOT (store root, default ~/.cache/wb-node-modules), DEPS_LINK_HEAVY_RUN (default heavy-run).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { MODES, check, defaultRun, detach, ensureStore, linkFarm, lockHash, readMarker, removeStore, retainStores, scanInUse, workspacesOf } from '../lib/deps/store.mjs';
+
+const root = process.env.DEPS_LINK_ROOT || undefined;
+const mode = process.env.DEPS_LINK_MODE || 'hardlink';
+if (!MODES.includes(mode)) { console.error(`DEPS_LINK_MODE must be one of ${MODES.join(', ')}`); process.exit(2); }
+const [a, ...rest] = process.argv.slice(2);
+const usage = () => { console.error('usage: deps-link <worktree> | --check <worktree> | --detach <worktree> | --gc [dir ...]'); process.exit(2); };
+const nodeMajor = process.versions.node.split('.')[0];
+const wt = (p) => { if (!p) usage(); const r = path.resolve(p); if (!fs.existsSync(path.join(r, 'package-lock.json'))) { console.error(`${r} has no package-lock.json`); process.exit(2); } return r; };
+
+try {
+  if (a === '--check') {
+    const problems = await check(wt(rest[0]), { root });
+    for (const p of problems) console.log(p);
+    process.exit(problems.length ? 1 : 0);
+  } else if (a === '--detach') {
+    await detach(wt(rest[0]));
+  } else if (a === '--gc') {
+    const home = os.homedir();
+    const dirs = rest.length ? rest : [path.join(home, 'work'), ...fs.readdirSync(path.join(home, 'work'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(home, 'work', e.name, '.claude', 'worktrees'))];
+    const used = await scanInUse(dirs.flatMap((d) => [d, ...(fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)) : [])]));
+    const gone = await retainStores({ inUse: used, root });
+    for (const h of gone) { await removeStore(h, root); console.log(`removed ${h.slice(0, 12)}`); }
+    console.log(`${gone.length} store(s) removed, ${used.size} in use`);
+  } else if (a && !a.startsWith('-')) {
+    const worktree = wt(a);
+    const t0 = Date.now();
+    const hash = lockHash(fs.readFileSync(path.join(worktree, 'package-lock.json'), 'utf8'), nodeMajor);
+    const marker = await readMarker(worktree);
+    if (marker?.hash === hash && !marker.partial && (marker.mode ?? 'symlink') === mode) { console.log(`already linked (${hash.slice(0, 12)})`); process.exit(0); }
+    const { dir, built, seconds } = await ensureStore({ repo: worktree, hash, run: defaultRun, root });
+    const { links } = await linkFarm({ store: dir, worktree, workspaces: await workspacesOf(worktree), hash, mode });
+    console.log(`${built ? `built store in ${seconds} s, ` : ''}linked ${links} entries in ${(Date.now() - t0) / 1000} s (${hash.slice(0, 12)})`);
+  } else usage();
+} catch (e) {
+  console.error(`deps-link: ${e.message}`);
+  process.exit(1);
+}

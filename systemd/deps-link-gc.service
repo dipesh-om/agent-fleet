@@ -1,0 +1,8 @@
+[Unit]
+Description=Remove node_modules stores no worktree uses (deps-link --gc)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=30min
+ExecStart=/usr/bin/flock -n %t/deps-link-gc.lock %h/.local/bin/deps-link --gc

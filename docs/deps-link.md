@@ -1,0 +1,22 @@
+# deps-link: one node_modules per lockfile
+
+`deps-link <worktree>` gives a worktree a `node_modules` that shares files with a read-only store keyed by
+`sha256(package-lock.json + "\nnode:<major>")`. A worktree on a known lockfile needs no download and no install.
+
+Two modes (`DEPS_LINK_MODE`, default `hardlink`):
+- `hardlink` (`cp -al`): files share the store's inodes, so a write fails with EACCES; directories are the worktree's own. Measured on the box (76k files): about 15 s cold, 0.06 s when already linked. **Default**, because Turbopack (`next build`) refuses symlinks that leave the project root ("Could not find the Next.js package").
+- `symlink`: one symlink per top-level entry, about 0.15 s. Fine for tests and servers, but `next build` fails.
+
+Store build measured: `heavy-run install -- npm ci` 220 s, 4.0G. The first worktree on a new lockfile builds the store once through `heavy-run install -- npm ci`
+(install scope); concurrent callers wait on `<hash>.lock`.
+
+- Store: `~/.cache/wb-node-modules/<hash>/` (`DEPS_LINK_ROOT` overrides), made `a-w`; `installs.log` gets `<iso> <hash> <seconds>` per build.
+- Farm: real `node_modules` dir, top-level entries linked per the mode above; `@wb/*` point at the worktree's own `apps/*` / `packages/*`; `.cache` is a local dir; each workspace's nested `node_modules` is linked the same way; `node_modules/.deps-link.json` = `{hash, mode, linkedAt}` (`partial:true` while building; a partial or other-mode farm is relinked).
+- A populated `node_modules` that deps-link did not create is never touched: remove it yourself first.
+- `deps-link --check <wt>`: changed lockfile, entries not linking into the store, writable store files.
+- `deps-link --detach <wt>`: replace the farm with a private `heavy-run install -- npm ci` (**do this before any `npm install` in a linked worktree**; a write into a linked package fails with EACCES by design).
+- `deps-link --gc [dir ...]`: remove stores no worktree under the dirs links to, keeping the newest 5. Nightly via `systemd/deps-link-gc.timer` (not installed by this change).
+
+## Not wired by this change (the files are outside this repo)
+- Worktree creation (`launch-parts`) is not in this repo; replace its `npm ci` with `deps-link "$worktree"`.
+- `~/briefs/how-to-work.md`: add "never `npm install` in a linked worktree; run `deps-link --detach <wt>` first".
