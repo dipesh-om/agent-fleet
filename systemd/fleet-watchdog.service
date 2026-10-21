@@ -1,0 +1,16 @@
+[Unit]
+Description=Fleet watchdog: report idle, stuck and hung lanes to the coordinator
+
+[Service]
+Type=oneshot
+# Deliberately no RemainAfterExit (see fleet-tick.service): the timer must be able to start it again.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Where watchdog/ and inbox/ live (explicit, not a hidden default).
+Environment=COORD_DIR=%h/coord
+# A run that waits on nudge-tracks can take a few minutes.
+TimeoutStartSec=10min
+# flock -n: a manual run and the timer never overlap.
+ExecStart=/usr/bin/flock -n %t/fleet-watchdog.lock %h/.local/bin/fleet-watchdog
+
+[Install]
+WantedBy=default.target

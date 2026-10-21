@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the fleet watchdog every 3 minutes
+
+[Timer]
+# First activation shortly after the timer starts or the machine boots; then 3 minutes after each run.
+OnBootSec=1min
+OnActiveSec=1min
+OnUnitActiveSec=3min
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

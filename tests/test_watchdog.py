@@ -183,10 +183,10 @@ class UndeliveredInput(Base):
         self.assertEqual(self.rig.keys, [])
 
     def test_real_text_waits_two_minutes_then_enter_once(self):
-        self.lane([pane("go on"), pane("go on"), pane()])  # first check, second check, after Enter
+        self.lane(pane("go on"))
         self.rig.run(0)
         self.assertEqual(self.rig.keys, [])             # just seen
-        self.rig.panes["lane-a"] = [pane("go on"), pane("go on"), pane()]
+        self.rig.panes["lane-a"] = [pane("go on"), pane()]  # the check, then the re-check after Enter
         self.rig.run(3)
         self.assertEqual(self.rig.keys, ["lane-a"])
         self.assertEqual(self.rig.sleeps, [watchdog.RECHECK_SECONDS])
@@ -266,7 +266,7 @@ class IdleWithWork(Base):
 
 
 class Cooldown(Base):
-    def test_same_alert_waits_30_minutes_per_lane(self):
+    def test_alert_cooldown_30_min(self):
         self.rig.status = {"lane-a": "idle", "lane-b": "idle"}
         self.rig.run(0)
         self.rig.run(16)
@@ -322,13 +322,13 @@ class ContextFull(Base):
 class Coordinator(Base):
     def test_stuck_input_gets_enter_like_a_lane(self):
         self.rig.status = {"wb-watch": "idle"}
-        self.rig.panes = {"wb-watch": [pane("relay this"), pane("relay this"), pane()]}
+        self.rig.panes = {"wb-watch": pane("relay this")}
         self.rig.run(0)
-        self.rig.panes["wb-watch"] = [pane("relay this"), pane("relay this"), pane()]
+        self.rig.panes["wb-watch"] = [pane("relay this"), pane()]
         self.rig.run(3)
         self.assertEqual(self.rig.keys, ["wb-watch"])
 
-    def test_busy_40_minutes_without_transcript_growth(self):
+    def test_busy_40_min_no_growth(self):
         self.rig.status = {"wb-watch": "busy"}
         self.rig.mtime = {"/home/x/watch": T0 - 5 * MIN}
         self.rig.run(0)
@@ -337,7 +337,7 @@ class Coordinator(Base):
         self.rig.run(2)
         self.assertIn("ALERT-coordinator.md", self.rig.inbox())
 
-    def test_busy_40_minutes_but_transcript_growing_is_fine(self):
+    def test_busy_40_min_growing_ok(self):
         self.rig.status = {"wb-watch": "busy"}
         self.rig.run(0)
         for _ in range(15):
