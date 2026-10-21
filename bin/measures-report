@@ -19,5 +19,7 @@ let checks = [];
 try { if (opt('--checks')) checks = JSON.parse(fs.readFileSync(opt('--checks'), 'utf8')); } catch (e) { console.error(`cannot read --checks: ${e.message}`); process.exit(2); }
 const r = weeklyReport({ samples, checks, from, to });
 // Seed measures (live reseed, T2 build, installs/day). Sources: --release-root, --t2-root, --installs-log (defaults under ~/seed-cache and ~/.cache); a missing source prints n/a.
-const seed = { liveReseed: liveReseedMinutes(opt('--release-root')), t2Build: t2BuildMinutes(opt('--t2-root')), installs: installsPerDay(opt('--installs-log'), 7, new Date(to).getTime()) };
+for (const k of ['--release-root', '--t2-root', '--installs-log']) if (args.includes(k) && !opt(k)) { console.error(`${k} needs a value`); process.exit(2); }
+const win = { from: new Date(from).getTime(), to: new Date(to).getTime() };
+const seed = { liveReseed: liveReseedMinutes(opt('--release-root'), win), t2Build: t2BuildMinutes(opt('--t2-root'), win), installs: installsPerDay(opt('--installs-log'), win.from, win.to) };
 console.log(args.includes('--json') ? JSON.stringify({ ...r, seed, seedLines: weeklyLines(seed) }, null, 2) : `${formatReport(r)}\n${weeklyLines(seed).join('\n')}`);
