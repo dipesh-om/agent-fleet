@@ -168,9 +168,7 @@ class StrandedPointer(Base):
         self.assertEqual(len(self.rig.nudges), 1)
         self.rig.run(6)                       # 12 min after the first, nothing new
         self.assertEqual(len(self.rig.nudges), 2)
-        self.rig.run(3)
-        self.rig.run(10)
-        self.assertEqual(len(self.rig.nudges), 2)   # nothing pending any more
+        self.assertEqual(state(self.rig)["pending_files"], [])   # nothing stranded any more
 
     def test_delivery_alert_needs_two_failed_attempts_and_clears_on_success(self):
         self.ctx("lane-a")

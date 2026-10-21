@@ -13,6 +13,13 @@ Files (under `COORD_DIR`, default `~/coord`): `watchdog/state.json`, `watchdog/c
 
 Look without touching anything: `fleet-watchdog --dry-run` (prints; writes no file, presses no key).
 
+## Timer
+
+The spec asked for `OnUnitActiveSec=3min`. The timer uses `OnCalendar=*:0/3` plus `OnBootSec=60s` instead, like
+`fleet-tick.timer` and `stacks-sweep.timer`: this repo documents that `OnUnitActiveSec` on a oneshot service can
+end up with no NEXT activation, while a wall-clock schedule always has one. The lane session is `main`, set in the
+service by `WATCHDOG_TMUX_SESSION=main`; set another value there to watch a different tmux session.
+
 ## Install
 
 ```console

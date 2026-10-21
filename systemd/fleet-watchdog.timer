@@ -2,12 +2,10 @@
 Description=Run the fleet watchdog every 3 minutes
 
 [Timer]
-# First activation shortly after the timer starts or the machine boots; then 3 minutes after each run.
-OnBootSec=1min
-OnActiveSec=1min
-OnUnitActiveSec=3min
+# Wall-clock schedule: always has a NEXT, unlike OnUnitActiveSec on a oneshot (same as fleet-tick.timer).
+OnCalendar=*:0/3
+OnBootSec=60s
 AccuracySec=15s
-Persistent=true
 
 [Install]
 WantedBy=timers.target

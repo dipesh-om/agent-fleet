@@ -7,7 +7,9 @@ Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Where watchdog/ and inbox/ live (explicit, not a hidden default).
 Environment=COORD_DIR=%h/coord
-# A run that waits on nudge-tracks can take a few minutes.
+# The tmux session whose windows are the lanes.
+Environment=WATCHDOG_TMUX_SESSION=main
+# A run that waits on nudge-tracks can take a few minutes (each delivery attempt is capped at 90 s).
 TimeoutStartSec=10min
 # flock -n: a manual run and the timer never overlap.
 ExecStart=/usr/bin/flock -n %t/fleet-watchdog.lock %h/.local/bin/fleet-watchdog

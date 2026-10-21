@@ -41,6 +41,14 @@ _DUR = re.compile(r"(\d+)([hms])")
 _PCT = re.compile(r"(<)?\s*(\d+)%\s+until auto-compact")
 _CLEAR = re.compile(r"/clear to save\s+([\d.]+)k tokens")
 _PR = re.compile(r"\bPR #(\d+)")
+_RULE_LINE = re.compile(r"^[─━═\-_]{10,}$")
+_FOOTER_HINTS = ("⏵", "auto mode", "for shortcuts", "shift+tab", "bypass permissions", "accept edits", "plan mode",
+                 "until auto-compact", "/clear to save", "esc to interrupt", "for agents")
+_BELOW = re.compile(r"until auto-compact|/clear to save|^\s*[●◯]")
+_WINDOW_OK = re.compile(r"^[^:=\s.][^:\s.]*$")  # same idea as tmux._TARGET_RE for the window part
+TMUX_TIMEOUT = 10
+NUDGE_TIMEOUT = 90
+AGENT_MISSES = 2
 
 
 class Deps:
@@ -70,14 +78,27 @@ class Pane:
         self.menu = self.idx is not None and (say._is_menu(self.lines, self.idx) or say._known_dialog(self.plain)
                                               or "do you want" in tail)
         self.busy = tmux.is_busy(self.plain.rstrip())
-        m = _PR.findall("\n".join(self.lines[-6:]))
+        self.recognised = self.idx is not None and self._box_ok()
+        m = _PR.findall("\n".join(self.lines[self.idx + 1:] if self.idx is not None else self.lines[-6:]))
         self.pr = m[-1] if m else None
         self.subagents = parse_subagents(self.plain)
         self.context_full = _context_full(self.plain)
 
+    def _box_ok(self):
+        """The prompt line sits between two rules, the footer line is next, and only subagent rows follow.
+
+        Anything else (a dialog drawn below a `❯` line, a prompt far up the screen) is not a box we know."""
+        i, n = self.idx, len(self.lines)
+        if i < 1 or i + 1 >= n or not (_RULE_LINE.match(self.lines[i - 1].strip()) and _RULE_LINE.match(self.lines[i + 1].strip())):
+            return False
+        below = [l for l in self.lines[i + 2:] if l.strip()]
+        if not below or not any(h in below[0].lower() for h in _FOOTER_HINTS):
+            return False
+        return len(below) <= 20 and all(_BELOW.search(l) or "tokens" in l for l in below[1:])
+
     @property
     def real_input(self):
-        return bool(self.text) and not self.dim
+        return self.recognised and bool(self.text) and not self.dim
 
 
 def parse_pane(raw):
@@ -137,13 +158,51 @@ def step_cap(prev, load, now):
 
 # ---- files ----
 
-def _read_json(path, default):
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _dict(x):
+    return x if isinstance(x, dict) else {}
+
+
+def _sanitize(raw):
+    """A state dict of the right shape whatever the file held: each bad field falls back to its default."""
+    raw = _dict(raw)
+    lanes = {}
+    for name, v in _dict(raw.get("lanes")).items():
+        v = _dict(v)
+        st = {k: v[k] for k in ("idle_since", "busy_since", "counted_to") if _num(v.get(k))}
+        inp = _dict(v.get("input"))
+        if isinstance(inp.get("h"), str) and _num(inp.get("since")):
+            st["input"] = {"h": inp["h"], "since": inp["since"], "entered": inp.get("entered") is True}
+        st["alerts"] = {k: t for k, t in _dict(v.get("alerts")).items() if _num(t)}
+        lanes[str(name)] = st
+    out = {"lanes": lanes}
+    c = _dict(raw.get("cap"))
+    if c.get("cap") in (1, 3, 8, 16) and _num(c.get("load")) and _num(c.get("since")):
+        out["cap"] = {"cap": c["cap"], "load": c["load"], "since": c["since"],
+                      "pending": c["pending"] if c.get("pending") in (1, 3, 8, 16) else None,
+                      "pending_runs": c["pending_runs"] if isinstance(c.get("pending_runs"), int) else 0}
+    out["idle_with_work_min"] = {d: {l: m for l, m in _dict(v).items() if _num(m)}
+                                 for d, v in _dict(raw.get("idle_with_work_min")).items() if isinstance(d, str)}
+    pf = raw.get("pending_files")
+    out["pending_files"] = [x for x in pf if isinstance(x, str)] if isinstance(pf, list) else []
+    out["last_nudge"] = raw["last_nudge"] if _num(raw.get("last_nudge")) else None
+    for k in ("delivery_failures", "agent_misses"):
+        out[k] = raw[k] if isinstance(raw.get(k), int) and not isinstance(raw.get(k), bool) else 0
+    out["meta_alerts"] = {k: t for k, t in _dict(raw.get("meta_alerts")).items() if _num(t)}
+    la = raw.get("last_alerts")
+    out["last_alerts"] = [x for x in la if isinstance(x, str)] if isinstance(la, list) else []
+    return out
+
+
+def _read_state(path):
     try:
         with open(path) as f:
-            d = json.load(f)
-        return d if isinstance(d, type(default)) else default
+            return _sanitize(json.load(f))
     except (OSError, ValueError):
-        return default
+        return _sanitize({})
 
 
 def _write(path, text):
@@ -160,7 +219,7 @@ def _wd(coord, name):
 
 def last_alerts(coord):
     """The alert lines of the most recent run."""
-    return list(_read_json(_wd(coord, "state.json"), {}).get("last_alerts", []))
+    return list(_read_state(_wd(coord, "state.json"))["last_alerts"])
 
 
 # ---- the run ----
@@ -170,29 +229,32 @@ def _digest(text):
 
 
 def _map_windows(windows, agents):
-    """window -> agent record (by worktree folder name; the coordinator by its known folder names)."""
-    out = {}
+    """(window -> agent record, duplicate folder names). Matched by worktree folder name; the coordinator
+    by its known folder names. A folder shared by several agents prefers a non-idle one."""
+    out, dups = {}, []
     for w in windows:
         names = COORD_CWD_NAMES if w == COORD_WINDOW else (w,)
-        hits = [a for a in agents if os.path.basename((a.get("cwd") or "").rstrip("/")) in names]
+        hits = [a for a in agents if os.path.basename(str(a.get("cwd") or "").rstrip("/")) in names]
+        if len(hits) > 1:
+            dups.append(w)
         if hits:
             out[w] = next((a for a in hits if a.get("status") != "idle"), hits[0])
-    return out
+    return out, dups
 
 
 class _Run:
     def __init__(self, coord, deps, dry):
         self.coord, self.deps, self.dry = coord, deps, dry
         self.now = deps.clock()
-        self.state = _read_json(_wd(coord, "state.json"), {})
-        self.lanes = self.state.setdefault("lanes", {})
+        self.state = _read_state(_wd(coord, "state.json"))
+        self.lanes = self.state["lanes"]
         self.alerts, self.enters, self.would, self.health_lanes = [], [], [], {}
         self.coord_alert = None
+        self.lane_errors = 0
 
     def alert(self, lane, kind, text, key=None):
         """Queue an alert unless the same one went out within the cooldown."""
-        st = self.lanes.setdefault(lane, {})
-        seen = st.setdefault("alerts", {})
+        seen = self.state["meta_alerts"] if lane == "watchdog" else self.lanes.setdefault(lane, {}).setdefault("alerts", {})
         k = key or kind
         if self.now - seen.get(k, -COOLDOWN - 1) >= COOLDOWN:
             seen[k] = self.now
@@ -215,11 +277,11 @@ class _Run:
 
     def undelivered(self, lane, st, pane, raw_again):
         """Rule 2/7. Enter once for real text that sat unchanged; re-check; alert when it is still there."""
-        inp = st.get("input")
-        if pane.idx is None or pane.menu or pane.busy or not pane.real_input:
+        if not pane.real_input or pane.menu or pane.busy:
             st.pop("input", None)
             return
         h = _digest(pane.text)
+        inp = st.get("input")
         if not inp or inp.get("h") != h:
             st["input"] = {"h": h, "since": self.now, "entered": False}
             return
@@ -228,11 +290,15 @@ class _Run:
         if self.dry:
             self.would.append(f"{lane}: would press Enter (input unchanged {int((self.now - inp['since']) // 60)} min)")
             return
+        now_pane = parse_pane(raw_again(lane))  # look again right before the key: it may have changed
+        if not now_pane.real_input or now_pane.menu or now_pane.busy or _digest(now_pane.text) != h:
+            st.pop("input", None)
+            return
+        inp["entered"] = True  # recorded before the key, so a crash later never presses twice
         self.deps.press_enter(lane)
-        inp["entered"] = True
         self.deps.sleep(RECHECK_SECONDS)
         after = parse_pane(raw_again(lane))
-        if after.idx is not None and not after.menu and after.real_input:
+        if after.recognised and not after.menu and after.real_input:
             self.enters.append({"lane": lane, "result": "still-there"})
             self.alert(lane, "undelivered", f"lane {lane}: input typed but undelivered (Enter pressed, text still in the box)")
         else:
@@ -262,7 +328,7 @@ class _Run:
             add = int((self.now - counted) // 60)
             if add > 0:
                 day = time.strftime("%Y-%m-%d", time.localtime(self.now))
-                d = self.state.setdefault("idle_with_work_min", {}).setdefault(day, {})
+                d = self.state["idle_with_work_min"].setdefault(day, {})
                 d[name] = d.get(name, 0) + add
                 st["counted_to"] = self.now
         if status == "idle" and pane.context_full:
@@ -278,38 +344,74 @@ class _Run:
                            key="hung:" + desc)
 
 
+def _agent_list(deps):
+    """The agents as a list of dicts, or None when claude failed or said nothing."""
+    try:
+        got = deps.agents()
+    except Exception:
+        return None
+    got = [a for a in got if isinstance(a, dict)] if isinstance(got, list) else []
+    return got or None
+
+
 def run(coord, deps, dry_run=False):
     r = _Run(coord, deps, dry_run)
-    agents = deps.agents()
-    mapped = _map_windows(deps.windows(), agents)
-    raw_again = deps.capture
-    for w, a in mapped.items():
-        r.lane(w, a, raw_again)
+    windows = [w for w in deps.windows() if isinstance(w, str)]
+    agents = _agent_list(deps)
+    mapped, error = {}, None
+    if agents is None:
+        r.state["agent_misses"] += 1
+        error = "claude agents --json failed or returned nothing"
+        if r.state["agent_misses"] >= AGENT_MISSES:
+            r.lanes.clear()
+            r.alert("watchdog", "agents", f"watchdog: claude agents --json failed or was empty {r.state['agent_misses']} runs in a row")
+    else:
+        r.state["agent_misses"] = 0
+        mapped, dups = _map_windows(windows, agents)
+        for w in dups:
+            r.alert("watchdog", "dup", f"watchdog: duplicate worktree folder '{w}' (several agents); using one", key="dup:" + w)
+        if not mapped:
+            r.alert("watchdog", "nolanes", f"watchdog: no lane mapped to a tmux window ({len(windows)} windows, {len(agents)} agents)")
+        for w, a in mapped.items():
+            try:
+                r.lane(w, a, deps.capture)
+            except Exception:
+                r.lane_errors += 1
+        for name in list(r.lanes):  # forget lanes that are gone
+            if name not in mapped:
+                del r.lanes[name]
     cap = step_cap(r.state.get("cap"), deps.load(), r.now)
     r.state["cap"] = cap
-    for name in list(r.lanes):  # forget lanes that are gone
-        if name not in mapped:
-            del r.lanes[name]
     day_cut = time.strftime("%Y-%m-%d", time.localtime(r.now - KEEP_DAYS * 86400))
-    iwm = r.state.get("idle_with_work_min", {})
-    r.state["idle_with_work_min"] = {d: v for d, v in iwm.items() if d >= day_cut}
-    r.state["last_run_ts"] = r.now
+    r.state["idle_with_work_min"] = {d: v for d, v in r.state["idle_with_work_min"].items() if d >= day_cut}
     r.state["last_alerts"] = [a["text"] for a in r.alerts]
     report = {"dry_run": dry_run, "lanes": r.health_lanes, "alerts": [a["text"] for a in r.alerts],
               "enters": r.enters, "would": r.would, "cap": {k: cap[k] for k in ("cap", "load", "since")},
-              "coordinator_alert": r.coord_alert, "nudged": False}
+              "coordinator_alert": r.coord_alert, "nudged": False, "error": error,
+              "lanes_seen": len(mapped), "unmapped_windows": sorted(w for w in windows if w not in mapped)}
     if dry_run:
         return report
-    _deliver(r, report)
-    _write(_wd(coord, "state.json"), json.dumps(r.state, indent=1))
-    _write(_wd(coord, "cap.json"), json.dumps({k: cap[k] for k in ("cap", "load", "since")}))
-    health = {"last_run": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(r.now)),
-              "lanes": r.health_lanes, "enters": r.enters, "enters_pressed": len(r.enters),
-              "alerts": [{"lane": a["lane"], "kind": a["kind"]} for a in r.alerts],
-              "cap": {k: cap[k] for k in ("cap", "load", "since")},
-              "idle_with_work_min": r.state["idle_with_work_min"]}
-    _write(_wd(coord, "health.json"), json.dumps(health, indent=1))
+    _persist(r, report)  # before anything slow: a failing delivery must not lose what the run learned
+    try:
+        _deliver(r, report)
+    except Exception as e:
+        report["error"] = report["error"] or f"delivery: {type(e).__name__}"
+    _persist(r, report)
     return report
+
+
+def _persist(r, report):
+    cap = r.state["cap"]
+    _write(_wd(r.coord, "state.json"), json.dumps(r.state, indent=1))
+    _write(_wd(r.coord, "cap.json"), json.dumps({k: cap[k] for k in ("cap", "load", "since")}))
+    health = {"last_run": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(r.now)),
+              "lanes": r.health_lanes, "lanes_seen": report["lanes_seen"], "unmapped_windows": report["unmapped_windows"],
+              "lane_errors": r.lane_errors, "enters": r.enters, "enters_pressed": len(r.enters),
+              "alerts": [{"lane": a["lane"], "kind": a["kind"]} for a in r.alerts],
+              "cap": report["cap"], "idle_with_work_min": r.state["idle_with_work_min"]}
+    if report.get("error"):
+        health["error"] = report["error"]
+    _write(_wd(r.coord, "health.json"), json.dumps(health, indent=1))
 
 
 def _unique(path):
@@ -323,34 +425,60 @@ def _unique(path):
 
 
 def _deliver(r, report):
-    """Rule 7/8: the alert file, one pointer line (at most one per 10 min), and the failure alert."""
+    """Rule 7/8: the alert file, one pointer line (at most one per 10 min, also for files still unread), and
+    the failure alert (two failed attempts in a row; removed again by the next success)."""
     inbox = os.path.join(r.coord, "inbox")
+    st = r.state
     if r.coord_alert:
         _write(os.path.join(inbox, "ALERT-coordinator.md"), f"# Watchdog: coordinator\n\n- {r.coord_alert}\n")
-    if not r.alerts:
+    if r.alerts:
+        stamp = time.strftime("%H%M", time.localtime(r.now))
+        path = _unique(os.path.join(inbox, f"{stamp}-watchdog.md"))
+        body = "\n".join(f"- {a['text']}" for a in r.alerts)
+        _write(path, f"# Watchdog alerts {stamp}\n\nThe watchdog only reports; you act.\n\n{body}\n")
+        st["pending_files"].append(os.path.basename(path))
+    pending = st["pending_files"]
+    if not pending:
         return
-    stamp = time.strftime("%H%M", time.localtime(r.now))
-    path = _unique(os.path.join(inbox, f"{stamp}-watchdog.md"))
-    body = "\n".join(f"- {a['text']}" for a in r.alerts)
-    _write(path, f"# Watchdog alerts {stamp}\n\nThe watchdog only reports; you act.\n\n{body}\n")
-    pending = r.state.setdefault("pending_files", [])
-    pending.append(os.path.basename(path))
-    if r.now - r.state.get("last_nudge", -NUDGE_GAP - 1) < NUDGE_GAP:
+    if st["last_nudge"] is not None and r.now - st["last_nudge"] < NUDGE_GAP:
         return
-    r.state["last_nudge"] = r.now  # an attempt counts, so a broken delivery is not retried every run
+    st["last_nudge"] = r.now  # an attempt counts, so a broken delivery is not retried every run
     names = ", ".join(os.path.join(r.coord, "inbox", n) for n in pending[-5:])
     msg = f"Watchdog: new alerts in {names}. Read and act (the watchdog only reports)."
+    ok = False
     for _ in range(2):
-        if r.deps.nudge(msg):
-            report["nudged"] = True
-            r.state["pending_files"] = []
-            return
-    _write(os.path.join(inbox, "ALERT-delivery.md"),
-           f"# Watchdog: delivery failed\n\nThe pointer line to {COORD_WINDOW} was not confirmed twice. "
-           f"Unread alert files: {', '.join(pending[-5:])}\n")
+        try:
+            ok = bool(r.deps.nudge(msg))
+        except Exception:
+            ok = False
+        if ok:
+            break
+        st["delivery_failures"] += 1
+    flag = os.path.join(inbox, "ALERT-delivery.md")
+    if ok:
+        report["nudged"] = True
+        st["pending_files"] = []
+        st["delivery_failures"] = 0
+        if os.path.exists(flag):
+            os.remove(flag)
+    elif st["delivery_failures"] >= 2:
+        _write(flag, f"# Watchdog: delivery failed\n\nThe pointer line to {COORD_WINDOW} was not confirmed "
+                     f"({st['delivery_failures']} failed attempts). Unread alert files: {', '.join(pending[-5:])}\n")
 
 
 # ---- the real world ----
+
+def _tmux(*args):
+    """tmux with a timeout (fleetlib.tmux.tmux has none); a hang or a missing binary is a failed call."""
+    cmd = ["tmux"]
+    sock = os.environ.get("FLEET_TMUX_SOCKET")
+    if sock:
+        cmd += ["-L", sock]
+    try:
+        return subprocess.run(cmd + [str(a) for a in args], capture_output=True, text=True, timeout=TMUX_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess(cmd, 124, "", str(e))
+
 
 def real_deps(session=None):
     sess = session or os.environ.get("WATCHDOG_TMUX_SESSION") or "main"
@@ -366,23 +494,23 @@ def real_deps(session=None):
         return d if isinstance(d, list) else []
 
     def windows():
-        r = tmux.tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}")
-        return r.stdout.split("\n")[:-1] if r.returncode == 0 else []
+        r = _tmux("list-windows", "-t", "=" + sess, "-F", "#{window_name}")
+        return [w for w in r.stdout.split("\n") if _WINDOW_OK.match(w)] if r.returncode == 0 else []
 
     def capture(w):
-        r = tmux.tmux("capture-pane", "-p", "-e", "-t", target(w))
+        r = _tmux("capture-pane", "-p", "-e", "-t", target(w))
         return r.stdout if r.returncode == 0 else ""
 
     def press_enter(w):
-        tmux.tmux("send-keys", "-t", target(w), "Enter")
+        _tmux("send-keys", "-t", target(w), "Enter")
 
     def nudge(msg):
         exe = paths.find_bin("nudge-tracks")
         if not exe:
             return False
         try:
-            r = subprocess.run([exe, msg, COORD_WINDOW], capture_output=True, text=True, timeout=600)
-        except (OSError, subprocess.TimeoutExpired):
+            r = subprocess.run([exe, msg, COORD_WINDOW], capture_output=True, text=True, timeout=NUDGE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
             return False
         return f"{COORD_WINDOW} delivered=yes" in r.stdout
 
@@ -395,6 +523,16 @@ def real_deps(session=None):
     return Deps(agents, windows, capture, press_enter, nudge, lambda: os.getloadavg()[0], mtime, time.sleep, time.time)
 
 
+def _degraded(coord, now, e):
+    health = {"last_run": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)), "lanes": {}, "lanes_seen": 0,
+              "unmapped_windows": [], "lane_errors": 0, "enters": [], "enters_pressed": 0, "alerts": [],
+              "error": f"{type(e).__name__}: {str(e)[:80]}"}
+    try:
+        _write(_wd(coord, "health.json"), json.dumps(health, indent=1))
+    except OSError:
+        pass
+
+
 def main(argv, deps=None):
     args = [a for a in argv if a != "--dry-run"]
     if args:
@@ -402,10 +540,13 @@ def main(argv, deps=None):
         return 2
     dry = "--dry-run" in argv
     coord = os.environ.get("COORD_DIR") or os.path.join(paths.home(), "coord")
+    deps = deps or real_deps()
     try:
-        rep = run(coord, deps or real_deps(), dry_run=dry)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
-        print(f"fleet-watchdog: {e}", file=sys.stderr)
+        rep = run(coord, deps, dry_run=dry)
+    except Exception as e:
+        print(f"fleet-watchdog: {type(e).__name__}: {e}", file=sys.stderr)
+        if not dry:
+            _degraded(coord, time.time(), e)
         return 1
     tag = "[dry-run] " if dry else ""
     for lane, v in sorted(rep["lanes"].items()):
@@ -416,5 +557,7 @@ def main(argv, deps=None):
         print(f"{tag}alert: {a}")
     for e in rep["enters"]:
         print(f"{tag}enter {e['lane']}: {e['result']}")
+    if rep.get("error"):
+        print(f"{tag}error: {rep['error']}", file=sys.stderr)
     print(f"{tag}cap {rep['cap']['cap']} (load {rep['cap']['load']}), {len(rep['alerts'])} alert(s)")
     return 0
