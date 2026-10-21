@@ -186,7 +186,7 @@ class UndeliveredInput(Base):
         self.lane(pane("go on"))
         self.rig.run(0)
         self.assertEqual(self.rig.keys, [])             # just seen
-        self.rig.panes["lane-a"] = [pane("go on"), pane()]  # the check, then the re-check after Enter
+        self.rig.panes["lane-a"] = [pane("go on"), pane("go on"), pane()]  # check, look just before Enter, re-check after
         self.rig.run(3)
         self.assertEqual(self.rig.keys, ["lane-a"])
         self.assertEqual(self.rig.sleeps, [watchdog.RECHECK_SECONDS])
@@ -324,7 +324,7 @@ class Coordinator(Base):
         self.rig.status = {"wb-watch": "idle"}
         self.rig.panes = {"wb-watch": pane("relay this")}
         self.rig.run(0)
-        self.rig.panes["wb-watch"] = [pane("relay this"), pane()]
+        self.rig.panes["wb-watch"] = [pane("relay this"), pane("relay this"), pane()]
         self.rig.run(3)
         self.assertEqual(self.rig.keys, ["wb-watch"])
 
