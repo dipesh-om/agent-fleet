@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { executeSweep, parseActive, parseProtectedFile, planSweep } from '../lib/stacks/sweep.mjs';
+process.umask(0o077); // state and reports are for this user only (tests/test_private_files.py)
 
 const home = os.homedir();
 const coord = process.env.COORD_DIR || path.join(home, 'coord');

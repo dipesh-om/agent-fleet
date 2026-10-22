@@ -74,7 +74,7 @@ class PrivateFilesTests(FleetTestCase):
     def test_every_bin_sets_a_private_umask(self):
         for path in sorted(glob.glob(os.path.join(REPO, "bin", "*"))):
             text = open(path).read()
-            self.assertTrue("os.umask(0o077)" in text or "\numask 077\n" in text, path)
+            self.assertTrue("os.umask(0o077)" in text or "\numask 077\n" in text or "process.umask(0o077)" in text, path)
 
     def test_cli_under_umask_022_is_private(self):
         r = subprocess.run(["bash", "-c", "umask 022; exec " + os.path.join(REPO, "bin", "fleet-supervisor") + " ls"],
