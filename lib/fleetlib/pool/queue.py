@@ -28,6 +28,11 @@ def open_db(path=None) -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
+    if "head_sha" not in {r["name"] for r in db.execute("PRAGMA table_info(tasks)")}:
+        try:
+            db.execute("ALTER TABLE tasks ADD COLUMN head_sha TEXT")
+        except sqlite3.OperationalError:
+            pass  # another process added it first
     for suffix in ("", "-wal", "-shm"):
         try:
             os.chmod(path + suffix, 0o600)
