@@ -33,7 +33,7 @@ def is_sensitive(files, labels, cfg) -> bool:
         return True
     pats = [str(p).lower() for p in cfg.get("sensitive_paths") or []]
     for f in files or []:
-        f = str(f).lower().lstrip("./")
+        f = str(f).lower().removeprefix("./").lstrip("/")
         # a leading "/" lets `**/ledger/**` match a top-level ledger/ folder too
         if any(fnmatch.fnmatchcase(c, p) for p in pats for c in (f, "/" + f)):
             return True
@@ -56,11 +56,13 @@ def _git(args, timeout=120, **kw):
     return subprocess.run(["git", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, **kw)
 
 
-def _env():
+def _env(gh_dir=None):
     env = {k: v for k, v in os.environ.items()
            if investigator.SCRUB_KEEP.match(k) or not (k in investigator.SCRUB or investigator.SCRUB_PATTERN.match(k))}
     env.update(investigator.harden_env())
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if gh_dir:  # an empty gh config: the on-disk login of the user running the tick is not reachable
+        env["GH_CONFIG_DIR"] = gh_dir
     return env
 
 
@@ -94,6 +96,12 @@ def _stop(meta):
             pass
 
 
+def _rmrun(wt):
+    """Remove a run's clone and its private (empty) gh config dir."""
+    shutil.rmtree(wt, ignore_errors=True)
+    shutil.rmtree(wt + ".gh", ignore_errors=True)
+
+
 def _names(rdir, run_id):
     base = os.path.join(rdir, run_id)
     return base, base + ".json", base + ".meta.json"
@@ -112,7 +120,7 @@ def _supersede(rdir, repo_key, pr):
                 _stop(json.load(f))
         except (OSError, ValueError):
             pass
-        shutil.rmtree(d, ignore_errors=True)
+        _rmrun(d)
         for x in (out, meta):
             try:
                 os.unlink(x)
@@ -145,7 +153,7 @@ def start(cfg, repo_key, pr, head_sha, base_ref="main") -> str:
     wt, out, meta = _names(rdir, run_id)
     clone = ["clone", "-q", "--shared", "--no-checkout", repo["path"], wt]
     if _git(clone).returncode != 0:
-        shutil.rmtree(wt, ignore_errors=True)
+        _rmrun(wt)
         raise ReviewError("cannot clone " + repo_key)
     try:
         _prepare(repo["path"], wt, head_sha, base_ref)
@@ -155,7 +163,7 @@ def start(cfg, repo_key, pr, head_sha, base_ref="main") -> str:
         with open(_share("review.schema.json")) as f:
             schema = json.dumps(json.load(f))
     except Exception:
-        shutil.rmtree(wt, ignore_errors=True)
+        _rmrun(wt)
         raise
     argv = [paths.claude_cmd(), "-p", "--model", "opus", "--permission-mode", "plan", "--output-format", "json",
             "--json-schema", schema, "--disallowedTools", ",".join(investigator.DENY_PLAN),
@@ -164,13 +172,16 @@ def start(cfg, repo_key, pr, head_sha, base_ref="main") -> str:
         os.unlink(out)
     except OSError:
         pass
+    gh_dir = wt + ".gh"
+    shutil.rmtree(gh_dir, ignore_errors=True)
+    os.makedirs(gh_dir, mode=0o700)
     fo = paths.open_private(out, "w")
     try:
         proc = subprocess.Popen(argv, cwd=wt, stdin=subprocess.DEVNULL, stdout=fo, stderr=subprocess.DEVNULL,
-                                env=_env(), start_new_session=True)
+                                env=_env(gh_dir), start_new_session=True)
     except OSError as e:
         fo.close()
-        shutil.rmtree(wt, ignore_errors=True)
+        _rmrun(wt)
         raise ReviewError("cannot start claude: %s" % e.__class__.__name__)
     fo.close()
     try:
@@ -183,7 +194,7 @@ def start(cfg, repo_key, pr, head_sha, base_ref="main") -> str:
         except OSError:
             pass
         proc.wait()
-        shutil.rmtree(wt, ignore_errors=True)
+        _rmrun(wt)
         raise ReviewError("cannot record the review run: %s" % e.__class__.__name__)
     return run_id
 
@@ -289,5 +300,5 @@ def collect(cfg, run_id, now):
         result, why = _parse(text, {want, full})
         if result is None:
             result = _escalate(why, want)
-    shutil.rmtree(wt, ignore_errors=True)
+    _rmrun(wt)
     return result

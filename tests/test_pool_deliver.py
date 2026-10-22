@@ -40,6 +40,12 @@ class PoolDeliverTest(FleetTestCase):
             self.deliver.send(self.db, "ce-o7", "line one\n\nline two\n", 1000, "fixes")
         self.assertEqual(m.call_args[0][1], "[from pool] line one line two")
 
+    def test_undelivered_card_still_holds_the_rate_limit_slot(self):
+        with self.say((False, "undelivered", ""), (True, "sent", "")):
+            self.assertEqual(self.deliver.send(self.db, "ce-o7", "a", 1000, "card"), (False, "undelivered"))
+            self.assertEqual(self.deliver.send(self.db, "ce-o7", "b", 1100, "card"), (False, "rate_limited"))
+            self.assertEqual(self.deliver.send(self.db, "ce-o7", "c", 1400, "card"), (True, "sent"))
+
     def test_card_rate_limit(self):
         with self.say() as m:
             self.assertEqual(self.deliver.send(self.db, "ce-o7", "a", 1000, "card"), (True, "sent"))

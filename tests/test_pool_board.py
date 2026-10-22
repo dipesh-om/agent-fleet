@@ -509,3 +509,19 @@ class SampleNoiseTest(BoardBase):
         with open(self.cfg["cap_file"], "w") as f:
             json.dump([1, 2], f)
         self.assertEqual(self.board._cap(self.cfg, NOW)[1], "computed")
+
+    def test_pilot_merged_counts_only_pilot_lanes_like_metrics(self):
+        from fleetlib.pool import metrics
+        for lane in ("ux-ds2", "other-lane"):
+            self.queue.log_event(self.db, NOW - 60, "T1", lane, "gh_sync", "T1 -> merged (#5)")
+        with open(self.cfg["baseline_file"], "w") as f:
+            json.dump({"2026-10-14": {"other": {"idle_with_work": 100, "tasks_merged": 1}}}, f)
+        rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW, days=1)}
+        # one pilot merge over 2 pilot lanes x 1 day; the non-pilot lane's merge is not counted
+        self.assertEqual(rows["tasks merged per lane-day"][1], "0.5")
+        per = [metrics.daily(self.db, d, self.cfg) for d in ["2026-10-14"]]
+        self.assertEqual(metrics.pilot_means(per, {"ce-o7", "ux-ds2"})["merged"], 0.5)
+        self.assertRegex(metrics.table(self.db, self.cfg, 1, "2026-10-14"), r"tasks_merged\s+0\.5")
+
+    def test_readme_says_the_board_repo_must_be_private(self):
+        self.assertIn("must be private", self.board.render(self.db, self.cfg, NOW))

@@ -380,7 +380,13 @@ class Tick:
             except Exception as e:
                 ok, code = False, "error " + type(e).__name__
             self.log("card to %s: %s %s" % (name, ok, code))
-            if not ok:  # the lane never saw the card: give back OUR claim without burning an attempt
+            if not ok and code == "undelivered":
+                # typed and Enter pressed, but the window did not show it: the lane may be working on it. Keep the
+                # claim (its lease expires on its own) so no second lane takes the task, and tell the coordinator.
+                if self.once("undelivered:%s:%s" % (row["id"], name)):
+                    self.event("card for %s to %s may or may not have arrived (undelivered); claim kept"
+                               % (row["id"], name), row["id"], name)
+            elif not ok:  # the lane never saw the card: give back OUR claim without burning an attempt
                 cur = self.db.execute("UPDATE tasks SET state='todo', owner=NULL, lease_until=NULL, updated=?"
                                       " WHERE id=? AND state='claimed' AND owner=?", (self.now, row["id"], name))
                 if cur.rowcount:
@@ -563,7 +569,13 @@ class Tick:
             if base is None:
                 self.log("review waits: base branch of #%s unknown" % n)
                 continue
-            run_id = review.start(self.cfg, repo_key, n, sha, base)
+            try:
+                run_id = review.start(self.cfg, repo_key, n, sha, base)
+            except getattr(review, "ReviewError", ()) as e:
+                self.log("review start failed for #%s %s: %s" % (n, tid, e))
+                if self.once("review-start:%s:%s" % (tid, sha)):
+                    self.event("review could not start: #%s %s: %s" % (n, tid, e), tid, t["owner"])
+                continue
             running[run_id] = {"task": tid, "pr": n, "repo": repo_key, "full": full, "head_sha": sha,
                                "started": self.now}
             self._save("reviews.json", self.reviews)

@@ -298,6 +298,33 @@ class PoolReviewTest(FleetTestCase):
         self.assertIn("origin/stack-1...HEAD", argv)
         self.assertNotIn("origin/main", argv)
 
+    def test_reviewer_env_has_an_empty_private_gh_config_dir(self):
+        seen = []
+        real = subprocess.Popen
+
+        def spy(*a, **k):
+            if a[0][0] != "git":
+                gh = k["env"].get("GH_CONFIG_DIR")
+                seen.append((gh, os.path.isdir(gh or ""), os.listdir(gh) if gh and os.path.isdir(gh) else None))
+            return real(*a, **k)
+        os.environ["STUB_REVIEW"] = "ok"
+        os.environ["GH_CONFIG_DIR"] = "/real/gh/login"
+        self.addCleanup(os.environ.pop, "GH_CONFIG_DIR", None)
+        with mock.patch("fleetlib.pool.review.subprocess.Popen", spy):
+            run = self.review.start(self.cfg, "wb", 7, self.sha)
+        gh = seen[0][0]
+        self.assertNotEqual(gh, "/real/gh/login")
+        self.assertEqual(seen[0][1:], (True, []))
+        self.assertTrue(gh.startswith(os.path.join(self.queue.pool_dir(), "review")))
+        self.wait_done(run)
+        self.assertFalse(os.path.exists(gh))  # cleaned up with the run
+
+    def test_dotfile_patterns_match_and_dot_slash_is_stripped(self):
+        cfg = {"sensitive_paths": [".github/**", "db/migrations/**"]}
+        self.assertTrue(self.review.is_sensitive([".github/workflows/x.yml"], [], cfg))
+        self.assertTrue(self.review.is_sensitive(["./db/migrations/x.sql"], [], cfg))
+        self.assertFalse(self.review.is_sensitive(["github/workflows/x.yml"], [], cfg))
+
     def test_bad_base_ref_is_refused(self):
         for bad in ("", "--upload-pack=x", "a..b", "x y", "-x"):
             with self.assertRaises(self.review.ReviewError):

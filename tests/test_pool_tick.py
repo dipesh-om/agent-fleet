@@ -27,7 +27,8 @@ class FakeDeliver(types.ModuleType):
 class FakeReview(types.ModuleType):
     def __init__(self):
         super().__init__("fleetlib.pool.review")
-        self.started, self.results = [], {}
+        from fleetlib.pool.review import ReviewError
+        self.started, self.results, self.ReviewError = [], {}, ReviewError
 
     def is_sensitive(self, files, labels, cfg):
         return "security" in labels or any(f.startswith("db/migrations/") for f in files)
@@ -617,7 +618,11 @@ class PoolTickTest(FleetTestCase):
         fake = FakeMetrics()
         self.lane("a")
         self.run_tick(**{"fleetlib.pool.metrics": fake})
-        day = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
+        import datetime
+        from fleetlib import clock
+        from fleetlib.pool import config
+        tz = clock.zone(config.load().get("timezone") or "UTC")  # the tick's own day source, not the box's TZ
+        day = datetime.datetime.fromtimestamp(NOW - 86400, tz).strftime("%Y-%m-%d")
         p = os.path.join(self.queue.pool_dir(), "metrics", day + ".json")
         with open(p) as f:
             self.assertEqual(json.load(f), {"day": day})
@@ -648,6 +653,43 @@ class PoolTickTest(FleetTestCase):
         self.add(1)
         self.run_tick("shadow", **self.real_metrics())
         self.assertEqual(self.kinds("lane_idle"), [])
+
+    def test_a_review_that_cannot_start_does_not_stop_the_next_pr(self):
+        from fleetlib.pool.review import ReviewError
+        self.lane("a", "busy", 0, grew=True)
+        self.add(1, "pr_open", owner="a", pr=7, head_sha="abc12345def")
+        self.add(2, "pr_open", owner="a", pr=8, head_sha="def67890abc")
+        self.pr_green()
+        real = self.review.start
+
+        def start(cfg, repo_key, pr, head_sha, base_ref="main"):
+            if pr == 7:
+                raise ReviewError("cannot fetch base main")
+            return real(cfg, repo_key, pr, head_sha, base_ref)
+        self.review.start = start
+        self.run_tick()
+        self.run_tick(now=NOW + 60)
+        self.assertEqual([x[1] for x in self.review.started], [8])
+        n = self.db.execute("SELECT COUNT(*) FROM events WHERE detail LIKE 'review could not start%'").fetchone()[0]
+        self.assertEqual(n, 1)  # once, not every tick
+        self.assertIn("review start failed for #7", self.log_text())
+
+    def test_undelivered_card_keeps_the_claim_and_no_second_lane_takes_it(self):
+        self.lane("a")
+        self.lane("b")
+        self.add(1)
+        self.deliver.result = (False, "undelivered")
+        self.run_tick()
+        row = self.queue.get(self.db, "T1")
+        self.assertEqual(row["state"], "claimed")
+        self.assertIn(row["owner"], ("a", "b"))
+        first = row["owner"]
+        self.run_tick(now=NOW + 60)
+        self.run_tick(now=NOW + 120)
+        row = self.queue.get(self.db, "T1")
+        self.assertEqual((row["state"], row["owner"]), ("claimed", first))
+        n = self.db.execute("SELECT COUNT(*) FROM events WHERE detail LIKE '%undelivered); claim kept%'").fetchone()[0]
+        self.assertEqual(n, 1)
 
     def test_review_gets_the_prs_base_branch(self):
         self.lane("a", "busy", 0, grew=True)

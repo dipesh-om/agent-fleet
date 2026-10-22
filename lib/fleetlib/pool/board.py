@@ -10,7 +10,8 @@ Contract with the tick (tick.py calls `tick_step(db, cfg, now, shadow, states)` 
 `db` is the tick's own connection (the in-memory snapshot in shadow mode) and `states` the tick's lane states; the
 board never opens the real queue in shadow mode and never calls `claude agents` when states are given.
 Shadow mode (fail closed): the board renders from the snapshot with a SHADOW header and publishes only to the
-board clone, but writes no local state (no series.csv, board-tick.json or board-backoff.json); the every-5th-tick
+board repo (it commits and pushes there, as in
+plan Task 12 step 3; paused and shadow ticks publish too), but writes no local state (no series.csv, board-tick.json or board-backoff.json); the every-5th-tick
 decision is stateless, int(now // 60) % 5 == 0. Publishing is bounded (GIT_TIMEOUT_S per git call, BUDGET_S in
 all, ssh in batch mode) and a failed publish is not retried for 5 minutes (live). publish itself never raises.
 
@@ -19,7 +20,7 @@ reviews.json "running" for running reviewers, lane-reasons-view.json for each la
 which is lanes.py's transcript-size file), and tick.log: its mtime is the last tick time and its "... failed"
 lines from the last hour are the dispatcher errors.
 
-Published files hold counts, ids, lane names, ISO times and titles cut to 60 characters. No pane text, no event
+The board repo MUST be private: published files hold counts, ids, lane names, ISO times and titles cut to 60 characters. No pane text, no event
 detail beyond a delivery result code, no message text.
 """
 import csv
@@ -322,12 +323,9 @@ def pilot_measures(db, cfg, now, days=7):
     window = [(end - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
     pilot = sorted(cfg.get("lanes") or {})
     per = [metrics.daily(db, d, cfg) for d in window]
-    lane_days = max(1, len(pilot) * len(window))
-    pairs = sum(1 for p in per for l in pilot if l in p["idle_lanes"])  # (lane, day) pairs that have samples
-    idle = sum(sum(v for l, v in p["idle_with_ready_min"].items() if l in pilot) for p in per) / pairs if pairs else 0.0
-    merged = sum(sum(p["tasks_merged"].values()) for p in per) / lane_days
+    mean = metrics.pilot_means(per, pilot)  # the same definition as `fleet-pool metrics`
+    idle, merged, sampled = mean["idle"], mean["merged"], mean["pairs"] > 0
     base = metrics.baseline(cfg, window, set(pilot))
-    sampled = pairs > 0
     deliveries = sum(p["deliveries"] for p in per)
     undelivered = sum(p["deliveries_without_result"] for p in per)
     detect = [p["detect_minutes"] for p in per if p["detect_minutes"] is not None]
@@ -360,7 +358,8 @@ def render(db, cfg, now, shadow=False, states=None) -> str:
     head = ["# agent-fleet board: the pool", "",
             "Updated: %s" % _iso(now), "",
             "**%s**" % ("SHADOW: the dispatcher is logging what it would do, not acting" if shadow else "LIVE"),
-            "", "Pool lanes only. The whole fleet is on fleet-board. Counts and ids only; no pane or message text.", ""]
+            "", "Pool lanes only. The whole fleet is on fleet-board. Counts and ids only; no pane or message text.", "",
+            "This README lists task titles (60 characters) and lane names: the board repo must be private.", ""]
     return "\n".join(head + [_dispatcher(db, cfg, now, shadow), _lanes(db, cfg, now, states), _queue(db, cfg),
                              _reviews(db, now), _events(db), _pilot(db, cfg, now), "## Chart\n\n" + _chart(now)])
 

@@ -52,13 +52,13 @@ def _write_alerts(db, cfg, now):
 
 
 def _reserve_card(db, lane, now):
-    """Claim the card slot in one write transaction (a card in flight counts), so two senders can't both pass."""
+    """Claim the card slot in one write transaction (a card in flight counts, and so does an undelivered one: it was typed, the lane may have it), so two senders can't both pass."""
     own = not getattr(db, "in_transaction")
     if own:
         db.execute("BEGIN IMMEDIATE")
     try:
         recent = db.execute("SELECT 1 FROM events WHERE kind='deliver' AND lane=? AND ts>? "
-                            "AND detail IN ('card sent','card pending')", (lane, now - CARD_GAP_S)).fetchone()
+                            "AND detail IN ('card sent','card pending','card undelivered')", (lane, now - CARD_GAP_S)).fetchone()
         rowid = None
         if not recent:
             rowid = db.execute("INSERT INTO events(ts, task, lane, kind, detail) VALUES(?,?,?,?,?)",

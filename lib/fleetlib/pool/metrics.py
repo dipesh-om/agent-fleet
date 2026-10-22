@@ -16,7 +16,7 @@ import re
 from datetime import date, datetime, timedelta
 
 from .. import clock, paths
-from . import config, deliver, queue
+from . import config, queue
 
 TICK_MIN = 1
 MERGED_RE = re.compile(r"-> merged \(#")
@@ -119,6 +119,17 @@ def _num(v):
     return v if ok else None
 
 
+def pilot_means(per, pilot) -> dict:
+    """Pilot-lane means over the `per` daily dicts, the one definition the table and the board share:
+    idle = idle-with-ready minutes per (lane, day) pair that has samples (0.0 and pairs=0 when none);
+    merged = tasks merged by pilot lanes per lane-day (days x lanes)."""
+    pilot = set(pilot)
+    pairs = sum(1 for p in per for l in pilot if l in p["idle_lanes"])
+    idle = sum(v for p in per for l, v in p["idle_with_ready_min"].items() if l in pilot)
+    merged = sum(v for p in per for l, v in p["tasks_merged"].items() if l in pilot)
+    return {"pairs": pairs, "idle": idle / pairs if pairs else 0.0, "merged": merged / max(1, len(pilot) * len(per))}
+
+
 def baseline(cfg, days, pilot) -> dict:
     """Mean per lane-day of the lanes outside the pilot over `days`, from the watchdog's health.json
     ({day: {lane: {"idle_with_work": min, "tasks_merged": n}}}). None where there is no data or no file."""
@@ -163,13 +174,10 @@ def table(db, cfg, days: int, end_day: str) -> str:
     window = [(end - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
     pilot = sorted((cfg.get("lanes") or {}))
     per = [daily(db, d, cfg) for d in window]
-    lane_days = max(1, len(pilot) * len(window))
-    sampled_pairs = sum(1 for p in per for l in pilot if l in p["idle_lanes"])  # (lane, day) pairs with samples
+    mean = pilot_means(per, pilot)
+    idle_mean, merged_mean, sampled = mean["idle"], mean["merged"], mean["pairs"] > 0  # no samples: unknown, not 0
     idle = {l: sum(p["idle_with_ready_min"].get(l, 0) for p in per) for l in pilot}
     merged = {l: sum(p["tasks_merged"].get(l, 0) for p in per) for l in pilot}
-    idle_mean = sum(idle.values()) / sampled_pairs if sampled_pairs else 0.0
-    merged_mean = sum(merged.values()) / lane_days
-    sampled = sampled_pairs > 0  # no lane_idle samples: the idle measure is unknown, not 0
     base = baseline(cfg, window, set(pilot))
     detect = [p["detect_minutes"] for p in per if p["detect_minutes"] is not None]
     rows = [

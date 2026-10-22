@@ -30,7 +30,9 @@ Commands:
 
 ### Shadow mode
 
-In shadow the tick works on a snapshot of the queue and the board follows part A's inert rule. `tick_step(db, cfg, now, shadow=True, states=...)` renders from the tick's snapshot db (the real queue is never opened), with a **SHADOW** header, and publishes only to the board clone. No local state files are written (no `series.csv`, no `board-tick.json`); only `tick.log`. The every-5th-tick decision is stateless: `int(now // 60) % 5 == 0`. Live behaviour is unchanged.
+**The board repo MUST be private.** Every publish, also in shadow and while paused, pushes task titles (cut to 60 characters) and lane names to it. The README header carries a one-line reminder. The code makes no network call to check the repo's visibility.
+
+In shadow the tick works on a snapshot of the queue and the board follows part A's inert rule. `tick_step(db, cfg, now, shadow=True, states=...)` renders from the tick's snapshot db (the real queue is never opened), with a **SHADOW** header, and commits and pushes to the board repo (per plan Task 12 step 3; paused ticks publish too, every 5th tick). No local state files are written (no `series.csv`, no `board-tick.json`); only `tick.log`. The every-5th-tick decision is stateless: `int(now // 60) % 5 == 0`. Live behaviour is unchanged.
 
 ### Pilot measures
 
