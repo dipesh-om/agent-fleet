@@ -213,14 +213,14 @@ class MemHog(W):
         self.assertNotIn("stop its stack", [a for a in rep["alerts"] if "mem_hog" in a][0])
 
     def test_growth_needs_three_samples(self):
-        sizes = [3000, 3300, 3600]
+        sizes = [3000, 3600, 4200]
         out = []
         for i, mib in enumerate(sizes):
             self.proc(300, "lane-a", mib)
-            out.append([a for a in self.go(0 if i == 0 else 3)["alerts"] if "mem_hog" in a])
+            out.append([a for a in self.go(0 if i == 0 else 10)["alerts"] if "mem_hog" in a])
         self.assertEqual(out[0], [])
         self.assertEqual(out[1], [])
-        self.assertEqual(len(out[2]), 1)           # 600 MiB in 6 minutes is 6 GiB per hour
+        self.assertEqual(len(out[2]), 1)           # 1.2 GiB in 20 minutes
 
     def test_slow_or_shrinking_growth_is_not_a_hog(self):
         for i, mib in enumerate([3000, 3001, 3002]):
