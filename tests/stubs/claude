@@ -4,6 +4,10 @@
 here="$(dirname "$0")"
 [ -d "$HOME" ] || exit 0
 mkdir -p "$HOME/.stub"
+# `claude agents --json`: print the canned list when a test put one at $HOME/.stub/agents.json
+if [ "$1" = agents ] && [ -f "$HOME/.stub/agents.json" ]; then
+  for a in "$@"; do [ "$a" = --json ] && { cat "$HOME/.stub/agents.json"; exit 0; }; done
+fi
 interactive=1
 for a in "$@"; do case "$a" in -p|--print|--version|auth) interactive=0;; esac; done
 python3 "$here/_reply.py" claude "$@"

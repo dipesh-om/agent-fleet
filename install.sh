@@ -27,6 +27,11 @@ for d in systemd launchd templates skills; do
   fi
 done
 
+if [ -d "$SRC/share/pool" ]; then
+  rm -rf "${SHARE:?}/pool"
+  cp -R "$SRC/share/pool" "$SHARE/pool"
+fi
+
 if [ -d "$SRC/skills" ]; then
   mkdir -p "$SKILLS_DIR"
   for s in "$SRC"/skills/*/; do
