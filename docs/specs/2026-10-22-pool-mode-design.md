@@ -1,6 +1,6 @@
 # Pool mode: lanes that pull their own work
 
-**Date:** 22 Oct 2026. **Status:** draft for the human's approval.
+**Date:** 22 Oct 2026. **Status:** approved by the human on 22 Oct 2026 (decisions in §8).
 **Approval:** 21–22 Oct: the human said yes to "a quick watchdog today plus a 2-lane pilot". The watchdog (FLEET-WD) is being built separately, and its logs are this pilot's baseline.
 
 ## 1. Problem
@@ -172,7 +172,8 @@ It stops hand-assigning pilot lanes.
 - **Plans without dependency lines can surface tasks too early.** Mitigation: the import report lists tasks with no dependencies for wb-watch to confirm before the pilot starts.
 - **Reviewer cost:** at most 3 Opus reviewers at once, and only for green PRs.
 
-## 8. Open questions for the human
+## 8. Decisions (the human, 22 Oct)
 
-1. Pilot lanes: ux-ds2 and ce-o7 (both often idle), or others?
-2. After the pilot, should the dispatcher merge on MERGE-OK plus green (excluding sensitive paths), or should wb-watch keep merging?
+1. The spec is approved.
+2. The pilot lanes are **ux-ds2** and **ce-o7**.
+3. **wb-watch keeps merging.** The dispatcher never merges, not even after the pilot, unless the human makes a new decision.
