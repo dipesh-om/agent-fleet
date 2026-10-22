@@ -17,8 +17,19 @@ def _links(task_id, p) -> bool:
     return "-" + tid + "-" in branch
 
 
-def _best(task_id, prs):
-    mine = [p for p in prs if _links(task_id, p) and p.get("state") in RANK]
+def _title_links(task_id, p) -> bool:
+    return (p.get("title") or "").lower().startswith(task_id.lower() + ":")
+
+
+def _best(task_id, prs, home_repo=None):
+    """The PR that carries a task. A PR in another repo than the task's own counts only while OPEN or CLOSED when
+    linked by title or branch, and as MERGED only when linked by the `<ID>:` title prefix: a branch name that
+    happens to contain the ID must never mark a task merged."""
+    def counts(p):
+        if p.get("state") not in RANK or not _links(task_id, p):
+            return False
+        return p["state"] != "MERGED" or p["_repo"] == home_repo or _title_links(task_id, p)
+    mine = [p for p in prs if counts(p)]
     if not mine:
         return None
     return min(mine, key=lambda p: (RANK[p["state"]], -int(p.get("number") or 0)))
@@ -32,28 +43,29 @@ def sync(db, repos, now) -> list:
                              "pr", "list", "-R", full, "--state", "all", "--limit", "300", "--json", FIELDS)
         if isinstance(prs, list):
             fetched[name] = [p for p in prs if isinstance(p, dict)]
-    all_prs = [p for prs in fetched.values() for p in prs]  # a PR may live in another pool repo
+    # a PR may live in another pool repo: remember which one (owner/name) with every PR
+    all_prs = [{**p, "_repo": repos[name]} for name, prs in fetched.items() for p in prs]
     events = []
     for t in db.execute("SELECT * FROM tasks WHERE state NOT IN ('blocked','dropped','merged') ORDER BY id").fetchall():
         if t["repo"] not in fetched:
             continue
-        p = _best(t["id"], all_prs)
+        p = _best(t["id"], all_prs, repos.get(t["repo"]))
         if p is None:
             continue
-        n, sha, state = p["number"], p.get("headRefOid"), t["state"]
+        n, sha, state, prr = p["number"], p.get("headRefOid"), t["state"], p["_repo"]
         new = None
         if p["state"] == "MERGED":
-            new = ("merged", {"pr": n})
+            new = ("merged", {"pr": n, "pr_repo": prr})
         elif p["state"] == "OPEN":
             if state == "changes":
                 if t["head_sha"] and sha and sha != t["head_sha"]:
-                    new = ("pr_open", {"pr": n, "head_sha": sha})
+                    new = ("pr_open", {"pr": n, "head_sha": sha, "pr_repo": prr})
             elif state != "pr_open":
-                new = ("pr_open", {"pr": n, "head_sha": sha})
-            elif (t["pr"], t["head_sha"]) != (n, sha):
-                queue.set_state(db, t["id"], "pr_open", pr=n, head_sha=sha, updated=now)  # new head, same state
+                new = ("pr_open", {"pr": n, "head_sha": sha, "pr_repo": prr})
+            elif (t["pr"], t["head_sha"], t["pr_repo"]) != (n, sha, prr):
+                queue.set_state(db, t["id"], "pr_open", pr=n, head_sha=sha, pr_repo=prr, updated=now)  # new head, same state
         elif state == "pr_open":  # CLOSED unmerged; a lane in claimed/changes is working and is never requeued under its feet
-            new = ("todo", {"pr": None, "head_sha": None, "owner": None, "lease_until": None, "note": "pr closed"})
+            new = ("todo", {"pr": None, "head_sha": None, "pr_repo": None, "owner": None, "lease_until": None, "note": "pr closed"})
         if new:
             queue.set_state(db, t["id"], new[0], updated=now, **new[1])
             queue.log_event(db, now, t["id"], t["owner"], "gh_sync", "%s -> %s (#%s)" % (state, new[0], n))

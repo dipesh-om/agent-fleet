@@ -1,7 +1,14 @@
 """fleet-pool tick: the non-LLM dispatcher. One pass every 60 s, eight steps, each in its own try/except.
 
-Modes: live (acts), shadow (everything runs; claims, sends, `gh pr comment` and reviewer starts become
-`would ...` log lines), dry (prints the plan, opens the queue read-only, writes nothing, takes no lock).
+Modes: live (acts); shadow (runs every step against an in-memory SNAPSHOT of queue.db, so ghsync, renewals,
+expiry and the like are simulated and logged; claims, sends, `gh pr comment` and reviewer starts are `would ...`
+lines; queue.db, reviews.json, tick-state.json, lanes.json and hooks.json are never written, only tick.log;
+pool.yaml `mode: shadow` also turns plain `tick` into a shadow run and makes the hooks do nothing); dry (prints
+the plan, opens the queue read-only, writes nothing, takes no lock).
+
+Leases: a claimed task expires only when its owner lane is positively down (or missing), or idle with no
+transcript growth. A busy lane (at a prompt, in a long build) and a lane whose state is unknown because
+`claude agents` failed are never expired, and their leases are not renewed that tick.
 
 Pause (marker pool_dir()/paused, written by `fleet-pool pause`): only ghsync, lane states and lease renewal run.
 No expiry (a paused fleet must not requeue claims), no pushes, no reviewers, no events, no deliveries.
@@ -78,6 +85,16 @@ def _gh_full(cfg, repo):
     return r.get("gh") if isinstance(r, dict) else None
 
 
+def pr_target(cfg, t):
+    """(repo key, owner/name) of the repo that holds the task's PR: its stored pr_repo, else the task's own.
+    None when no configured repo matches: the caller skips the review rather than guess another repo."""
+    full = t["pr_repo"] or _gh_full(cfg, t["repo"])
+    for name, r in (cfg.get("repos") or {}).items():
+        if isinstance(r, dict) and r.get("gh") == full:
+            return name, full
+    return None
+
+
 def checks_green(full, n) -> bool:
     data = github.gh_json(_home(), "pr", "checks", str(n), "-R", full, "--json", "state")
     return (isinstance(data, list) and bool(data) and all(isinstance(c, dict) and c.get("state") in GREEN
@@ -123,9 +140,11 @@ def post_comment(full, n, body) -> bool:
 
 class Tick:
     def __init__(self, now, mode):
+        self.cfg = config.load()
+        if mode == "live" and not config.is_live(self.cfg):
+            mode = "shadow"  # only an explicit `mode: live` in a readable pool.yaml acts
         self.now, self.mode = now, mode
         self.live, self.dry = mode == "live", mode == "dry"
-        self.cfg = config.load()
         self.pdir = os.path.join(paths.home(), "fleet", "pool")  # not pool_dir(): a dry run creates nothing
         self.db = None
         self.states = {}
@@ -222,8 +241,11 @@ class Tick:
 
     # -- steps
     def open(self):
-        if not self.dry:
+        if self.live:
             self.db = queue.open_db()
+            return
+        if self.mode == "shadow":
+            self.db = queue.snapshot(self._file("queue.db"))  # the real file is only read
             return
         p = self._file("queue.db")
         if os.path.exists(p):
@@ -239,27 +261,36 @@ class Tick:
             self.log("ghsync: " + e)
 
     def s2_lanes(self):
-        self.states = lanes.states(self.cfg, self.now, save=not self.dry) if self.dry else \
-            lanes.states(self.cfg, self.now)
+        self.states = lanes.states(self.cfg, self.now, **({} if self.live else {"save": False}))
+        if self.states and all(s.status == "unknown" for s in self.states.values()):
+            self.log("lane state unknown (`claude agents` failed): no lease renewal or expiry this tick")
         self.log("lanes: " + ", ".join("%s=%s" % (n, s.status) for n, s in sorted(self.states.items())))
 
     def s3_leases(self):
         if self.db is None:
             return
+        unknown = {n for n, st in self.states.items() if st.status == "unknown"}
         for t in self.db.execute("SELECT id, owner FROM tasks WHERE state='claimed'").fetchall():
             st = self.states.get(t["owner"])
-            if st is not None and st.status != "down" and st.transcript_grew_10m:
-                if self.live or self.mode == "shadow":
+            if st is not None and st.status not in ("down", "unknown") and st.transcript_grew_10m:
+                if not self.dry:
                     queue.renew(self.db, t["id"], self.now)
                 else:
                     self.log("dry: would renew lease of %s" % t["id"])
         if self.paused:
             return  # a paused fleet must not requeue claims
+        # only a lane that is down (or gone), or idle without transcript growth, can lose its claim
+        protect = {n for n, st in self.states.items()
+                   if st.status in ("busy", "unknown") or (st.status == "idle" and st.transcript_grew_10m)}
+        if unknown:
+            self.log("lease expiry skipped for lanes with unknown state: %s" % ", ".join(sorted(unknown)))
         if self.dry:
-            for t in self.db.execute("SELECT id FROM tasks WHERE state='claimed' AND lease_until < ?", (self.now,)):
-                self.log("dry: would expire lease of %s" % t["id"])
+            for t in self.db.execute("SELECT id, owner FROM tasks WHERE state='claimed' AND lease_until < ?",
+                                     (self.now,)):
+                if t["owner"] not in protect:
+                    self.log("dry: would expire lease of %s" % t["id"])
             return
-        for tid in queue.expire(self.db, self.now):
+        for tid in queue.expire(self.db, self.now, protect=protect):
             row = queue.get(self.db, tid)
             self.log("lease expired: %s -> %s" % (tid, row["state"]))
             queue.log_event(self.db, self.now, tid, None, "expire", row["state"])
@@ -270,6 +301,9 @@ class Tick:
         self.cap = read_cap(self.cfg, self.now)
         active = sum(1 for s in self.states.values() if s.status == "busy")
         self.log("cap: %d, active lanes: %d" % (self.cap, active))
+        if any(s.status == "unknown" for s in self.states.values()):
+            self.log("lane state unknown: treating the cap as reached (no pushes, no reviewers)")
+            active = max(active, self.cap)
         return active
 
     def _next_ready(self, repos):
@@ -299,10 +333,13 @@ class Tick:
                 self.log("%swould claim %s for %s and send card" % ("dry: " if self.dry else "", row["id"], name))
                 active += 1
                 continue
-            row = queue.claim(self.db, name, repos, self.now)
+            row, newly = queue.claim_ex(self.db, name, repos, self.now)
             if row is None:
                 continue
             active += 1
+            if not newly:  # the Stop hook claimed it a moment ago and already handed the lane its card
+                self.log("%s already holds %s (hook claim); no card sent" % (name, row["id"]))
+                continue
             text = hooks.card(row, self.cfg)
             queue.log_event(self.db, self.now, row["id"], name, "claim", "push fallback")
             self.log("claimed %s for %s (push fallback)" % (row["id"], name))
@@ -318,11 +355,12 @@ class Tick:
             except Exception as e:
                 ok, code = False, "error " + type(e).__name__
             self.log("card to %s: %s %s" % (name, ok, code))
-            if not ok:  # the lane never saw the card: give the task back without burning an attempt
-                self.db.execute("UPDATE tasks SET state='todo', owner=NULL, lease_until=NULL, updated=?"
-                                " WHERE id=? AND state='claimed'", (self.now, row["id"]))
-                queue.log_event(self.db, self.now, row["id"], name, "release", "card not delivered: %s" % code)
-                self.log("released claim of %s: card to %s not delivered (%s)" % (row["id"], name, code))
+            if not ok:  # the lane never saw the card: give back OUR claim without burning an attempt
+                cur = self.db.execute("UPDATE tasks SET state='todo', owner=NULL, lease_until=NULL, updated=?"
+                                      " WHERE id=? AND state='claimed' AND owner=?", (self.now, row["id"], name))
+                if cur.rowcount:
+                    queue.log_event(self.db, self.now, row["id"], name, "release", "card not delivered: %s" % code)
+                    self.log("released claim of %s: card to %s not delivered (%s)" % (row["id"], name, code))
 
     def s5b_retry_fixes(self, deliver):
         """A fixes message that failed is retried while the owner is idle and quiet."""
@@ -391,7 +429,7 @@ class Tick:
 
     def _finish(self, run_id, info, res):
         t = queue.get(self.db, info["task"])
-        full = _gh_full(self.cfg, info["repo"])
+        full = info.get("full") or _gh_full(self.cfg, info["repo"])
         n, tid, sha = info["pr"], info["task"], info["head_sha"]
         if not isinstance(res, dict):
             res = {"verdict": "ESCALATE", "findings": ["reviewer result was not an object"], "head_sha": sha}
@@ -468,7 +506,12 @@ class Tick:
                 self.log("review loop deadline reached; the rest waits for the next tick")
                 break
             key = "%s@%s" % (tid, sha)
-            full = _gh_full(self.cfg, t["repo"])
+            target = pr_target(self.cfg, t)
+            if target is None:
+                self.log("review skipped: #%s %s is in %s, which matches no configured repo"
+                         % (n, tid, t["pr_repo"] or t["repo"]))
+                continue
+            repo_key, full = target
             if key not in sens:
                 if not full or not checks_green(full, n):
                     continue
@@ -491,8 +534,9 @@ class Tick:
                 self.planned.add(tid)
                 self.log("%swould start review #%s %s at %s" % ("dry: " if self.dry else "", n, tid, sha[:8]))
                 continue
-            run_id = review.start(self.cfg, t["repo"], n, sha)
-            running[run_id] = {"task": tid, "pr": n, "repo": t["repo"], "head_sha": sha, "started": self.now}
+            run_id = review.start(self.cfg, repo_key, n, sha)
+            running[run_id] = {"task": tid, "pr": n, "repo": repo_key, "full": full, "head_sha": sha,
+                               "started": self.now}
             self._save("reviews.json", self.reviews)
             queue.log_event(self.db, self.now, tid, t["owner"], "review_start", run_id)
             self.log("started review %s" % run_id)
@@ -676,6 +720,8 @@ def main(mode="live") -> int:
     if mode == "dry":
         run(int(time.time()), "dry")
         return 0
+    if mode == "live" and not config.is_live(config.load()):
+        mode = "shadow"  # anything but an explicit `mode: live` (also a missing or broken pool.yaml) is shadow
     fd = os.open(os.path.join(queue.pool_dir(), "tick.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:

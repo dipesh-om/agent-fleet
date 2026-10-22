@@ -19,24 +19,27 @@ class LaneError(Exception):
 @dataclass
 class LaneState:
     name: str
-    status: str  # busy | idle | down
+    status: str  # busy | idle | down | unknown (`claude agents` failed: nothing is known about the lane)
     session_id: str = None
     cwd: str = None
     transcript_grew_10m: bool = False
     idle_s: int = 0
 
 
-def agents() -> dict:
-    """lane name (trailing -xx stripped) -> newest agent row of `claude agents --json`; {} when unavailable."""
+def agents():
+    """lane name (trailing -xx stripped) -> newest agent row of `claude agents --json`.
+    {} means claude answered with no sessions; None means it could not be asked (failure, timeout, bad JSON)."""
     try:
         r = subprocess.run([paths.claude_cmd(), "agents", "--json"], capture_output=True, text=True, timeout=30)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
+        return None
     if isinstance(rows, dict):
         rows = rows.get("agents") or []
+    if not isinstance(rows, list):
+        return None
     out = {}
-    for row in rows if isinstance(rows, list) else []:
+    for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("name"), str):
             continue
         name = SUFFIX_RE.sub("", row["name"])
@@ -80,9 +83,12 @@ def _save_sizes(d):
 
 
 def states(cfg, now, save=True) -> dict:
-    """LaneState for every configured lane. Missing from the agents JSON, or no window: down."""
+    """LaneState for every configured lane. Missing from the agents JSON, or no window: down.
+    When `claude agents` or tmux itself fails every lane is "unknown" (never down) and nothing is saved."""
     rows = agents()
-    act = _activity(cfg["tmux_session"]) or {}
+    act = _activity(cfg["tmux_session"]) if rows is not None else None
+    if rows is None or act is None:
+        return {lane: LaneState(lane, "unknown") for lane in cfg["lanes"]}
     prev = _load_sizes()
     cur, out = {}, {}
     for lane in cfg["lanes"]:
@@ -131,7 +137,10 @@ def register(cfg, lane) -> dict:
     _pid, panes, wid = matches[0]
     if panes != 1:
         raise LaneError(f"window {sess}:{window} has {panes} panes; pool needs a window with exactly one pane")
-    row = agents().get(window)
+    found = agents()
+    if found is None:
+        raise LaneError("`claude agents --json` failed; cannot adopt a lane now")
+    row = found.get(window)
     if not row or not row.get("sessionId") or not row.get("cwd"):
         raise LaneError(f"no session named {window} in `claude agents --json`")
     name = f"pool/{lane}"

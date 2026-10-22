@@ -1,17 +1,23 @@
 """Pool Stop and SessionStart hooks: claim the next task and hand the lane its card.
 
-Hooks never write to stdout except the JSON dict the CLI prints, and carry no pane text."""
+Hooks never write to stdout except the JSON dict the CLI prints, and carry no pane text.
+A hook never creates or migrates the queue and is bounded end to end (DB_WAIT_S per lock wait, HOOK_DEADLINE_S
+overall via SIGALRM in cli). With pool.yaml `mode: shadow` both hooks return nothing. A `changes` task whose lane
+worktree HEAD differs from the reviewed head_sha is not handed out again: the lane already pushed fixes."""
 import json
 import os
 import re
 import sqlite3
+import subprocess
 import time
 
 from .. import paths
 from . import config, queue
 
 CARD_MAX = 1500
-DB_WAIT_S = 3  # a hook must not hang a lane on a busy queue
+DB_WAIT_S = 2  # a hook must not hang a lane on a busy queue; the whole hook has HOOK_DEADLINE_S (cli: SIGALRM)
+HOOK_DEADLINE_S = 3
+GIT_WAIT_S = 2
 _DEFAULT_TEMPLATE = (
     "# Task $ID: $TITLE\n\nPlan: $PLAN_PATH ($HEADING)\nRepo: $REPO. Branch from origin/main.\n"
     "PR title must start with \"$ID: \". Rules: one PR per task; do not merge or approve; keep to the plan's scope.\n"
@@ -19,12 +25,16 @@ _DEFAULT_TEMPLATE = (
 
 
 def _template() -> str:
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "share", "pool", "card.md")
-    try:
-        with open(p) as f:
-            return f.read()
-    except OSError:
-        return _DEFAULT_TEMPLATE
+    """share/pool/card.md: PREFIX/share/agent-fleet/pool when installed, <repo>/share/pool in a checkout
+    (paths.share_dir() is the first or the repo root); the built-in text when neither is readable."""
+    root = paths.share_dir()
+    for p in (os.path.join(root, "pool", "card.md"), os.path.join(root, "share", "pool", "card.md")):
+        try:
+            with open(p) as f:
+                return f.read()
+        except OSError:
+            continue
+    return _DEFAULT_TEMPLATE
 
 
 def _clip(s, n):
@@ -161,19 +171,63 @@ def log_error(what, e) -> None:
         pass
 
 
+def _git(root, *args):
+    """(returncode, stdout) of `git -C root ...`, or None when git cannot run or times out (never an error)."""
+    try:
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=GIT_WAIT_S,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.returncode, r.stdout.strip()
+
+
+def _worktree_head(root):
+    """git HEAD of the lane worktree, or None when git cannot say (never an error)."""
+    r = _git(root, "rev-parse", "HEAD")
+    return r[1] if r and r[0] == 0 and r[1] else None
+
+
+def _fixes_pushed(root, reviewed):
+    """True when the lane has moved past the reviewed commit AND those commits are pushed: HEAD differs from
+    `reviewed`, the reviewed commit is an ancestor of HEAD (so it is the same line of work, not another branch),
+    and HEAD has no commits missing from its upstream. False on any doubt: no upstream, a git failure, a local
+    unpushed commit, another branch.
+
+    Limitation: this does not know that the pushed commits are on the PR's branch, only that they extend the
+    reviewed commit and are on whatever branch the worktree tracks. A rebase or force-push of the PR branch
+    (reviewed commit no longer an ancestor) also gives False; ghsync then moves the task on from the new PR head."""
+    head = _worktree_head(root)
+    if not head or head == reviewed:
+        return False
+    unpushed = _git(root, "rev-list", "--count", "@{u}..HEAD")
+    if not unpushed or unpushed[0] != 0 or unpushed[1] != "0":
+        return False  # no upstream, git failed, or the new commits are local only
+    anc = _git(root, "merge-base", "--is-ancestor", reviewed, head)
+    return bool(anc) and anc[0] == 0
+
+
 def stop_hook(payload, now):
+    started = time.monotonic()
     cfg = config.load()
     cwd = payload.get("cwd")
     lane, root = lane_root(cfg, cwd)
-    if lane is None or os.path.exists(os.path.join(queue.pool_dir(), "paused")):
+    if lane is None or not config.is_live(cfg) or os.path.exists(os.path.join(queue.pool_dir(), "paused")):
         return None
+    db = None
     try:
-        db = queue.open_db(timeout=DB_WAIT_S)
+        db = queue.open_current(timeout=DB_WAIT_S)  # no create, no migration, bounded waits
+        if db is None or time.monotonic() - started > HOOK_DEADLINE_S:
+            return None
         held = queue.held_by(db, lane)
         row = next((r for r in held if r["state"] == "changes"), None)
+        if row is not None and row["head_sha"]:
+            if root and _fixes_pushed(root, row["head_sha"]):
+                return None  # the lane already pushed new work after the review: let it stop, ghsync moves it on
         if row is None:
             if any(r["state"] == "claimed" for r in held):
                 return None  # still working (or asking a question); the idle timer covers silence
+            if time.monotonic() - started > HOOK_DEADLINE_S:
+                return None
             repos = (cfg["lanes"][lane] or {}).get("repos") or []
             row = queue.claim(db, lane, repos, now)  # same call as the push fallback: idempotent per lane
             if row is None:
@@ -182,6 +236,9 @@ def stop_hook(payload, now):
     except sqlite3.OperationalError as e:  # queue busy: let the lane stop rather than hang it
         log_error("hook stop db", e)
         return None
+    finally:
+        if db is not None:
+            db.close()
     if payload.get("stop_hook_active") and text == _last_card(lane):
         return None
     # the claim is committed: a failed side file must not lose the card
@@ -197,8 +254,9 @@ def session_start_hook(payload):
     if payload.get("source") not in ("compact", "clear", "resume"):
         return None
     cwd = payload.get("cwd")
-    _, root = lane_root(config.load(), cwd)
-    if not root:
+    cfg = config.load()
+    _, root = lane_root(cfg, cwd)
+    if not root or not config.is_live(cfg):
         return None
     try:
         with open(os.path.join(root, ".claude", "task-card.md")) as f:

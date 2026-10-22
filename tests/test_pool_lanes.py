@@ -104,3 +104,22 @@ class PoolLanesTest(FleetTestCase):
         self.agents(self.row(), self.row("wb-watch-3f", "idle", str(uuid.uuid4())))
         self.assertEqual(self.lanes.register(self.cfg, "coordinator")["name"], "pool/coordinator")
         self.assertEqual(self.sup.get("pool/coordinator")["tmux_target"], "pool:wb-watch")
+
+    def test_agents_failure_is_none_and_lane_state_unknown(self):
+        self.fleet.set_stub("claude", stdout="", code=1, when="agents")
+        self.window("ce-o7")
+        self.assertIsNone(self.lanes.agents())
+        out = self.lanes.states(self.cfg, int(time.time()))
+        self.assertEqual({s.status for s in out.values()}, {"unknown"})
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "fleet", "pool", "lanes.json")))
+
+    def test_tmux_failure_is_unknown_not_down(self):
+        self.agents(self.row("ce-o7-09", "busy"))  # agents answers, but the tmux session does not exist
+        out = self.lanes.states(self.cfg, int(time.time()))
+        self.assertEqual({s.status for s in out.values()}, {"unknown"})
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "fleet", "pool", "lanes.json")))
+
+    def test_empty_agent_list_is_not_a_failure(self):
+        self.agents()
+        self.assertEqual(self.lanes.agents(), {})
+

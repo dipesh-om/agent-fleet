@@ -93,3 +93,42 @@ class PoolQueueTest(FleetTestCase):
         self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["lease_until"], 3200)
         self.queue.log_event(self.db, 5, "CLEAN4-T1", "ux-ds2", "claim", "x")
         self.assertEqual(self.db.execute("SELECT kind FROM events").fetchone()["kind"], "claim")
+
+    def test_claim_ex_reports_whether_the_claim_is_new(self):
+        self.add(1)
+        self.add(2)
+        row, new = self.queue.claim_ex(self.db, "ux-ds2", ["wb"], 1000)
+        self.assertEqual((row["id"], new), ("CLEAN4-T1", True))
+        row, new = self.queue.claim_ex(self.db, "ux-ds2", ["wb"], 1010)
+        self.assertEqual((row["id"], new), ("CLEAN4-T1", False))
+        self.assertEqual(self.queue.claim(self.db, "ux-ds2", ["wb"], 1020)["id"], "CLEAN4-T1")
+        self.assertEqual(self.queue.claim_ex(self.db, "other", ["nope"], 1030), (None, False))
+
+    def test_expire_protect_skips_owners(self):
+        self.add(1)
+        self.add(2)
+        self.queue.claim(self.db, "a", ["wb"], 0)
+        self.queue.claim(self.db, "b", ["wb"], 0)
+        self.assertEqual(self.queue.expire(self.db, 3000, protect={"a"}), ["CLEAN4-T2"])
+        self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["state"], "claimed")
+
+    def test_pr_repo_column_is_added_idempotently(self):
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}
+        self.assertIn("pr_repo", cols)
+        self.queue.open_db(self.path)
+
+    def test_uri_paths_with_question_mark_and_hash(self):
+        d = os.path.join(self.fleet.home, "we?ird#home %41")
+        os.makedirs(d)
+        path = os.path.join(d, "queue.db")
+        db = self.queue.open_db(path)
+        self.queue.upsert_task(db, "T1", "p", "wb", "Task 1", "p.md", "### x", [])
+        db.close()
+        cur = self.queue.open_current(path)
+        self.assertIsNotNone(cur)
+        self.assertEqual(self.queue.get(cur, "T1")["id"], "T1")
+        cur.close()
+        snap = self.queue.snapshot(path)
+        self.assertEqual(self.queue.get(snap, "T1")["id"], "T1")
+        self.assertTrue(all(n.startswith("queue.db") for n in os.listdir(d)))  # nothing stray from a mis-parsed URI
+        self.assertFalse(os.path.exists(os.path.join(self.fleet.home, "we")))

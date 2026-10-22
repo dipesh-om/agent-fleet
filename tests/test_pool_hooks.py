@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import yaml
 
@@ -16,7 +17,7 @@ class PoolHooksTest(FleetTestCase):
         self.wt = os.path.join(self.fleet.home, "wt", "ce-o7")
         os.makedirs(self.wt)
         with open(os.path.join(queue.pool_dir(), "pool.yaml"), "w") as f:
-            yaml.safe_dump({"lanes": {"ce-o7": {"repos": ["wb"], "worktree": self.wt}}}, f)
+            yaml.safe_dump({"mode": "live", "lanes": {"ce-o7": {"repos": ["wb"], "worktree": self.wt}}}, f)
         self.db = queue.open_db()
 
     def add(self, n, repo="wb"):
@@ -256,3 +257,182 @@ class PoolHooksTest(FleetTestCase):
         self.assertIsNotNone(out)
         self.assertNotEqual(out["reason"], first["reason"])
         self.assertIn("CLEAN4-T2", out["reason"])
+
+    def git(self, *args, cwd=None):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t"}
+        return subprocess.run(["git", "-C", cwd or self.wt, *args], check=True, env=env, capture_output=True,
+                              text=True).stdout.strip()
+
+    def git_wt(self, upstream=True):
+        """A worktree with one commit, pushed to a bare origin as its upstream (unless upstream=False)."""
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        if upstream:
+            bare = os.path.join(self.fleet.home, "origin.git")
+            subprocess.run(["git", "init", "-q", "--bare", bare], check=True, capture_output=True)
+            self.git("remote", "add", "origin", bare)
+            self.git("push", "-q", "-u", "origin", "main")
+        return self.git("rev-parse", "HEAD")
+
+    def reviewed_changes(self, head):
+        self.add(1)
+        self.queue.claim(self.db, "ce-o7", ["wb"], 900)
+        self.queue.set_state(self.db, "CLEAN4-T1", "changes", note=json.dumps(["fix it"]), head_sha=head)
+
+    def test_changes_card_not_repeated_after_fixes_pushed(self):
+        head = self.git_wt()
+        self.reviewed_changes(head)
+        out = self.hooks.stop_hook(self.payload(), 1000)  # still at the reviewed head: findings
+        self.assertIn("fix it", out["reason"])
+        self.git("commit", "-q", "--allow-empty", "-m", "fix")
+        self.git("push", "-q")
+        self.assertIsNone(self.hooks.stop_hook(self.payload(), 1010))  # fixes are pushed: let it stop
+
+    def test_changes_card_still_given_when_new_commit_is_unpushed(self):
+        head = self.git_wt()
+        self.reviewed_changes(head)
+        self.git("commit", "-q", "--allow-empty", "-m", "local only")
+        self.assertIn("fix it", self.hooks.stop_hook(self.payload(), 1000)["reason"])
+
+    def test_changes_card_still_given_when_worktree_is_on_another_branch(self):
+        head = self.git_wt()
+        self.reviewed_changes(head)
+        self.git("checkout", "-q", "--orphan", "other")
+        self.git("commit", "-q", "--allow-empty", "-m", "unrelated")
+        self.git("push", "-q", "-u", "origin", "other")  # fully pushed, but not the reviewed branch
+        self.assertIn("fix it", self.hooks.stop_hook(self.payload(), 1000)["reason"])
+
+    def test_changes_card_still_given_without_an_upstream(self):
+        head = self.git_wt(upstream=False)
+        self.reviewed_changes(head)
+        self.git("commit", "-q", "--allow-empty", "-m", "more")
+        self.assertIn("fix it", self.hooks.stop_hook(self.payload(), 1000)["reason"])
+
+    def test_hook_returns_none_when_the_tick_claimed_first(self):
+        self.add(1)
+        self.add(2)
+        self.queue.claim(self.db, "ce-o7", ["wb"], 900)  # the push fallback got there first
+        self.assertIsNone(self.hooks.stop_hook(self.payload(), 1000))
+        self.assertEqual(self.queue.get(self.db, "CLEAN4-T2")["state"], "todo")
+        self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["state"], "claimed")
+
+    def _run_cli_hook(self, deadline, stop_hook, log_error=None):
+        import io
+        import signal
+        from unittest import mock
+        from fleetlib.pool import cli
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.SIG_DFL)
+        patches = [mock.patch.object(self.hooks, "HOOK_DEADLINE_S", deadline),
+                   mock.patch.object(self.hooks, "stop_hook", stop_hook),
+                   mock.patch.object(sys, "stdin", io.StringIO("{}"))]
+        if log_error is not None:
+            patches.append(mock.patch.object(self.hooks, "log_error", log_error))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        t = time.time()
+        rc = cli._hook("stop")
+        return rc, time.time() - t, signal.getitimer(signal.ITIMER_REAL)[0]
+
+    def test_cli_hook_alarm_interrupts_a_stuck_hook(self):
+        rc, took, pending = self._run_cli_hook(1, lambda p, n: time.sleep(10))
+        self.assertEqual(rc, 0)
+        self.assertLess(took, 4)
+        self.assertEqual(pending, 0)
+
+    def test_cli_hook_alarm_during_error_logging_cannot_escape(self):
+        import signal
+
+        def failing(p, n):
+            signal.setitimer(signal.ITIMER_REAL, 0.05)  # the deadline arrives just as the hook fails
+            raise ValueError("boom")
+
+        def slow_log(*a):
+            time.sleep(0.4)  # the except path is still busy when the alarm would fire
+        rc, took, pending = self._run_cli_hook(1, failing, slow_log)
+        self.assertEqual(rc, 0)
+        self.assertEqual(pending, 0)
+
+    def test_changes_card_without_git_still_given(self):
+        self.add(1)
+        self.queue.claim(self.db, "ce-o7", ["wb"], 900)
+        self.queue.set_state(self.db, "CLEAN4-T1", "changes", note=json.dumps(["fix it"]), head_sha="0" * 40)
+        self.assertIn("fix it", self.hooks.stop_hook(self.payload(), 1000)["reason"])
+
+    def test_shadow_mode_hooks_do_nothing(self):
+        self.add(1)
+        self.hooks.write_card(self.wt, "the card")
+        with open(os.path.join(self.queue.pool_dir(), "pool.yaml"), "w") as f:
+            yaml.safe_dump({"mode": "shadow", "lanes": {"ce-o7": {"repos": ["wb"], "worktree": self.wt}}}, f)
+        self.assertIsNone(self.hooks.stop_hook(self.payload(), 1000))
+        self.assertIsNone(self.hooks.session_start_hook({"source": "resume", "cwd": self.wt}))
+        self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["state"], "todo")
+
+    def test_hooks_do_nothing_unless_mode_is_exactly_live(self):
+        lanes = {"ce-o7": {"repos": ["wb"], "worktree": self.wt}}
+        cases = {"corrupt": "lanes: [unclosed\n", "not a mapping": "- a\n", "missing": None, "empty": "",
+                 "mode absent": yaml.safe_dump({"lanes": lanes})}
+        for label, mode in (("Shadow", "Shadow"), ("trailing space", "shadow "), ("dry", "dry"),
+                            ("list", ["live"]), ("int", 1), ("Live", "Live")):
+            cases["mode " + label] = yaml.safe_dump({"mode": mode, "lanes": lanes})
+        self.add(1)
+        self.hooks.write_card(self.wt, "the card")
+        p = os.path.join(self.queue.pool_dir(), "pool.yaml")
+        for label, text in cases.items():
+            with self.subTest(label):
+                if text is None:
+                    os.unlink(p)
+                else:
+                    with open(p, "w") as f:
+                        f.write(text)
+                self.assertIsNone(self.hooks.stop_hook(self.payload(), 1000))
+                self.assertIsNone(self.hooks.session_start_hook({"source": "resume", "cwd": self.wt}))
+                self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["state"], "todo")
+
+    def test_hook_returns_within_four_seconds_when_db_is_write_locked(self):
+        import sqlite3
+        import time
+        self.add(1)
+        other = sqlite3.connect(os.path.join(self.queue.pool_dir(), "queue.db"), isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        try:
+            t = time.time()
+            self.assertIsNone(self.hooks.stop_hook(self.payload(), 1000))
+            self.assertLess(time.time() - t, 4)
+        finally:
+            other.execute("ROLLBACK")
+            other.close()
+
+    def test_hook_does_not_migrate_when_schema_is_current(self):
+        from unittest import mock
+        self.add(1)
+        with mock.patch.object(self.queue, "ensure_schema", side_effect=AssertionError("migrated")):
+            out = self.hooks.stop_hook(self.payload(), 1000)
+        self.assertEqual(out["decision"], "block")
+
+    def test_hook_without_a_queue_creates_nothing(self):
+        os.unlink(os.path.join(self.queue.pool_dir(), "queue.db"))
+        self.assertIsNone(self.hooks.stop_hook(self.payload(), 1000))
+        self.assertFalse(os.path.exists(os.path.join(self.queue.pool_dir(), "queue.db")))
+
+    def test_card_template_found_in_installed_layout(self):
+        prefix = os.path.join(self.fleet.home, "pfx")
+        env = dict(self.fleet.env, PREFIX=prefix, SKILLS_DIR=os.path.join(self.fleet.home, "skills"))
+        env.pop("PYTHONPATH")
+        r = subprocess.run([os.path.join(REPO, "install.sh")], env=env, capture_output=True, text=True,
+                           cwd=self.fleet.home)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        card = os.path.join(prefix, "share", "agent-fleet", "pool", "card.md")
+        with open(card, "a") as f:
+            f.write("INSTALLED-MARK\n")
+        out = subprocess.run([sys.executable, "-c",
+                              "from fleetlib.pool import hooks; print('INSTALLED-MARK' in hooks._template())"],
+                             env=dict(env, PYTHONPATH=os.path.join(prefix, "lib", "agent-fleet")),
+                             capture_output=True, text=True, cwd="/")
+        self.assertEqual(out.stdout.strip(), "True", out.stderr)
+
+    def test_card_template_found_in_checkout(self):
+        with open(os.path.join(REPO, "share", "pool", "card.md")) as f:
+            self.assertEqual(self.hooks._template(), f.read())
+
