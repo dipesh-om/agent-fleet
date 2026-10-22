@@ -15,6 +15,74 @@
 
 **One deliberate difference from the spec (§4.3):** the dispatcher runs as `fleet-pool tick` on its own timer, not as a step inside `fleet-tick`. `fleet-tick` isn't enabled on wb-app, and enabling it would start the track-mode governor for the stale v3 `fleet.yaml`. `fleet-pool tick` copies fleet-tick's per-step try/except and logging pattern (`tick._step`, `tick.log`).
 
+## Overview: how the whole fleet flows
+
+**1. The whole system.** Who acts, what flows where, and where the human sits.
+
+```mermaid
+flowchart LR
+  H["Human"] -->|decisions| M["Mac session"]
+  M -->|inbox notes| G["Governor: wb-watch"]
+  M -->|3-hourly check| H
+  P["Plans: Task N headings"] -->|fleet-pool queue import| Q["Queue: SQLite"]
+  Q -->|Stop hook claims next task| PL["Pool lanes: ux-ds2, ce-o7"]
+  G -->|assigns with nudge-tracks| ML["Manual lanes: the other 14"]
+  PL --> PR["Pull requests"]
+  ML --> PR
+  PR --> CI["CI on box runners"]
+  CI --> RV["Reviewers: pool, read-only"]
+  CI --> G
+  RV -->|ready to merge, changes, escalate| G
+  G -->|merges| MAIN["main"]
+  MAIN -->|PR sync: merged unblocks deps| Q
+  WD["Watchdog: reasons every 3 min"] -->|lanes.json and alerts| G
+  WD --> FB["fleet-board: whole fleet"]
+  Q --> AB["agent-fleet board: pool only"]
+  FB --> H
+  AB --> H
+  G -->|needs-you items only| H
+  MAIN -->|release gate| PD["Prod Deployment"]
+  PD -->|part 1 at the terminal| H
+```
+
+**2. A lane's life, from task to merge.** Each box is also a reason code from Task 13.
+
+```mermaid
+stateDiagram-v2
+  [*] --> no_work
+  no_work --> working : claim by hook or push
+  working --> waiting_ci : PR opened
+  waiting_ci --> ci_failed : a check fails
+  ci_failed --> working : lane fixes
+  waiting_ci --> waiting_review : checks green
+  waiting_review --> working : review asks for changes
+  waiting_review --> ready_to_merge : MERGE-OK at head
+  ready_to_merge --> no_work : governor merges, next task
+  working --> permission_blocked : prompt or denial
+  permission_blocked --> working : human decides
+  working --> waiting_human : question logged
+  waiting_human --> working : human answers
+  working --> context_full : context nearly used
+  context_full --> working : handover then clear
+```
+
+**3. What happens when a lane is idle.** Automatic first, then the owner, then the human only for their two reasons.
+
+```mermaid
+flowchart TD
+  I["Lane idle or stuck"] --> C["Watchdog classifies: one reason code"]
+  C --> A["Automatic action from the table"]
+  A --> R{"Resolved before the escalation time"}
+  R -->|yes| OK["Back to working, minutes logged by reason"]
+  R -->|no| O{"Owner"}
+  O -->|governor| GP["wb-watch runs its playbook step for that code"]
+  O -->|human| NY["Needs-you list with the exact question and a recommendation"]
+  O -->|none| W["Waits: dependency, CI queue, cap or usage reset"]
+  GP --> OK
+  NY --> OK
+  W --> OK
+```
+
 ## Global Constraints
 
 - **Dependencies:** Python stdlib plus PyYAML only, as `README.md` says ("Python 3 (stdlib + PyYAML)"). No Beads, Dolt or new runtime.
@@ -454,6 +522,21 @@ The two boards never write to each other's repo. **This task doesn't modify flee
 | 11 | `capped` | busy lanes ≥ the cap in `cap.json` | none: resumes when the cap rises | none |
 | 12 | `no_work` | no PR, no claim, and no `todo` row owned by the lane | pool: claim the next ready task; manual: alert wb-watch with the top 3 ready tasks | wb-watch / 15 min |
 | 13 | `unknown` | none of the above | ask the lane one line, "What are you waiting on? Reply in one line." (pool via `deliver`; manual via wb-watch), and record the answer as the note | wb-watch / 30 min |
+
+**Governor playbook** (what wb-watch does when a reason escalates to it; added to its manual):
+
+| code | wb-watch does |
+|---|---|
+| `undelivered` | resend with `nudge-tracks` (it confirms delivery); if that fails twice, check the pane for a dialog and log `permission_blocked` |
+| `hung_subagent` | tell the lane: "stop the hung subagent (name) and carry on with your task" |
+| `context_full` | ask the lane for a handover note (task, branch, PR, next step); then `/clear` it (pool lanes get the card back from the SessionStart hook; manual lanes get the handover pasted) |
+| `ci_failed` | read the failing job's log; a known flake → rerun the failed job once; a real failure → send the lane the test names and the first error line |
+| `waiting_ci` (>60 min) | check the runners (`wb-ci-health`, `claude agents`); a stuck run → cancel and rerun; no runner online → alert the Mac session |
+| `waiting_review` | review it in the next parallel batch (one Opus review agent per PR, batches of 4–5), not serially |
+| `no_work` | assign the top ready task (the alert lists the top 3) to the lane with nudge-tracks; record it on the board |
+| `unknown` | ask the lane "What are you waiting on? Reply in one line." and record the answer as the lane's note; if the answer names a new cause, tell the Mac session so the table can grow |
+| `permission_blocked`, `waiting_human` | never decide; make sure needs-human.md has the exact command or question with options and a recommendation; the Mac session takes it to the human |
+| `waiting_dependency`, `capped`, `usage_limit` | nothing: these resolve themselves; only check that the blocker is real (the dependency PR is open, the cap is current) |
 
 **Rules:**
 - The watchdog still never types text into a manual lane (FLEET-WD rule). For manual lanes, its actions are Enter (#1) and alerts; wb-watch does the rest.
