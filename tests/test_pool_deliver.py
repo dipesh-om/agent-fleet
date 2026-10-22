@@ -70,7 +70,7 @@ class PoolDeliverTest(FleetTestCase):
                 self.assertEqual(len([l for l in f.read().splitlines() if "ce-o7" in l]), 1)  # overwritten, not appended
         self.assertEqual(os.stat(path).st_mode & 0o077, 0)
 
-    def test_failures_more_than_10_min_apart_do_not_alert(self):
+    def test_failures_spread_over_time_do_not_alert(self):
         with self.say((False, "busy", "")):
             self.deliver.send(self.db, "ce-o7", "a", 1000, "fixes")
             self.deliver.send(self.db, "ce-o7", "b", 1601, "fixes")
