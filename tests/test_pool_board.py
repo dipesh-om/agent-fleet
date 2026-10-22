@@ -11,6 +11,7 @@ from unittest import mock
 from tests.gitrepo import IDENT
 from tests.helpers import FleetTestCase
 
+SSH = "git" + "@github.com:x/agent-fleet-board.git"
 NOW = 1_792_000_000  # 2026-10-14, a fixed instant
 SECRET = "sk-FAKE-SECRET-0123456789abcdef"
 
@@ -89,6 +90,33 @@ class RenderTest(BoardBase):
         self.assertIn("x" * 57 + "...", text)
         self.assertNotIn("x" * 58, text)
 
+    def test_pilot_is_n_a_without_samples(self):
+        rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW)}
+        self.assertEqual(rows["idle-with-ready minutes per lane-day"][4], "n/a")
+        self.assertEqual(rows["deliveries without a result"][4], "n/a")
+        pilot = self.board.render(self.db, self.cfg, NOW).split("## Pilot")[1].split("## Chart")[0]
+        self.assertEqual([l.split("|")[-2].strip() for l in pilot.splitlines() if l.startswith("| ") and "measure" not in l],
+                         ["n/a", "n/a", "n/a", "n/a", "PASS"])  # only the zero interventions may read PASS
+
+    def test_pilot_day_uses_the_cfg_timezone(self):
+        self.cfg["timezone"] = "Pacific/Kiritimati"  # UTC+14: NOW is already the next local day
+        self.queue.log_event(self.db, NOW - 60, "", "ux-ds2", "lane_idle", "ready")
+        rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW, days=1)}
+        self.assertEqual(rows["idle-with-ready minutes per lane-day"][1], "0.5")
+
+    def test_render_uses_the_given_lane_states_and_never_asks_for_them(self):
+        from fleetlib.pool.lanes import LaneState
+        with mock.patch("fleetlib.pool.lanes.states", side_effect=AssertionError("claude agents called")):
+            text = self.board.render(self.db, self.cfg, NOW, states={"ce-o7": LaneState("ce-o7", "idle", idle_s=60)})
+        self.assertIn("| ce-o7 | idle |", text)
+
+    def test_markdown_in_titles_is_escaped(self):
+        self.add("T1", title="[click](http://evil) ![x](y)")
+        text = self.board.render(self.db, self.cfg, NOW)
+        row = next(l for l in text.splitlines() if l.startswith("| T1 |"))
+        self.assertNotIn("](", row.replace("\\]\\(", ""))
+        self.assertIn("\\[click\\]\\(", row)
+
     def test_mermaid_block_parses(self):
         import re
         for i in range(3):
@@ -121,6 +149,16 @@ class CsvTest(BoardBase):
         self.assertEqual(rows["T2"][1], 'a"b')
         self.assertEqual(self.board.csv_safe("-5 cmd"), "'-5 cmd")
         self.assertEqual(self.board.csv_safe(7), "7")
+
+    def test_csv_strips_leading_space_and_fullwidth_formula_chars(self):
+        for bad in ("  =1+1", "\u3000=1", "\uff1d1", "\uff0b1", "\uff0d1", "\uff20x", "\u00a0@x", "\t=1"):
+            self.assertTrue(self.board.csv_safe(bad).startswith("'"), repr(bad))
+        self.assertEqual(self.board.csv_safe("fine = ok"), "fine = ok")
+
+    def test_queue_csv_plan_is_a_basename(self):
+        self.queue.upsert_task(self.db, "T9", "/home/someone/plans/p9.md", "wb", "t", "/x", "h", [])
+        rows = {r[0]: r for r in csv.reader(io.StringIO(self.board.queue_csv(self.db)))}
+        self.assertEqual(rows["T9"][1], "p9.md")
 
     def test_series_appended_and_pruned(self):
         self.add("T1")
@@ -181,7 +219,7 @@ class PublishTest(BoardBase):
         self.assertFalse([a for c in calls for a in c if a.endswith("/fleet-board") or a.endswith("/fleet-board.git")])
 
     def test_refuses_fleet_board_and_other_repos(self):
-        for bad in ("dipesh-om/fleet-board", "https://github.com/dipesh-om/fleet-board.git", "git@github.com:dipesh-om/fleet-board.git",
+        for bad in ("dipesh-om/fleet-board", "https://github.com/dipesh-om/fleet-board.git", "git" + "@github.com:dipesh-om/fleet-board.git",
                     "/srv/fleet-board", "/srv/fleet-board.git/", "other/agent-fleet-board", "dipesh-om/agent-fleet", "", None,
                     "https://github.com/dipesh-om/fleet-board-agent-fleet-board2"):
             cfg = dict(self.cfg, board_repo=bad)
@@ -190,7 +228,7 @@ class PublishTest(BoardBase):
             self.assertTrue(res.startswith("push failed"), (bad, res))
             run.assert_not_called()
         self.assertEqual(self.board.check_repo("dipesh-om/agent-fleet-board"), "https://github.com/dipesh-om/agent-fleet-board.git")
-        self.assertEqual(self.board.check_repo("git@github.com:x/agent-fleet-board.git"), "git@github.com:x/agent-fleet-board.git")
+        self.assertEqual(self.board.check_repo(SSH), SSH)
 
     def test_refuses_a_clone_whose_origin_is_not_the_board(self):
         other = os.path.join(self.tmp, "fleet-board.git")
@@ -203,6 +241,124 @@ class PublishTest(BoardBase):
     def test_push_failure_is_reported_not_raised(self):
         self.cfg["board_repo"] = os.path.join(self.tmp, "missing", "agent-fleet-board.git")
         self.assertTrue(self.board.publish(self.cfg, NOW).startswith("push failed"))
+
+    def git_in_clone(self, *a):
+        return subprocess.run(["git", "-C", self.cfg["board_clone"], *a], capture_output=True, text=True, check=True)
+
+    def clone_first(self):
+        self.assertEqual(self.board.publish(self.cfg, NOW), "pushed")
+
+    def assert_refused(self, why):
+        other = os.path.join(self.tmp, "fleet-board.git")
+        before = subprocess.run(["git", "-C", other, "log"], capture_output=True, text=True).stdout
+        res = self.board.publish(self.cfg, NOW + 3600)
+        self.assertTrue(res.startswith("push failed"), (why, res))
+        self.assertEqual(subprocess.run(["git", "-C", other, "log"], capture_output=True, text=True).stdout, before, why)
+
+    def make_other(self):
+        other = os.path.join(self.tmp, "fleet-board.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", other], check=True)
+        return other
+
+    def test_clone_config_cannot_redirect_the_push(self):
+        self.clone_first()
+        other = self.make_other()
+        self.add("T2")  # so there is something new to publish
+        for why, edit in (
+                ("pushurl", ("config", "remote.origin.pushurl", other)),
+                ("second url", ("config", "--add", "remote.origin.url", other)),
+                ("insteadOf", ("config", "url." + other + ".insteadOf", self.origin))):
+            self.git_in_clone(*edit)
+            self.assert_refused(why)
+            if why == "insteadOf":
+                self.git_in_clone("config", "--unset", "url." + other + ".insteadOf")
+            subprocess.run(["git", "-C", self.cfg["board_clone"], "config", "--unset-all", "remote.origin.pushurl"])
+            subprocess.run(["git", "-C", self.cfg["board_clone"], "config", "--unset-all", "remote.origin.url"])
+            self.git_in_clone("config", "remote.origin.url", self.origin)
+
+    def test_git_env_vars_cannot_redirect_the_push(self):
+        self.clone_first()
+        other = self.make_other()
+        self.add("T2")
+        with mock.patch.dict(os.environ, {"GIT_DIR": other, "GIT_WORK_TREE": self.tmp,
+                                          "GIT_INDEX_FILE": os.path.join(self.tmp, "idx")}):
+            res = self.board.publish(self.cfg, NOW + 3600)
+        self.assertEqual(res, "pushed")  # the variables were ignored, not obeyed
+        self.assertEqual(subprocess.run(["git", "-C", other, "log"], capture_output=True, text=True).stdout, "")
+        self.assertEqual(len(self.log()), 2)
+
+    def test_symlink_to_fleet_board_is_refused(self):
+        other = self.make_other()
+        link = os.path.join(self.tmp, "agent-fleet-board")
+        os.symlink(other, link)
+        self.cfg["board_repo"] = link
+        res = self.board.publish(self.cfg, NOW)
+        self.assertTrue(res.startswith("push failed"), res)
+        self.assertEqual(subprocess.run(["git", "-C", other, "log"], capture_output=True, text=True).stdout, "")
+
+    def test_series_alone_does_not_make_a_commit_but_content_does(self):
+        self.board.append_series(self.db, NOW, self.cfg)
+        self.clone_first()
+        self.board.append_series(self.db, NOW + 60, self.cfg)  # same counts, one more sample
+        self.assertEqual(self.board.publish(self.cfg, NOW + 120), "unchanged")
+        self.assertEqual(len(self.log()), 1)
+        self.add("T2")
+        self.assertEqual(self.board.publish(self.cfg, NOW + 180), "pushed")
+
+    def test_unchanged_still_pushes_an_unpushed_local_commit(self):
+        self.clone_first()
+        with open(os.path.join(self.cfg["board_clone"], "stray.txt"), "w") as f:
+            f.write("x\n")
+        self.git_in_clone("add", "stray.txt")
+        self.git_in_clone("commit", "-q", "-m", "local only")
+        self.assertEqual(self.board.publish(self.cfg, NOW + 60), "pushed")
+        self.assertEqual(len(self.log()), 2)
+
+    def test_symlinked_files_in_the_clone_are_not_followed(self):
+        self.clone_first()
+        victim = os.path.join(self.tmp, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("keep\n")
+        readme = os.path.join(self.cfg["board_clone"], "README.md")
+        os.unlink(readme)
+        os.symlink(victim, readme)
+        self.git_in_clone("add", "README.md")
+        self.git_in_clone("commit", "-q", "-m", "evil symlink")
+        self.add("T2")
+        self.board.publish(self.cfg, NOW + 3600)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep\n")
+        self.assertFalse(os.path.islink(readme))
+
+    def test_publish_is_bounded_by_a_time_budget(self):
+        import time as _t
+        stub = os.path.join(self.tmp, "bin")
+        os.makedirs(stub)
+        with open(os.path.join(stub, "git"), "w") as f:
+            f.write("#!/bin/sh\nexec sleep 30\n")
+        os.chmod(os.path.join(stub, "git"), 0o755)
+        t0 = _t.time()
+        with mock.patch.dict(os.environ, {"PATH": stub + ":" + os.environ["PATH"]}), \
+                mock.patch.object(self.board, "GIT_TIMEOUT_S", 1), mock.patch.object(self.board, "BUDGET_S", 2):
+            res = self.board.publish(self.cfg, NOW)
+        self.assertTrue(res.startswith("push failed"), res)
+        self.assertLess(_t.time() - t0, 6)
+
+    def test_ssh_never_prompts_and_git_env_is_scrubbed(self):
+        seen = []
+        real = subprocess.run
+
+        def spy(argv, *a, **k):
+            seen.append(k.get("env") or {})
+            return real(argv, *a, **k)
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/nonexistent", "GIT_ASKPASS": "x"}), \
+                mock.patch("fleetlib.pool.board.subprocess.run", side_effect=spy):
+            self.board.publish(self.cfg, NOW)
+        self.assertTrue(seen)
+        for env in seen:
+            self.assertNotIn("GIT_DIR", env)
+            self.assertIn("BatchMode=yes", env["GIT_SSH_COMMAND"])
+            self.assertIn("ConnectTimeout=10", env["GIT_SSH_COMMAND"])
 
     def test_published_files_have_no_pane_text(self):
         self.add("T3", note=SECRET)
@@ -220,8 +376,42 @@ class TickContractTest(BoardBase):
             got = [self.board.maybe_publish(self.cfg, n, NOW) for n in range(1, 11)]
             self.assertEqual(got, [None] * 4 + ["pushed"] + [None] * 4 + ["pushed"])
             self.assertEqual(pub.call_count, 2)
-            self.board.maybe_publish(self.cfg, 5, NOW, shadow=True)
-            self.assertIs(pub.call_args[0][2] if len(pub.call_args[0]) > 2 else pub.call_args[1]["shadow"], True)
+            self.board.maybe_publish(self.cfg, 5, 1_791_999_900, shadow=True)  # a multiple of 300 s
+            self.assertIs(pub.call_args[1]["shadow"], True)
+
+    def test_shadow_decides_statelessly_from_the_clock(self):
+        with mock.patch.object(self.board, "publish", return_value="pushed") as pub:
+            got = [self.board.maybe_publish(self.cfg, None, 300 + 60 * i, shadow=True, db=self.db) for i in range(10)]
+        self.assertEqual(got, ["pushed"] + [None] * 4 + ["pushed"] + [None] * 4)
+
+    def test_shadow_publish_without_the_snapshot_db_is_refused_and_opens_no_queue(self):
+        with mock.patch.object(self.queue, "open_db", side_effect=AssertionError("opened the real queue")):
+            res = self.board.publish(self.cfg, NOW, shadow=True)
+        self.assertTrue(res.startswith("push failed"), res)
+
+    def test_shadow_tick_step_writes_no_local_state(self):
+        pd = self.queue.pool_dir()
+        with mock.patch.object(self.board, "publish", return_value="pushed") as pub:
+            self.board.tick_step(self.db, self.cfg, 300, shadow=True)
+        self.assertEqual(pub.call_args[1]["db"], self.db)
+        for f in ("series.csv", "board-tick.json", "board-backoff.json"):
+            self.assertFalse(os.path.exists(os.path.join(pd, f)), f)
+
+    def test_live_tick_step_passes_db_and_states(self):
+        for i in range(5):
+            with mock.patch.object(self.board, "publish", return_value="pushed") as pub:
+                self.board.tick_step(self.db, self.cfg, NOW + 60 * i, states={"x": 1})
+        self.assertEqual(pub.call_args[1]["db"], self.db)
+        self.assertEqual(pub.call_args[1]["states"], {"x": 1})
+        self.assertEqual(len(self.board.read_series()), 5)
+
+    def test_failed_publish_backs_off_for_five_minutes(self):
+        with mock.patch.object(self.board, "publish", return_value="push failed: net") as pub:
+            self.board.maybe_publish(self.cfg, 5, NOW)
+            self.assertIsNone(self.board.maybe_publish(self.cfg, 10, NOW + 60))  # inside the back-off
+            self.assertEqual(pub.call_count, 1)
+            self.board.maybe_publish(self.cfg, 15, NOW + 301)
+            self.assertEqual(pub.call_count, 2)
 
 
 class CliTest(BoardBase):
@@ -264,25 +454,28 @@ class ReadsTheTickTest(BoardBase):
 class TickWiringTest(BoardBase):
     def run_ticks(self, mode, n=10):
         from fleetlib.pool import tick
+        with open(os.path.join(self.queue.pool_dir(), "pool.yaml"), "w") as f:
+            json.dump({"mode": "live", "lanes": {}}, f)
+        base = (NOW // 300) * 300
         with mock.patch("fleetlib.pool.tick.ghsync.sync", return_value=[]), \
                 mock.patch("fleetlib.pool.tick.lanes.states", return_value={}), \
                 mock.patch.object(self.board, "publish", return_value="pushed") as pub, \
                 mock.patch("sys.stdout", io.StringIO()):
             for i in range(n):
-                tick.run(NOW + 60 * i, mode)
+                tick.run(base + 60 * i, mode)
         return pub
 
     def test_tick_calls_the_board_every_fifth_tick_and_samples_series(self):
         self.add("T1")
         pub = self.run_ticks("live")
         self.assertEqual(pub.call_count, 2)
-        self.assertFalse(pub.call_args[0][2:] and pub.call_args[0][2])  # not shadow
+        self.assertIs(pub.call_args[1]["shadow"], False)
         self.assertEqual(len(self.board.read_series()), 10)
 
     def test_shadow_ticks_publish_with_the_shadow_flag(self):
         pub = self.run_ticks("shadow")
         self.assertEqual(pub.call_count, 2)
-        self.assertIs(pub.call_args[0][2], True)
+        self.assertIs(pub.call_args[1]["shadow"], True)
 
     def test_dry_tick_does_not_touch_the_board(self):
         pub = self.run_ticks("dry", 5)

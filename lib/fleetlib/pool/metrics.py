@@ -10,6 +10,7 @@ Event kinds read here:
   queue_set, queue_dep, lane_add   a person ran `queue set`, `queue dep` or `lane add` (logged by cli.py)
 """
 import json
+import math
 import os
 import re
 from datetime import date, datetime, timedelta
@@ -47,20 +48,34 @@ def _bounds(day, cfg):
 
 
 def daily(db, day: str, cfg=None) -> dict:
+    """Numbers for one day in cfg["timezone"]. `deliveries_without_result`: deliveries that never got a final
+    result, i.e. a `pending` reservation or a failure (failed, undelivered, error ...) with no later `sent` for the
+    same lane and kind that day. `busy`/`down` are receipts (the lane or its window answered) and are counted
+    apart as `refused`; `rate_limited` is neither. Lanes with no owner are bucketed as "unowned"."""
     cfg = cfg if cfg is not None else config.load()
     lo, hi = _bounds(day, cfg)
     rows = db.execute("SELECT lane, kind, detail FROM events WHERE ts>=? AND ts<? AND kind IN"
-                      " ('lane_idle','stall_detected','deliver','gh_sync','queue_set','queue_dep','lane_add') ORDER BY rowid",
-                      (lo, hi)).fetchall()
-    out = {"day": day, "idle_with_ready_min": {}, "deliveries_without_result": 0,
-           "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0}
+                      " ('lane_idle','stall_detected','deliver','gh_sync','queue_set','queue_dep','lane_add')"
+                      " ORDER BY rowid", (lo, hi)).fetchall()
+    out = {"day": day, "idle_with_ready_min": {}, "deliveries_without_result": 0, "refused": 0, "deliveries": 0,
+           "idle_samples": 0, "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0}
+    unresolved = {}
     for r in rows:
-        kind, detail, lane = r["kind"], r["detail"] or "", r["lane"]
-        if kind == "lane_idle" and detail == "ready":
-            out["idle_with_ready_min"][lane] = out["idle_with_ready_min"].get(lane, 0) + TICK_MIN
+        kind, detail, lane = r["kind"], r["detail"] or "", r["lane"] or "unowned"
+        if kind == "lane_idle":
+            out["idle_samples"] += 1
+            if detail == "ready":
+                out["idle_with_ready_min"][lane] = out["idle_with_ready_min"].get(lane, 0) + TICK_MIN
         elif kind == "deliver":
-            if detail.rsplit(" ", 1)[-1] not in deliver.NOT_FAILURES:
-                out["deliveries_without_result"] += 1
+            out["deliveries"] += 1
+            dk, _, code = detail.rpartition(" ")
+            key = (lane, dk)
+            if code == "sent":
+                unresolved.pop(key, None)
+            elif code in ("busy", "down"):
+                out["refused"] += 1
+            elif code != "rate_limited":
+                unresolved[key] = unresolved.get(key, 0) + 1
         elif kind == "stall_detected":
             try:
                 m = int(detail)
@@ -71,6 +86,7 @@ def daily(db, day: str, cfg=None) -> dict:
             out["tasks_merged"][lane] = out["tasks_merged"].get(lane, 0) + 1
         elif kind in INTERVENTIONS:
             out["dispatch_interventions"] += 1
+    out["deliveries_without_result"] = sum(unresolved.values())
     return out
 
 
@@ -87,7 +103,8 @@ def write_daily(db, day: str, now: int, cfg=None) -> str:
 
 
 def _num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+    return v if ok else None
 
 
 def baseline(cfg, days, pilot) -> dict:
@@ -138,13 +155,16 @@ def table(db, cfg, days: int, end_day: str) -> str:
     idle = {l: sum(p["idle_with_ready_min"].get(l, 0) for p in per) for l in pilot}
     merged = {l: sum(p["tasks_merged"].get(l, 0) for p in per) for l in pilot}
     idle_mean, merged_mean = sum(idle.values()) / lane_days, sum(merged.values()) / lane_days
+    sampled = sum(p["idle_samples"] for p in per) > 0  # no lane_idle samples: the idle measure is unknown, not 0
     base = baseline(cfg, window, set(pilot))
     detect = [p["detect_minutes"] for p in per if p["detect_minutes"] is not None]
     rows = [
         ("measure", "pilot", "baseline", "change"),
-        ("idle_with_ready_min", _fmt(idle_mean), _fmt(base["idle"]), _change(idle_mean, base["idle"])),
+        ("idle_with_ready_min", _fmt(idle_mean) if sampled else "n/a", _fmt(base["idle"]),
+         _change(idle_mean, base["idle"]) if sampled else "n/a"),
         ("tasks_merged", _fmt(merged_mean), _fmt(base["merged"]), _change(merged_mean, base["merged"])),
         ("deliveries_without_result", str(sum(p["deliveries_without_result"] for p in per)), "-", "target 0"),
+        ("refused_deliveries", str(sum(p["refused"] for p in per)), "-", "busy/down: info only"),
         ("detect_minutes", str(max(detect)) if detect else "n/a", "-", "target <=10"),
         ("dispatch_interventions", str(sum(p["dispatch_interventions"] for p in per)), "-", "target 0/day"),
     ]

@@ -27,7 +27,9 @@ import sys
 import time
 import traceback
 
-from .. import github, paths
+from datetime import datetime
+
+from .. import clock, github, paths
 from . import board, config, ghsync, hooks, lanes, queue
 
 LOG_MAX = 1_000_000
@@ -312,6 +314,20 @@ class Tick:
                 return r
         return None
 
+    def s4b_samples(self, metrics):
+        """Pilot metric samples (live only; a shadow snapshot is discarded): one `lane_idle` per idle lane per tick,
+        `ready` when work for that lane was ready, so `metrics.daily` can count idle-with-ready minutes."""
+        if not self.live or self.db is None:
+            return
+        for name in self.cfg["lanes"]:
+            st = self.states.get(name)
+            if st is None or st.status != "idle":
+                continue
+            if any(r["state"] in ("claimed", "changes") for r in queue.held_by(self.db, name)):
+                continue  # it has its work; the lane is just between prompts
+            repos = (self.cfg["lanes"][name] or {}).get("repos") or []
+            metrics.record_idle(self.db, self.now, name, bool(queue.ready(self.db, repos)))
+
     def s5_push(self, deliver, active):
         if self.db is None:
             return
@@ -568,6 +584,7 @@ class Tick:
                     mins = (self.now - last) // 60
                     if mins >= QUIET_MIN and self.once("quiet:%s:%s" % (name, last)):
                         self.event("lane %s: busy but quiet %d min" % (name, mins), None, name)
+                        self._stall(name, mins)
                 elif st.status == "busy":
                     quiet[name] = self.now
                 else:
@@ -583,15 +600,22 @@ class Tick:
             pass
         metrics = _mod("metrics")
         if metrics is not None and self.live and self.db is not None:
-            day = time.strftime("%Y-%m-%d", time.localtime(self.now - 86400))
+            tz = clock.zone(self.cfg.get("timezone") or "UTC")  # the metrics' own days, not the box's local time
+            day = datetime.fromtimestamp(self.now - 86400, tz).strftime("%Y-%m-%d")
             p = os.path.join(queue.pool_dir(), "metrics", day + ".json")
             if not os.path.exists(p):
                 paths.private_dir(os.path.dirname(p))
-                data = metrics.daily(self.db, day)
+                data = metrics.daily(self.db, day, self.cfg)
                 tmp = "%s.%d.tmp" % (p, os.getpid())
                 with paths.open_private(tmp) as f:
                     json.dump(data, f)
                 os.replace(tmp, p)
+
+    def _stall(self, lane, minutes):
+        """Log a `stall_detected` sample (minutes from the stall's start to this event) when metrics is installed."""
+        metrics = _mod("metrics")
+        if metrics is not None and self.live and self.db is not None:
+            metrics.record_stall(self.db, self.now, lane, minutes)
 
     def _reasons(self, reasons):
         """Task 13: one reason per lane. Facts are what the pool knows without reading panes (never stored)."""
@@ -622,6 +646,8 @@ class Tick:
                         "since": since, "action": reason.action, "owner": reason.owner})
             if lim is not None and self.now >= since + lim * 60 and self.once("reason:%s:%s:%s" % (name, reason.code, since)):
                 self.event("lane %s: %s %s" % (name, reason.code, reason.detail), None, name)
+                if reason.code == "hung_subagent":
+                    self._stall(name, (self.now - since) // 60)
         self._save("lane-reasons.json", store if isinstance(store, dict) else {})
         self._save("lane-reasons-view.json", out)
 
@@ -629,7 +655,7 @@ class Tick:
         """Task 12: sample the ready/claimed series and publish the agent-fleet board on every 5th tick."""
         if self.dry or self.db is None:
             return
-        res = board.tick_step(self.db, self.cfg, self.now, shadow=not self.live)
+        res = board.tick_step(self.db, self.cfg, self.now, shadow=not self.live, states=self.states)
         if res is not None:
             self.log("board: " + res)
 
@@ -694,6 +720,7 @@ class Tick:
         active = self.step("4 cap", self.s4_cap)
         if active is None:
             active = 0
+        self.step("4b samples", self.s4b_samples, needs=("metrics",))
         self.step("5 push", lambda d: self.s5_push(d, active), needs=("deliver",))
         self.step("5b fixes retry", self.s5b_retry_fixes, needs=("deliver",))
         self.step("6a collect", self.s6_collect, needs=("review",))

@@ -3,14 +3,16 @@
 It never touches dipesh-om/fleet-board; any board_repo whose repository name is not exactly `agent-fleet-board` is
 refused, and so is a clone whose origin is not such a repo.
 
-Contract with the tick (tick.py calls `tick_step(db, cfg, now, shadow)`, which is the two functions below plus a
-persistent tick counter):
-  board.append_series(db, now, cfg=None)        once per tick: appends a ready/claimed sample to pool_dir()/series.csv
-  board.maybe_publish(cfg, tick_no, now, shadow=False)
-                                                once per tick, after the other steps: publishes on every 5th tick
-                                                (tick_no % 5 == 0) and returns None otherwise. The tick passes
-                                                shadow=True in shadow mode, so the README header says SHADOW.
-Both are safe to call from the tick's per-step try/except; publish itself never raises.
+Contract with the tick (tick.py calls `tick_step(db, cfg, now, shadow, states)` once per tick, after step 8):
+  board.append_series(db, now, cfg=None)        live only: appends a ready/claimed sample to pool_dir()/series.csv
+  board.maybe_publish(cfg, tick_no, now, shadow=False, db=None, states=None)
+                                                publishes on every 5th tick and returns None otherwise
+`db` is the tick's own connection (the in-memory snapshot in shadow mode) and `states` the tick's lane states; the
+board never opens the real queue in shadow mode and never calls `claude agents` when states are given.
+Shadow mode (fail closed): the board renders from the snapshot with a SHADOW header and publishes only to the
+board clone, but writes no local state (no series.csv, board-tick.json or board-backoff.json); the every-5th-tick
+decision is stateless, int(now // 60) % 5 == 0. Publishing is bounded (GIT_TIMEOUT_S per git call, BUDGET_S in
+all, ssh in batch mode) and a failed publish is not retried for 5 minutes (live). publish itself never raises.
 
 What it reads from the tick (all written by tick.py): events `review` (task, detail = verdict) for results,
 reviews.json "running" for running reviewers, lane-reasons-view.json for each lane's reason (never lanes.json,
@@ -27,9 +29,9 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from .. import paths
+from .. import clock, paths
 from . import config, lanes, metrics, queue, review
 
 OWNER_REPO = "dipesh-om/agent-fleet-board"
@@ -37,6 +39,9 @@ REPO_NAME = "agent-fleet-board"
 TITLE_MAX = 60
 SERIES_KEEP_S = 72 * 3600
 CHART_HOURS = 48
+GIT_TIMEOUT_S = 25
+BUDGET_S = 60
+BACKOFF_S = 300
 HEARTBEAT_S = 15 * 60  # republish at least this often so the README "Updated" time stays fresh
 CAP_FRESH_S = 600
 UPDATED_RE = re.compile(r"^Updated: .*$", re.M)
@@ -60,9 +65,10 @@ def _hm(ts):
 def _cell(v, limit=None):
     """Plain text safe inside a markdown table cell."""
     s = "" if v is None else re.sub(r"[\x00-\x1f\x7f]+", " ", str(v))
-    s = s.replace("|", "/").replace("`", "'").replace("<", "(").replace(">", ")").strip()
+    s = s.replace("|", "/").replace("`", "'").replace("<", "&lt;").replace(">", "&gt;").strip()
     if limit and len(s) > limit:
         s = s[:limit - 3] + "..."
+    s = re.sub(r"([\[\]!()\\])", r"\\\1", s)  # no links, images or escapes from plan text
     return s or "-"
 
 
@@ -75,7 +81,10 @@ def _table(head, rows):
 
 
 def _pr(v):
-    return "#%s" % v if v else "-"
+    return _cell("#%s" % v) if v else "-"
+
+
+FORMULA_START = ("=", "+", "-", "@", "\uff1d", "\uff0b", "\uff0d", "\uff20")
 
 
 def csv_safe(v):
@@ -87,7 +96,8 @@ def csv_safe(v):
     if isinstance(v, int):
         return str(v)
     s = str(v)
-    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else s
+    t = s.lstrip(" \t\r\n\u00a0\u3000\ufeff")
+    return "'" + s if t[:1] in FORMULA_START or s[:1] in "\t\r\n" else s
 
 
 def _csv(header, rows):
@@ -101,8 +111,13 @@ def _csv(header, rows):
 
 # ---------- series (chart data) ----------
 
+def _pdir():
+    """The pool dir for READING; unlike queue.pool_dir() it creates nothing (shadow mode writes no state)."""
+    return os.path.join(paths.home(), "fleet", "pool")
+
+
 def _series_path():
-    return os.path.join(queue.pool_dir(), "series.csv")
+    return os.path.join(_pdir(), "series.csv")
 
 
 def read_series():
@@ -135,6 +150,7 @@ def append_series(db, now, cfg=None):
     ready, claimed = _counts(db, cfg)
     row = (int(now), ready, claimed)
     rows = [r for r in read_series() if r[0] >= now - SERIES_KEEP_S and r[0] < now] + [row]
+    queue.pool_dir()  # live only: creates the private dir
     tmp = _series_path() + ".tmp"
     with paths.open_private(tmp) as f:
         f.write(_csv(("ts", "ready", "claimed"), rows))
@@ -187,7 +203,7 @@ def _recent_errors(now):
     """Count tick.log lines from the last hour that report a failed step or send (text itself is never published)."""
     n = 0
     try:
-        with open(os.path.join(queue.pool_dir(), "tick.log"), errors="replace") as f:
+        with open(os.path.join(_pdir(), "tick.log"), errors="replace") as f:
             for line in f.readlines()[-5000:]:
                 ts, _, msg = line.partition(" ")
                 try:
@@ -203,7 +219,7 @@ def _recent_errors(now):
 
 def _json(name, default):
     try:
-        with open(os.path.join(queue.pool_dir(), name)) as f:
+        with open(os.path.join(_pdir(), name)) as f:
             d = json.load(f)
         return d if isinstance(d, type(default)) else default
     except (OSError, ValueError):
@@ -212,11 +228,11 @@ def _json(name, default):
 
 def _dispatcher(db, cfg, now, shadow):
     try:
-        last = _hm(os.stat(os.path.join(queue.pool_dir(), "tick.log")).st_mtime) + " UTC"
+        last = _hm(os.stat(os.path.join(_pdir(), "tick.log")).st_mtime) + " UTC"
     except OSError:
         last = "never"
     errs = _recent_errors(now)
-    paused = os.path.exists(os.path.join(queue.pool_dir(), "paused"))
+    paused = os.path.exists(os.path.join(_pdir(), "paused"))
     cap, src = _cap(cfg, now)
     return ("## Dispatcher\n\n- Last tick: %s\n- Errors in the last hour: %d\n- State: %s\n- Load cap: %s (%s)\n- Mode: %s\n"
             % (last, errs, "PAUSED" if paused else "running", cap, src, "SHADOW" if shadow else "live"))
@@ -300,27 +316,31 @@ def _events(db):
 
 
 def pilot_measures(db, cfg, now, days=7):
-    """[(measure, pilot, baseline, target, mark)], mark PASS | MISS | n/a. Spec section 2."""
-    end = datetime.fromtimestamp(now, timezone.utc).date()
-    from datetime import timedelta
+    """[(measure, pilot, baseline, target, mark)], mark PASS | MISS | n/a. Spec section 2.
+    Days are cfg["timezone"] days, as in metrics. A measure with no samples is n/a, never PASS."""
+    tz = clock.zone((cfg or {}).get("timezone") or "UTC")
+    end = datetime.strptime(metrics.today(cfg, datetime.fromtimestamp(now, tz)), "%Y-%m-%d").date()
     window = [(end - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
     pilot = sorted(cfg.get("lanes") or {})
-    per = [metrics.daily(db, d, dict(cfg, timezone="UTC")) for d in window]
+    per = [metrics.daily(db, d, cfg) for d in window]
     lane_days = max(1, len(pilot) * len(window))
     idle = sum(sum(p["idle_with_ready_min"].values()) for p in per) / lane_days
     merged = sum(sum(p["tasks_merged"].values()) for p in per) / lane_days
     base = metrics.baseline(cfg, window, set(pilot))
+    sampled = sum(p["idle_samples"] for p in per) > 0
+    deliveries = sum(p["deliveries"] for p in per)
     undelivered = sum(p["deliveries_without_result"] for p in per)
     detect = [p["detect_minutes"] for p in per if p["detect_minutes"] is not None]
     interventions = sum(p["dispatch_interventions"] for p in per)
 
     def f(v):
         return "n/a" if v is None else "%.1f" % v
-    idle_mark = "n/a" if base["idle"] is None else ("PASS" if idle <= 0.2 * base["idle"] else "MISS")
+    idle_mark = "n/a" if not sampled or base["idle"] is None else ("PASS" if idle <= 0.2 * base["idle"] else "MISS")
     merged_mark = "n/a" if base["merged"] is None else ("PASS" if merged >= base["merged"] else "MISS")
     return [
-        ("idle-with-ready minutes per lane-day", f(idle), f(base["idle"]), "down 80% or more", idle_mark),
-        ("deliveries without a result", str(undelivered), "-", "0", "PASS" if undelivered == 0 else "MISS"),
+        ("idle-with-ready minutes per lane-day", f(idle) if sampled else "n/a", f(base["idle"]), "down 80% or more", idle_mark),
+        ("deliveries without a result", str(undelivered) if deliveries else "n/a", "-", "0",
+         "n/a" if not deliveries else ("PASS" if undelivered == 0 else "MISS")),
         ("minutes to detect a hung lane", str(max(detect)) if detect else "n/a", "-", "10 or less",
          "n/a" if not detect else ("PASS" if max(detect) <= 10 else "MISS")),
         ("tasks merged per lane-day", f(merged), f(base["merged"]), "not below baseline", merged_mark),
@@ -346,7 +366,8 @@ def render(db, cfg, now, shadow=False, states=None) -> str:
 
 
 def queue_csv(db) -> str:
-    rows = [(t["id"], t["plan"], t["repo"], t["state"], t["owner"], t["pr"], t["attempts"], _iso(t["updated"]) if t["updated"] else "")
+    rows = [(t["id"], os.path.basename(str(t["plan"] or "")), t["repo"], t["state"], t["owner"], t["pr"], t["attempts"],
+             _iso(t["updated"]) if t["updated"] else "")
             for t in db.execute("SELECT * FROM tasks ORDER BY id")]
     return _csv(("id", "plan", "repo", "state", "owner", "pr", "attempts", "updated"), rows)
 
@@ -360,6 +381,14 @@ def _name(spec):
     return re.split(r"[/:]", s)[-1]
 
 
+def _canon(spec):
+    """A local path is resolved through symlinks (a link named agent-fleet-board may point at fleet-board)."""
+    spec = spec.strip()
+    if "://" not in spec and not re.match(r"^[\w.-]+@[\w.-]+:", spec) and os.path.exists(spec):
+        return os.path.realpath(spec)
+    return spec
+
+
 def check_repo(spec) -> str:
     """Return the remote to use for `spec`, or raise BoardError. Only a repository named agent-fleet-board passes."""
     if not isinstance(spec, str) or not spec.strip():
@@ -369,118 +398,219 @@ def check_repo(spec) -> str:
         if spec != OWNER_REPO:
             raise BoardError("board_repo %s is not %s" % (spec, OWNER_REPO))
         return "https://github.com/%s.git" % OWNER_REPO
+    spec = _canon(spec)
     if _name(spec) != REPO_NAME:
         raise BoardError("board_repo %s is not named %s" % (spec, REPO_NAME))
     return spec
 
 
-def _git(clone, *args, check=True):
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-    argv = ["git", "-c", "user.name=fleet-pool", "-c", "user.email=fleet-pool@localhost",
-            "-c", "commit.gpgsign=false", *(["-C", clone] if clone else []), *args]
-    r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, env=env)
-    if check and r.returncode != 0:
-        raise BoardError("git %s: %s" % (args[0], (r.stderr or r.stdout).strip().splitlines()[-1:][0][:200]
-                                         if (r.stderr or r.stdout).strip() else "exit %d" % r.returncode))
-    return r
+class _Git:
+    """git with a scrubbed environment and a shared time budget; every call is bounded."""
+
+    def __init__(self, budget=None):
+        self.deadline = time.monotonic() + (BUDGET_S if budget is None else budget)
+
+    @staticmethod
+    def env():
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="true", GIT_CONFIG_NOSYSTEM="1",
+                   GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10")
+        return env
+
+    def __call__(self, clone, *args, check=True):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise BoardError("publish time budget used up")
+        argv = ["git", "-c", "user.name=fleet-pool", "-c", "user.email=fleet-pool@localhost",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never",
+                *(["-C", clone] if clone else []), *args]
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=min(GIT_TIMEOUT_S, left), env=self.env())
+        except subprocess.TimeoutExpired:
+            raise BoardError("git %s timed out" % args[0])
+        if check and r.returncode != 0:
+            text = (r.stderr or r.stdout).strip()
+            raise BoardError("git %s: %s" % (args[0], text.splitlines()[-1][:200] if text else "exit %d" % r.returncode))
+        return r
 
 
 def _read(path):
+    """File text, or None when missing or a symlink (never followed)."""
     try:
-        with open(path) as f:
-            return f.read()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
         return None
+    with os.fdopen(fd) as f:
+        return f.read()
 
 
-def _sync(remote, clone):
-    if not os.path.isdir(os.path.join(clone, ".git")):
+def _write(path, text):
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    except OSError as e:
+        raise BoardError("cannot write %s: %s" % (os.path.basename(path), e.__class__.__name__))
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def _same(a, b):
+    return _canon(a) == _canon(b)
+
+
+def _verify_origin(git, clone, remote):
+    """The clone may only ever talk to `remote`: one fetch url, one push url, no rewriting, nothing else."""
+    if not os.path.isdir(os.path.join(clone, ".git")) or os.path.islink(os.path.join(clone, ".git")):
+        raise BoardError("board_clone has no real .git directory")
+    fetch = _git_lines(git(clone, "remote", "get-url", "--all", "origin"))
+    push = _git_lines(git(clone, "remote", "get-url", "--push", "--all", "origin"))
+    eff = git(clone, "ls-remote", "--get-url", "origin").stdout.strip()
+    if len(fetch) != 1 or len(push) != 1:
+        raise BoardError("board_clone origin must have exactly one url and no pushurl")
+    for u in (fetch[0], push[0], eff):
+        if not _same(u, remote):
+            raise BoardError("board_clone origin %s is not board_repo" % u)
+    if _name(_canon(fetch[0])) != REPO_NAME:
+        raise BoardError("board_clone origin is not named %s" % REPO_NAME)
+    if git(clone, "ls-remote", "--get-url", remote).stdout.strip() != remote:
+        raise BoardError("a url rewrite rule applies to board_repo")
+
+
+def _git_lines(r):
+    return [l for l in r.stdout.splitlines() if l.strip()]
+
+
+def _sync(git, remote, clone):
+    """Clone or fetch, verify, fast-forward. Returns (branch, unpushed commits count)."""
+    if not os.path.lexists(os.path.join(clone, ".git")):
         if os.path.exists(clone) and os.listdir(clone):
             raise BoardError("board_clone %s exists and is not a git clone" % clone)
         os.makedirs(os.path.dirname(clone) or ".", exist_ok=True)
-        _git(None, "clone", "-q", remote, clone)
-    else:
-        url = _git(clone, "config", "--get", "remote.origin.url").stdout.strip()
-        if _name(url) != REPO_NAME:
-            raise BoardError("board_clone origin %s is not named %s" % (url, REPO_NAME))
-        _git(clone, "fetch", "-q", "origin")
-    cur = _git(clone, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip() or "main"
-    if _git(clone, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + cur, check=False).returncode == 0:
-        if _git(clone, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode != 0:
-            _git(clone, "checkout", "-q", "-B", cur, "origin/" + cur)
-        else:
-            _git(clone, "merge", "-q", "--ff-only", "origin/" + cur)
-    elif _git(clone, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode != 0:
-        _git(clone, "symbolic-ref", "HEAD", "refs/heads/" + cur)
-    return cur
+        git(None, "clone", "-q", remote, clone)
+    _verify_origin(git, clone, remote)
+    git(clone, "fetch", "-q", remote, "+refs/heads/*:refs/remotes/origin/*")
+    has_head = git(clone, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode == 0
+    cur = git(clone, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip() or "main"
+    tracked = git(clone, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + cur, check=False).returncode == 0
+    if tracked and not has_head:
+        git(clone, "checkout", "-q", "-B", cur, "origin/" + cur)
+    elif tracked:
+        git(clone, "merge", "-q", "--ff-only", "origin/" + cur)
+    elif not has_head:
+        git(clone, "symbolic-ref", "HEAD", "refs/heads/" + cur)
+    ahead = 0
+    if git(clone, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode == 0:
+        rng = "origin/%s..HEAD" % cur if tracked else "HEAD"
+        ahead = int(git(clone, "rev-list", "--count", rng).stdout.strip() or 0)
+    return cur, ahead
 
 
-def publish(cfg, now, shadow=False, db=None) -> str:
+_VOLATILE = re.compile(r"^(Updated: |- Last tick: ).*$", re.M)
+_NUMCELL = re.compile(r"(?<=\| )\d+(?= \|)")
+
+
+def _stable(text):
+    """README text without the lines and table numbers that move every minute, for the 'did it change' test."""
+    return "\n".join(_NUMCELL.sub("#", l) if l.startswith("|") else l for l in _VOLATILE.sub("", text).splitlines())
+
+
+def _age(readme, now):
+    m = re.search(r"^Updated: (\S+)$", readme or "", re.M)
+    try:
+        return now - datetime.strptime(m.group(1).rstrip("Z"), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except (AttributeError, ValueError):
+        return HEARTBEAT_S + 1
+
+
+def publish(cfg, now, shadow=False, db=None, states=None) -> str:
     """Write README.md, queue.csv and series.csv into board_clone and push one new commit (plain push, no force)
-    to board_repo. Returns 'pushed', 'unchanged' or 'push failed: <why>'. Never raises."""
+    to board_repo. Returns 'pushed', 'unchanged' or 'push failed: <why>'. Never raises.
+
+    `db` is the tick's connection. Shadow mode requires it (the snapshot) and never opens the real queue; live
+    without it opens and closes the queue. A new commit is made only when README/queue.csv content changed
+    (ignoring the Updated line and per-minute numbers) or the README is 15 minutes old; series.csv rides along."""
+    opened = None
     try:
         remote = check_repo(cfg.get("board_repo"))
         clone = config._expand(cfg.get("board_clone") or "")
         if not clone:
             raise BoardError("board_clone is not set")
-        db = db or queue.open_db()
-        files = {"README.md": render(db, cfg, now, shadow), "queue.csv": queue_csv(db),
-                 "series.csv": _read(_series_path()) or _csv(("ts", "ready", "claimed"), [])}
-        branch = _sync(remote, clone)
-        fresh = False
-        for name, text in files.items():
-            old = _read(os.path.join(clone, name))
-            if old is None:
-                fresh = True
-            elif name == "README.md":
-                if UPDATED_RE.sub("", old) != UPDATED_RE.sub("", text):
-                    fresh = True
-                else:
-                    m = re.search(r"^Updated: (\S+)Z?$", old, re.M)
-                    try:
-                        age = now - datetime.strptime(m.group(1).rstrip("Z"), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
-                    except (AttributeError, ValueError):
-                        age = HEARTBEAT_S + 1
-                    fresh = fresh or age >= HEARTBEAT_S
-            elif old != text:
-                fresh = True
-        if not fresh:
+        clone = os.path.abspath(clone)
+        if db is None:
+            if shadow:
+                raise BoardError("shadow mode needs the tick's snapshot db")
+            db = opened = queue.open_db()
+        git = _Git()
+        readme, qcsv = render(db, cfg, now, shadow, states), queue_csv(db)
+        series = _read(_series_path()) or _csv(("ts", "ready", "claimed"), [])
+        branch, ahead = _sync(git, remote, clone)
+        old_readme, old_q = _read(os.path.join(clone, "README.md")), _read(os.path.join(clone, "queue.csv"))
+        changed = (old_readme is None or old_q is None or _stable(old_readme) != _stable(readme) or old_q != qcsv
+                   or _age(old_readme, now) >= HEARTBEAT_S
+                   or _read(os.path.join(clone, "series.csv")) is None)
+        if changed:
+            for name, text in (("README.md", readme), ("queue.csv", qcsv), ("series.csv", series)):
+                _write(os.path.join(clone, name), text)
+            git(clone, "add", "--", "README.md", "queue.csv", "series.csv")
+            if git(clone, "diff", "--cached", "--quiet", check=False).returncode != 0:
+                git(clone, "commit", "-q", "-m", "board: %s%s" % (_iso(now), " (shadow)" if shadow else ""))
+                ahead += 1
+        if not ahead:
             return "unchanged"
-        for name, text in files.items():
-            with open(os.path.join(clone, name), "w") as f:
-                f.write(text)
-        _git(clone, "add", "--", *files)
-        if not _git(clone, "status", "--porcelain").stdout.strip():
-            return "unchanged"
-        _git(clone, "commit", "-q", "-m", "board: %s%s" % (_iso(now), " (shadow)" if shadow else ""))
-        _git(clone, "push", "-q", "origin", "HEAD:refs/heads/" + branch)
+        git(clone, "push", "-q", remote, "HEAD:refs/heads/" + branch)
         return "pushed"
     except BoardError as e:
         return "push failed: %s" % e
     except Exception as e:  # never break the tick
         return "push failed: %s" % e.__class__.__name__
+    finally:
+        if opened is not None:
+            opened.close()
+
+
+def _state_write(name, data):
+    p = os.path.join(queue.pool_dir(), name)
+    tmp = p + ".tmp"
+    with paths.open_private(tmp) as f:
+        json.dump(data, f)
+    os.replace(tmp, p)
 
 
 def next_tick_no() -> int:
-    """Count board steps in pool_dir()/board-tick.json (kept in shadow mode too, unlike tick-state.json)."""
-    p = os.path.join(queue.pool_dir(), "board-tick.json")
+    """Count board steps in pool_dir()/board-tick.json (live only)."""
     n = _json("board-tick.json", {}).get("n")
     n = (n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0) + 1
-    tmp = p + ".tmp"
-    with paths.open_private(tmp) as f:
-        json.dump({"n": n}, f)
-    os.replace(tmp, p)
+    _state_write("board-tick.json", {"n": n})
     return n
 
 
-def tick_step(db, cfg, now, shadow=False):
-    """What tick.py calls once per tick (live and shadow): sample the series, count the tick, publish every 5th."""
-    append_series(db, now, cfg)
-    return maybe_publish(cfg, next_tick_no(), now, shadow)
-
-
-def maybe_publish(cfg, tick_no, now, shadow=False):
-    """Tick step: publish on every 5th tick; None on the others."""
-    if int(tick_no) % 5 != 0:
+def maybe_publish(cfg, tick_no, now, shadow=False, db=None, states=None):
+    """Tick step: publish on every 5th tick; None on the others, and None inside a 5-minute back-off after a
+    failed publish. Shadow mode decides from the clock (no counter, no back-off file)."""
+    due = (int(now // 60) % 5 == 0) if shadow else (int(tick_no) % 5 == 0)
+    if not due:
         return None
-    return publish(cfg, now, shadow)
+    if not shadow:
+        until = _json("board-backoff.json", {}).get("until")
+        if isinstance(until, (int, float)) and not isinstance(until, bool) and now < until:
+            return None
+    res = publish(cfg, now, shadow=shadow, db=db, states=states)
+    if not shadow:
+        try:
+            if res.startswith("push failed"):
+                _state_write("board-backoff.json", {"until": int(now) + BACKOFF_S})
+            else:
+                os.unlink(os.path.join(_pdir(), "board-backoff.json"))
+        except OSError:
+            pass
+    return res
+
+
+def tick_step(db, cfg, now, shadow=False, states=None):
+    """What tick.py calls once per tick: live samples the series and counts ticks; shadow writes nothing local."""
+    if not shadow:
+        append_series(db, now, cfg)
+        return maybe_publish(cfg, next_tick_no(), now, False, db=db, states=states)
+    return maybe_publish(cfg, None, now, True, db=db, states=states)

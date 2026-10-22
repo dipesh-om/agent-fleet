@@ -68,7 +68,13 @@ class FakeMetrics(types.ModuleType):
         super().__init__("fleetlib.pool.metrics")
         self.days, self.fail = [], fail
 
-    def daily(self, db, day):
+    def record_idle(self, *a):
+        pass
+
+    def record_stall(self, *a):
+        pass
+
+    def daily(self, db, day, cfg=None):
         self.days.append(day)
         if self.fail:
             raise RuntimeError("metrics boom")
@@ -614,6 +620,62 @@ class PoolTickTest(FleetTestCase):
         self.run_tick(now=NOW + 60, **{"fleetlib.pool.metrics": fake})
         self.assertEqual(fake.days, [day])
         self.assertEqual([x for x in os.listdir(os.path.dirname(p)) if x.endswith(".tmp")], [])
+
+    # -- FLEET-POOL PR B: pilot samples and the board
+    def real_metrics(self):
+        from fleetlib.pool import metrics
+        return {"fleetlib.pool.metrics": metrics}
+
+    def kinds(self, kind):
+        return [tuple(r) for r in self.db.execute("SELECT lane, detail FROM events WHERE kind=? ORDER BY rowid", (kind,))]
+
+    def test_idle_lanes_are_sampled_each_tick(self):
+        self.lane("a", "idle", 30)   # idle, work ready (T1 for repo wb)
+        self.lane("b", "busy", 0, grew=True)
+        self.add(1)
+        self.run_tick(**self.real_metrics())
+        self.assertEqual(self.kinds("lane_idle"), [("a", "ready")])
+        self.queue.set_state(self.db, "T1", "merged")
+        self.run_tick(now=NOW + 60, **self.real_metrics())
+        self.assertEqual(self.kinds("lane_idle"), [("a", "ready"), ("a", "none")])
+
+    def test_shadow_samples_nothing_in_the_real_queue(self):
+        self.lane("a", "idle", 30)
+        self.add(1)
+        self.run_tick("shadow", **self.real_metrics())
+        self.assertEqual(self.kinds("lane_idle"), [])
+
+    def test_stall_is_recorded_when_the_quiet_event_fires(self):
+        self.lane("a", "busy", 0, grew=False)
+        for m in (0, 15, 25):
+            self.run_tick(now=NOW + m * 60, **self.real_metrics())
+        self.assertEqual(self.kinds("stall_detected"), [("a", "25")])
+
+    def test_yesterday_uses_the_configured_timezone(self):
+        import datetime
+        import yaml
+        p = os.path.join(self.queue.pool_dir(), "pool.yaml")
+        with open(p) as f:
+            data = json.load(f)
+        data["timezone"] = "Pacific/Kiritimati"  # UTC+14
+        with open(p, "w") as f:
+            json.dump(data, f)
+        now = int(datetime.datetime(2026, 10, 20, 12, 0, tzinfo=datetime.timezone.utc).timestamp())
+        fake = FakeMetrics()
+        self.lane("a")
+        self.run_tick(now=now, **{"fleetlib.pool.metrics": fake})
+        self.assertEqual(fake.days, ["2026-10-20"])  # it is already the 21st there
+
+    def test_board_runs_in_live_and_not_in_shadow_state_files(self):
+        self.lane("a")
+        self.run_tick()
+        pd = self.queue.pool_dir()
+        self.assertTrue(os.path.exists(os.path.join(pd, "series.csv")))
+        os.unlink(os.path.join(pd, "series.csv"))
+        os.unlink(os.path.join(pd, "board-tick.json"))
+        self.run_tick("shadow")
+        for f in ("series.csv", "board-tick.json"):
+            self.assertFalse(os.path.exists(os.path.join(pd, f)), f)
 
     # -- round 3
     def test_deliver_failure_keeps_a_claim_the_hook_made_earlier(self):

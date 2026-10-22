@@ -52,8 +52,8 @@ def _review_dir():
     return paths.private_dir(os.path.join(queue.pool_dir(), "review"))
 
 
-def _git(args, **kw):
-    return subprocess.run(["git", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, **kw)
+def _git(args, timeout=120, **kw):
+    return subprocess.run(["git", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, **kw)
 
 
 def _env():
@@ -170,19 +170,32 @@ def start(cfg, repo_key, pr, head_sha) -> str:
         shutil.rmtree(wt, ignore_errors=True)
         raise ReviewError("cannot start claude: %s" % e.__class__.__name__)
     fo.close()
-    with paths.open_private(meta, "w") as f:
-        json.dump({"repo": repo_key, "pr": pr, "head_sha": head_sha, "full_sha": full, "dir": wt,
-                   "pid": proc.pid, "start": _proc_start(proc.pid)}, f)
+    try:
+        with paths.open_private(meta, "w") as f:
+            json.dump({"repo": repo_key, "pr": pr, "head_sha": head_sha, "full_sha": full, "dir": wt,
+                       "pid": proc.pid, "start": _proc_start(proc.pid)}, f)
+    except BaseException as e:  # never leave a reviewer running that nothing records
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        shutil.rmtree(wt, ignore_errors=True)
+        raise ReviewError("cannot record the review run: %s" % e.__class__.__name__)
     return run_id
 
 
 def _prepare(src, wt, head_sha):
     """Check `head_sha` out detached in the clone; fetch it into the source repo first when it is missing."""
     if _git(["-C", wt, "cat-file", "-e", head_sha + "^{commit}"]).returncode != 0:
-        _git(["-C", src, "fetch", "-q", "origin", head_sha])
-    # the source's remote-tracking main, so `git diff origin/main...HEAD` works in the clone
-    _git(["-C", wt, "fetch", "-q", src, "+refs/remotes/origin/*:refs/remotes/origin/*"])
+        try:
+            _git(["-C", src, "fetch", "-q", "origin", head_sha], timeout=30)
+        except subprocess.TimeoutExpired:
+            raise ReviewError("timed out fetching " + head_sha[:8])
+    # drop the remote first (this also deletes refs/remotes/origin/*), then copy the source's remote-tracking
+    # refs in by explicit refspec, so `git diff origin/main...HEAD` works in the clone and nothing can be fetched
     _git(["-C", wt, "remote", "remove", "origin"])
+    _git(["-C", wt, "fetch", "-q", src, "+refs/remotes/origin/*:refs/remotes/origin/*"])
     if _git(["-C", wt, "checkout", "-q", "--detach", head_sha]).returncode != 0:
         raise ReviewError("cannot check out " + head_sha[:8])
 

@@ -24,6 +24,7 @@ class PoolMetricsTest(FleetTestCase):
         self.cfg = config.load()
         self.cfg["baseline_file"] = self.baseline
         self.cfg["timezone"] = "UTC"
+        self.cfg["lanes"] = {"ce-o7": {"repos": ["workflow-builder"]}, "ux-ds2": {"repos": ["workflow-builder"]}}
         p = mock.patch.object(config, "load", return_value=self.cfg)
         p.start()
         self.addCleanup(p.stop)
@@ -40,12 +41,46 @@ class PoolMetricsTest(FleetTestCase):
         d = self.metrics.daily(self.db, DAY, self.cfg)
         self.assertEqual(d["idle_with_ready_min"], {"ce-o7": 5, "ux-ds2": 1})
 
-    def test_deliveries_without_result_counts_codes(self):
+    def test_deliveries_without_result_means_no_final_result(self):
         for i, detail in enumerate(["card sent", "card rate_limited", "fixes busy", "fixes down",
                                     "coordinator undelivered", "coordinator failed", "card sent"]):
             self.ev(D0 + 10 + i, "ce-o7", "deliver", detail)
         self.ev(D0 + 50, "ce-o7", "gh_sync", "x -> y busy")  # not a delivery
-        self.assertEqual(self.metrics.daily(self.db, DAY, self.cfg)["deliveries_without_result"], 4)
+        d = self.metrics.daily(self.db, DAY, self.cfg)
+        self.assertEqual(d["deliveries_without_result"], 2)  # the two coordinator failures, never followed by sent
+        self.assertEqual(d["refused"], 2)  # busy and down are receipts, reported apart
+        self.assertEqual(d["deliveries"], 7)
+
+    def test_a_later_sent_for_the_same_lane_and_kind_resolves_a_failure(self):
+        self.ev(D0 + 1, "ce-o7", "deliver", "fixes failed")
+        self.ev(D0 + 2, "ce-o7", "deliver", "fixes sent")
+        self.ev(D0 + 3, "ux-ds2", "deliver", "card pending")  # a reservation left forever
+        self.ev(D0 + 4, "ce-o7", "deliver", "card error")
+        self.ev(D0 + 5, "ux-ds2", "deliver", "fixes sent")  # another kind: does not resolve the card
+        self.assertEqual(self.metrics.daily(self.db, DAY, self.cfg)["deliveries_without_result"], 2)
+
+    def test_unowned_merge_does_not_break_write_daily(self):
+        self.ev(D0 + 5, None, "gh_sync", "pr_open -> merged (#4)", "C-T1")
+        self.ev(D0 + 6, "ce-o7", "gh_sync", "pr_open -> merged (#5)", "C-T2")
+        d = self.metrics.daily(self.db, DAY, self.cfg)
+        self.assertEqual(d["tasks_merged"], {"unowned": 1, "ce-o7": 1})
+        path = self.metrics.write_daily(self.db, DAY, D0 + 100, self.cfg)
+        with open(path) as f:
+            self.assertEqual(json.load(f)["tasks_merged"], {"unowned": 1, "ce-o7": 1})
+
+    def test_no_samples_is_n_a_not_zero(self):
+        def idle_row():
+            t = self.metrics.table(self.db, self.cfg, 1, DAY)
+            return next(l.split() for l in t.splitlines() if l.startswith("idle_with_ready_min"))
+        self.assertEqual(idle_row()[1], "n/a")
+        self.metrics.record_idle(self.db, D0 + 1, "ce-o7", False)  # a sample exists, none with work ready
+        self.assertEqual(idle_row()[1], "0.0")
+
+    def test_baseline_rejects_nan_and_negative(self):
+        with open(self.baseline, "w") as f:
+            f.write('{"%s": {"x": {"idle_with_work": NaN, "tasks_merged": -3}, "y": {"idle_with_work": 10, "tasks_merged": 2}}}' % DAY)
+        b = self.metrics.baseline(self.cfg, [DAY], {"ce-o7"})
+        self.assertEqual(b, {"idle": 10.0, "merged": 2.0})
 
     def test_tasks_merged_and_detect_minutes(self):
         self.ev(D0 + 5, "ce-o7", "gh_sync", "pr_open -> merged (#4)", "C-T1")
@@ -78,7 +113,8 @@ class PoolMetricsTest(FleetTestCase):
     def test_empty_db(self):
         d = self.metrics.daily(self.db, DAY, self.cfg)
         self.assertEqual(d, {"day": DAY, "idle_with_ready_min": {}, "deliveries_without_result": 0,
-                             "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0})
+                             "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0,
+                             "refused": 0, "deliveries": 0, "idle_samples": 0})
 
     def test_day_boundaries(self):
         self.ev(D0, "ce-o7", "deliver", "card failed")          # first second of the day

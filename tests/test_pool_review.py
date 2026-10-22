@@ -229,6 +229,39 @@ class PoolReviewTest(FleetTestCase):
         self.assertEqual(self.git("-C", self.repo, "worktree", "list").count("\n"), 1)
         self.wait_done(rid)
 
+    def test_clone_has_the_base_ref_and_a_diff_against_it(self):
+        bare = os.path.join(self.fleet.home, "origin.git")
+        self.git("init", "-q", "--bare", "-b", "main", bare)
+        self.git("-C", self.repo, "branch", "-M", "main")
+        self.git("-C", self.repo, "remote", "add", "origin", bare)
+        self.git("-C", self.repo, "push", "-q", "origin", "main")
+        self.git("-C", self.repo, "fetch", "-q", "origin")
+        self.git("-C", self.repo, "checkout", "-q", "-b", "feat")
+        sha2 = self.commit2()
+        run = self.review.start(self.cfg, "wb", 7, sha2)
+        wt = os.path.join(self.queue.pool_dir(), "review", run)
+        self.addCleanup(lambda: self.wait_done(run))
+        self.git("-C", wt, "rev-parse", "--verify", "refs/remotes/origin/main")
+        self.assertIn("a.txt", self.git("-C", wt, "diff", "--name-only", "origin/main...HEAD"))
+        self.assertEqual(self.git("-C", wt, "remote").strip(), "")
+
+    def test_meta_write_failure_kills_the_reviewer(self):
+        procs = []
+        real = subprocess.Popen
+
+        def spy(*a, **k):
+            p = real(*a, **k)
+            if a[0][0] != "git":
+                procs.append(p)
+            return p
+        with mock.patch("fleetlib.pool.review.subprocess.Popen", spy), \
+                mock.patch("fleetlib.pool.review.json.dump", side_effect=OSError("disk full")):
+            with self.assertRaises(self.review.ReviewError):
+                self.review.start(self.cfg, "wb", 7, self.sha)
+        self.assertEqual(len(procs), 1)
+        self.assertIsNotNone(procs[0].poll())
+        self.assertFalse(os.path.exists(self.wt()))
+
     def test_bad_ids_and_repo_keys(self):
         for rid in ("wb/../x-7-deadbeef", "../wb-7-deadbeef", "wb-7-DEADBEEF", "wb-7-deadbee", "wb 7-deadbeef"):
             self.assertEqual(self.review.collect(self.cfg, rid, int(time.time()))["verdict"], "ESCALATE", rid)
