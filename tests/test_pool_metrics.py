@@ -58,19 +58,22 @@ class PoolMetricsTest(FleetTestCase):
         self.assertEqual(d["tasks_merged"], {"ce-o7": 2, "ux-ds2": 1})
         self.assertEqual(d["detect_minutes"], 9)
 
-    def test_dispatch_interventions_counts_logged_commands(self):
-        self.metrics.log_intervention(self.db, D0 + 1, "queue set C-T1 merged")
-        self.metrics.log_intervention(self.db, D0 + 2, "lane add ce-o7")
-        self.metrics.log_intervention(self.db, D1 + 1, "lane add ux-ds2")  # next day
-        self.assertEqual(self.metrics.daily(self.db, DAY, self.cfg)["dispatch_interventions"], 2)
+    def test_dispatch_interventions_counts_cli_event_kinds(self):
+        log = self.queue.log_event
+        log(self.db, D0 + 1, "C-T1", "human", "queue_set", "merged")
+        log(self.db, D0 + 2, "C-T2", "human", "queue_dep", "C-T1")
+        log(self.db, D0 + 3, None, "ce-o7", "lane_add", "human")
+        log(self.db, D0 + 4, "C-T3", None, "claim", "push fallback")  # the dispatcher itself: not counted
+        log(self.db, D1 + 1, None, "ux-ds2", "lane_add", "human")  # next day
+        self.assertEqual(self.metrics.daily(self.db, DAY, self.cfg)["dispatch_interventions"], 3)
 
-    def test_lane_add_logs_an_intervention(self):
+    def test_lane_add_logs_lane_add_once(self):
         with mock.patch("fleetlib.pool.lanes.register", return_value={
                 "name": "pool/ce-o7", "session_id": "s1", "tmux_target": "main:ce-o7"}):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(self.cli.main(["lane", "add", "ce-o7"]), 0)
-        row = self.db.execute("SELECT kind, detail FROM events").fetchone()
-        self.assertEqual((row["kind"], row["detail"]), ("intervention", "lane add ce-o7"))
+        rows = [tuple(r) for r in self.db.execute("SELECT kind, detail FROM events")]
+        self.assertEqual(rows, [("lane_add", "human")])
 
     def test_empty_db(self):
         d = self.metrics.daily(self.db, DAY, self.cfg)

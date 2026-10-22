@@ -33,6 +33,8 @@ DEFAULTS = {
     "timezone": "UTC",
     "sensitive_paths": SENSITIVE_PATHS,
     "max_reviewers": 3,
+    "board_repo": "dipesh-om/agent-fleet-board",
+    "board_clone": "~/fleet/pool/board",
 }
 
 
@@ -55,7 +57,7 @@ def load() -> dict:
         data = None
     if isinstance(data, dict):
         cfg.update({k: v for k, v in data.items() if v is not None})
-    for k in ("cap_file", "alerts_dir", "baseline_file"):
+    for k in ("cap_file", "alerts_dir", "baseline_file", "board_clone"):
         cfg[k] = _expand(cfg[k])
     repos = cfg.get("repos")
     cfg["repos"] = {n: {**r, "path": _expand(r.get("path"))} if isinstance(r, dict) else r

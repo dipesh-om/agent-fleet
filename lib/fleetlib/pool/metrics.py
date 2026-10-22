@@ -7,7 +7,7 @@ Event kinds read here:
   stall_detected   detail "<minutes>" from the stall start to the event
   deliver          detail "<kind> <code>" (deliver.py)
   gh_sync          detail "<old> -> <new> (#n)" (ghsync.py); "-> merged" is a merged task
-  intervention     detail "<command>" for `queue set` and `lane add` run by a person
+  queue_set, queue_dep, lane_add   a person ran `queue set`, `queue dep` or `lane add` (logged by cli.py)
 """
 import json
 import os
@@ -34,8 +34,7 @@ def record_stall(db, now, lane, minutes) -> None:
     queue.log_event(db, now, "", lane, "stall_detected", str(int(minutes)))
 
 
-def log_intervention(db, now, command: str) -> None:
-    queue.log_event(db, now, "", None, "intervention", command)
+INTERVENTIONS = ("queue_set", "queue_dep", "lane_add")
 
 
 def _bounds(day, cfg):
@@ -51,7 +50,7 @@ def daily(db, day: str, cfg=None) -> dict:
     cfg = cfg if cfg is not None else config.load()
     lo, hi = _bounds(day, cfg)
     rows = db.execute("SELECT lane, kind, detail FROM events WHERE ts>=? AND ts<? AND kind IN"
-                      " ('lane_idle','stall_detected','deliver','gh_sync','intervention') ORDER BY rowid",
+                      " ('lane_idle','stall_detected','deliver','gh_sync','queue_set','queue_dep','lane_add') ORDER BY rowid",
                       (lo, hi)).fetchall()
     out = {"day": day, "idle_with_ready_min": {}, "deliveries_without_result": 0,
            "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0}
@@ -70,7 +69,7 @@ def daily(db, day: str, cfg=None) -> dict:
             out["detect_minutes"] = m if out["detect_minutes"] is None else max(out["detect_minutes"], m)
         elif kind == "gh_sync" and MERGED_RE.search(detail):
             out["tasks_merged"][lane] = out["tasks_merged"].get(lane, 0) + 1
-        elif kind == "intervention":
+        elif kind in INTERVENTIONS:
             out["dispatch_interventions"] += 1
     return out
 
