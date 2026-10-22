@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+// measures-sample                      append one load/memory/heavy-queue sample (run every 5 min by the timer)
+// measures-sample --event <ready|t2-build|npm-ci> [--sec N]   append an event (stack ready seconds, T2 build seconds, an npm ci run)
+// Appends to SWEEP_STATE_DIR/samples.jsonl (default ~/.local/state/stacks-sweep). HEAVY_QUEUE_FILE (default ~/coord/heavy/queue.json) is only read, never written.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { eventRecord, sampleRecord } from '../lib/measures/measures.mjs';
+process.umask(0o077); // state and reports are for this user only (tests/test_private_files.py)
+
+const home = os.homedir();
+const dir = process.env.SWEEP_STATE_DIR || path.join(home, '.local', 'state', 'stacks-sweep');
+const queueFile = process.env.HEAVY_QUEUE_FILE || path.join(home, 'coord', 'heavy', 'queue.json');
+const procDir = process.env.PROC_DIR || '/proc';
+const readIf = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+const args = process.argv.slice(2);
+const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+const now = Date.now();
+let rec;
+if (args.includes('--event')) {
+  try { rec = eventRecord({ now, kind: opt('--event'), sec: opt('--sec') }); } catch (e) { console.error(e.message); process.exit(2); }
+} else if (args.length) { console.error('usage: measures-sample [--event <ready|t2-build|npm-ci> [--sec N]]'); process.exit(2); }
+else {
+  let queue = null;
+  try { queue = JSON.parse(readIf(queueFile) ?? 'null'); } catch {}
+  rec = sampleRecord({ now, loadavg: readIf(path.join(procDir, 'loadavg')) ?? '', pressure: readIf(path.join(procDir, 'pressure', 'memory')), meminfo: readIf(path.join(procDir, 'meminfo')), queue });
+}
+fs.mkdirSync(dir, { recursive: true });
+fs.appendFileSync(path.join(dir, 'samples.jsonl'), `${JSON.stringify(rec)}\n`);

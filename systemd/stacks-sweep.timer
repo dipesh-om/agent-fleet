@@ -1,0 +1,11 @@
+[Unit]
+Description=Run stacks-sweep every 30 minutes
+
+[Timer]
+# Wall-clock schedule: always has a NEXT, unlike OnUnitActiveSec on a oneshot.
+OnCalendar=*:0/30
+OnBootSec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

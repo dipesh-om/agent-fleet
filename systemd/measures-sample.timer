@@ -1,0 +1,9 @@
+[Unit]
+Description=Sample load and memory every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target
