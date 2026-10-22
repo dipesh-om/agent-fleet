@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CAPS, MEMORY_MAX } from '../lib/heavy/queue.mjs';
 
+const userUmask = process.umask(0o077); // the queue files are for this user only; the command itself runs with the umask it was started with
 const dir = process.env.HEAVY_DIR || path.join(os.homedir(), 'coord', 'heavy');
 const file = path.join(dir, 'queue.json');
 const plog = path.join(dir, 'priority.log');
@@ -56,6 +57,8 @@ while (!locked('admit', { id })) {
 
 const full = process.env.HEAVY_NO_SCOPE === '1' ? cmd
   : ['systemd-run', '--user', '--scope', '--quiet', '-p', `MemoryMax=${MEMORY_MAX[kind]}`, '--', ...cmd];
+process.umask(userUmask);
 child = spawn(full[0], full.slice(1), { stdio: 'inherit' });
+process.umask(0o077);
 child.on('error', (e) => { console.error(`heavy-run: ${e.message}`); cleanup(); process.exit(127); });
 child.on('exit', (code, sig) => { cleanup(); process.exit(code ?? 128 + ({ SIGINT: 2, SIGTERM: 15 }[sig] || 1)); });
