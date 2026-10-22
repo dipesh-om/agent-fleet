@@ -16,7 +16,7 @@ Store build measured: `heavy-run install -- npm ci` 220 s, 4.0G. The first workt
 - `--gc` only sees worktrees under its dirs, and skips stores linked in the last 24 h; a worktree elsewhere should keep its store by being passed as a dir. Stores are renamed to `<hash>.trash-<pid>` before deletion; dead `.tmp-`/`.trash-` leftovers are swept.
 - A populated `node_modules` that deps-link did not create is never touched: remove it yourself first.
 - `deps-link --check <wt>`: changed lockfile, entries not linking into the store, writable store files.
-- `deps-link --detach <wt>`: replace the farm with a private `heavy-run install -- npm ci` (**do this before any `npm install` in a linked worktree**; a write into a linked package fails with EACCES by design).
+- `deps-link --detach <wt>`: replace the farm with a private `heavy-run install -- npm ci` (**do this before any `npm install` in a linked worktree**; a write into a linked package fails with EACCES by design). The farm is removed before `npm ci` starts and there is no rollback: if the install fails the worktree has no `node_modules`; re-run `deps-link <wt>` to relink.
 - `deps-link --gc [dir ...]`: remove stores no worktree under the dirs links to, keeping the newest 5. Nightly via `systemd/deps-link-gc.timer` (not installed by this change).
 
 ## Not wired by this change (the files are outside this repo)
