@@ -59,7 +59,7 @@ def _activity(sess):
 
 
 def _sizes_path():
-    return os.path.join(queue.pool_dir(), "lanes.json")
+    return os.path.join(paths.home(), "fleet", "pool", "lanes.json")  # reading must not create the folder
 
 
 def _load_sizes():
@@ -72,13 +72,14 @@ def _load_sizes():
 
 
 def _save_sizes(d):
+    queue.pool_dir()
     tmp = _sizes_path() + ".tmp"
     with paths.open_private(tmp) as f:
         json.dump(d, f)
     os.replace(tmp, _sizes_path())
 
 
-def states(cfg, now) -> dict:
+def states(cfg, now, save=True) -> dict:
     """LaneState for every configured lane. Missing from the agents JSON, or no window: down."""
     rows = agents()
     act = _activity(cfg["tmux_session"]) or {}
@@ -103,7 +104,8 @@ def states(cfg, now) -> dict:
         out[lane] = LaneState(lane, status, sid, cwd,
                               grew_at is not None and now - grew_at <= GROWTH_WINDOW_S,
                               max(0, now - act[lane]))
-    _save_sizes(cur)
+    if save:  # a dry run must not move the growth baseline
+        _save_sizes(cur)
     return out
 
 
