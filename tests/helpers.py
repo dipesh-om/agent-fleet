@@ -25,7 +25,7 @@ class FleetEnv:
         self.home = os.path.realpath(self._tmp)
         self.env = {
             "HOME": self.home,
-            "PATH": STUBS + ":/usr/bin:/bin",
+            "PATH": STUBS + ":" + os.path.dirname(os.path.realpath(sys.executable)) + ":/usr/bin:/bin",
             "FLEET_TMUX_SOCKET": "fleet-test-%d" % os.getpid(),
             "FLEET_TMUX_SESSION": "fleet",
             "PYTHONPATH": os.path.join(REPO, "lib"),
