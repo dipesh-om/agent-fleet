@@ -9,7 +9,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "lib"))
 
 from tests.test_reaper import H, LANE, MANAGER, NOW, P, UID, table  # noqa: E402
-from tests.test_watchdog import Base  # noqa: E402
+from tests.test_watchdog import Base, agent  # noqa: E402
 from tests.test_watchdog_safety import tree_text  # noqa: E402
 
 from fleetlib import reaper, watchdog  # noqa: E402
@@ -27,12 +27,16 @@ class Wired(Base):
         self.protected = os.path.join(self.tmp, "protected.txt")
         with open(self.protected, "w") as f:
             f.write("snapshot-builder\n")
-        self.merged = False
-        self.procs = table(P(100, cmd=f"node server.js --token={SECRET}", cwd="/w/lane-a/app"))
+        self.merged = None
+        self.wt = os.path.join(self.tmp, "worktrees", "lane-a")
+        self.rig.mtime[self.wt] = NOW - 3600
+        self.procs = table(P(100, cmd=f"node server.js --token={SECRET}", cwd=self.wt + "/app"))
 
     def deps(self):
         d = self.rig.deps()
-        # the lane's agent cwd is /w/lane-a (see Rig.deps); processes are described by self.procs
+        d.agents = lambda: [agent(l, st, self.wt) for l, st in self.rig.status.items()]
+        d.guard = lambda pid: False
+        d.handle = None
         self.cur.update({p: v for p, v in self.procs.items()})
         d.procs = lambda: dict(self.procs)
         d.read_proc = lambda pid: self.cur.get(pid)
@@ -82,8 +86,8 @@ class Default(Wired):
         self.assertIn("skipped: protected_unreadable", rep["alerts"][0])
 
     def test_merged_pr_lane_uses_footer_pr(self):
-        self.merged = True
-        self.procs = table(P(100, age_h=2, cwd="/w/lane-a/app"))
+        self.merged = {"merged_at": NOW - H}
+        self.procs = table(P(100, age_h=2, cwd=self.wt + "/app"))
         rep = self.go()
         self.assertEqual(len(rep["alerts"]), 1)
 
@@ -115,7 +119,7 @@ class NoCommandLines(Wired):
         for path, text in files.items():
             self.assertNotIn(SECRET, text, path)
             self.assertNotIn("server.js", text, path)
-            self.assertNotIn("/w/lane-a/app", text, path)
+            self.assertNotIn(self.wt, text, path)
 
     def test_dry_run_writes_no_log(self):
         self.go(dry=True)

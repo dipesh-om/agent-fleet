@@ -41,7 +41,10 @@ class World:
     def __init__(self):
         self.lanes = {"lane-a": LANE, "lane-b": OTHER_LANE}
         self.idle = {"lane-a": True, "lane-b": True}
-        self.merged = set()
+        self.merged = {}                 # lane -> mergedAt (epoch)
+        self.quiet = {"lane-a": True, "lane-b": True}
+        self.agents = set()
+        self.ambiguous = set()
         self.listen = {}
         self.protected = []
         self.calls = []
@@ -49,7 +52,9 @@ class World:
     def find(self, procs, **over):
         kw = dict(lanes=self.lanes, manager_pids={MANAGER}, uid=UID,
                   listening=lambda pid: self.listen.get(pid, False), lane_idle=lambda l: self.idle.get(l),
-                  pr_merged=lambda l: l in self.merged, protected=self.protected)
+                  pr_merged=lambda l: {"merged_at": self.merged[l]} if l in self.merged else None,
+                  protected=self.protected, lane_quiet=lambda l: self.quiet.get(l), agent_pids=self.agents,
+                  ambiguous=self.ambiguous)
         kw.update(over)
         return reaper.find_orphans(procs, NOW, **kw)
 
@@ -181,12 +186,22 @@ class Exclusions(unittest.TestCase):
 class MergedPr(unittest.TestCase):
     def setUp(self):
         self.w = World()
-        self.w.merged = {"lane-a"}
+        self.w.merged = {"lane-a": NOW - H}
 
-    def test_merged_lane_server_that_listens_and_is_younger_is_found(self):
-        self.w.listen[100] = True
+    def test_merged_lane_nonlistening_younger_orphan_is_reapable(self):
         found = self.w.find(table(P(100, age_h=2)))
         self.assertEqual([(o.pid, o.skip, o.merged) for o in found], [(100, None, True)])
+
+    def test_merged_lane_listening_server_is_alert_only(self):
+        self.w.listen[100] = True
+        found = self.w.find(table(P(100, age_h=2)))
+        self.assertEqual([(o.pid, o.skip, o.merged) for o in found], [(100, "merged_listening", True)])
+
+    def test_process_started_after_the_merge_gets_the_normal_rules(self):
+        self.w.merged = {"lane-a": NOW - 3 * H}
+        self.assertEqual(self.w.find(table(P(100, age_h=2))), [])      # younger than 6 h, started after mergedAt
+        self.w.listen[101] = True
+        self.assertEqual(self.w.find(table(P(101, age_h=7))), [])      # listening, not merged-eligible
 
     def test_merged_rule_still_needs_age_idle_orphan_and_no_exclusion(self):
         self.assertEqual(self.w.find(table(P(100, age_h=0.5))), [])
@@ -196,10 +211,11 @@ class MergedPr(unittest.TestCase):
         self.w.idle["lane-a"] = True
         self.assertEqual(codes(self.w.find(table(P(103, age_h=2, cmd="node Runner.Worker")))), {103: "runner"})
 
-    def test_unmerged_or_unknown_pr_gets_no_relaxation(self):
-        self.w.listen[100] = True
+    def test_unmerged_unknown_or_bad_pr_info_gets_no_relaxation(self):
         self.assertEqual(self.w.find(table(P(100, cwd=OTHER_LANE, age_h=2))), [])
         self.assertEqual(self.w.find(table(P(101, age_h=2)), pr_merged=lambda l: 1 / 0), [])
+        self.assertEqual(self.w.find(table(P(102, age_h=2)), pr_merged=lambda l: True), [])
+        self.assertEqual(self.w.find(table(P(103, age_h=2)), pr_merged=lambda l: {"merged_at": "x"}), [])
 
 
 class Acting(unittest.TestCase):
@@ -213,6 +229,8 @@ class Acting(unittest.TestCase):
         self.listen = False
         self.idle = True
         self.exit_on = signal.SIGTERM        # which signal ends the process (None: never)
+        self.quiet = True
+        self.protected = []
 
     def kill(self, pid, sig):
         self.sig.append((pid, sig))
@@ -221,7 +239,9 @@ class Acting(unittest.TestCase):
 
     def run_act(self, orphans, enabled=True, **over):
         kw = dict(enabled=enabled, read_proc=lambda pid: self.cur.get(pid), listening=lambda pid: self.listen,
-                  lane_idle=lambda l: self.idle, kill=self.kill, sleep=self.sleeps.append, manager_pids={MANAGER}, uid=UID)
+                  lane_idle=lambda l: self.idle, kill=self.kill, sleep=self.sleeps.append, manager_pids={MANAGER}, uid=UID,
+                  table=lambda: table(*self.cur.values()), protected=lambda: self.protected, agent_pids=set(),
+                  lane_quiet=lambda l: self.quiet, guard=lambda pid: False)
         kw.update(over)
         return reaper.act(orphans, **kw)
 
@@ -350,6 +370,13 @@ class ProcReader(unittest.TestCase):
                               "   1: 0100007F:C350 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000 0 5552 1\n")
         self.write("net/tcp6", "  sl  local_address rem_address   st tx_queue rx_queue\n"
                                "   0: 00000000000000000000000001000000:1F91 00000000000000000000000000000000:0000 0A 0:0 0:0 0 1000 0 5553 1\n")
+        self.write("net/udp", "  sl  local_address rem_address   st tx_queue rx_queue\n"
+                              "   0: 0100007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000 0 5554 2\n"
+                              "   1: 00000000:0000 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000 0 5559 2\n")
+        self.write("net/udp6", "  sl  local_address rem_address   st tx_queue rx_queue\n")
+        self.write("net/unix", "Num       RefCount Protocol Flags    Type St Inode Path\n"
+                               "0000000000000000: 00000002 00000000 00010000 0001 01 5555 /run/x.sock\n"
+                               "0000000000000000: 00000003 00000000 00000000 0001 03 5556\n")
 
     def write(self, rel, text):
         p = os.path.join(self.root, rel)
@@ -405,7 +432,7 @@ class ProcReader(unittest.TestCase):
         self.add(21, 1, "node", "/w", 5, 1, "node", sockets=(5552,))      # established, not listening
         self.add(22, 1, "node", "/w", 5, 1, "node", sockets=(5553,))      # tcp6 listener
         self.add(23, 1, "node", "/w", 5, 1, "node", sockets=())
-        self.assertEqual(reaper.listening_inodes(self.root), {5551, 5553})
+        self.assertEqual(reaper.listening_inodes(self.root), {5551, 5553, 5554, 5555})
         self.assertIs(reaper.listening(20, self.root), True)
         self.assertIs(reaper.listening(21, self.root), False)
         self.assertIs(reaper.listening(22, self.root), True)
@@ -428,7 +455,7 @@ class ProcReader(unittest.TestCase):
         now = 1799000000 + 1 + 7 * H
         found = reaper.find_orphans(t, now, lanes={"lane-a": "/w/lane-a"}, manager_pids=set(), uid=os.getuid(),
                                     listening=lambda pid: reaper.listening(pid, self.root) if pid == 40 else None,
-                                    lane_idle=lambda l: True, pr_merged=lambda l: False, protected=[])
+                                    lane_idle=lambda l: True, pr_merged=lambda l: None, protected=[], lane_quiet=lambda l: True)
         self.assertEqual([(o.pid, o.skip) for o in found], [(40, None)])
 
     def test_real_table_of_this_process_parses(self):
