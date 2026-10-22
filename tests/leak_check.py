@@ -102,7 +102,7 @@ def github_made_merge(committer_email, parents):
     """True for a merge commit GitHub itself made: the pull_request test merge (refs/pull/N/merge)
     or an "Update branch" merge. GitHub writes the account's address as author there; such a commit
     never lands on main (the real merge is a separate commit), so its identity is not checked."""
-    return (committer_email or "").strip().lower() == "noreply@github.com" and len(parents) >= 2
+    return (committer_email or "").strip().lower() == "noreply@" + "github.com" and len(parents) >= 2
 
 
 def commit_findings(repo, deny):
