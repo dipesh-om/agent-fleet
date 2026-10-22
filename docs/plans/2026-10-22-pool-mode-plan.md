@@ -432,3 +432,59 @@ The two boards never write to each other's repo. **This task doesn't modify flee
   3. Run `fleet-pool board --dry-run` and check the sections.
   4. During the shadow hour, confirm the board shows SHADOW and updates every 5 min.
 - [ ] **Step 7:** The Mac fleet check reports "agent-fleet board stale" when its README `Updated` time is over 20 min old, the same way as fleet-board. wb-watch owns agent-fleet board bugs, as with any agent-fleet code.
+
+### Task 13: Lane reasons — why each idle lane is idle, and what happens next (FLEET-WD-2)
+
+**Why** (the human, 22 Oct: "if lanes is stuck and or idle can we also maintain the reason .. and what fleet-agent will do to maintain it ?", approved with "yes, add Task 13 and send it"): "idle" today hides very different causes. Every idle or stuck lane gets **one reason**, an **automatic action**, an **owner** and an **escalation time**. The watchdog (FLEET-WD, all lanes) and the pool (pool lanes) share one detector.
+
+**The reason table** (the code is the contract; order = precedence, the first match wins):
+
+| # | code | detected by | automatic action | owner / escalate after |
+|---|---|---|---|---|
+| 1 | `undelivered` | non-dim text after `❯` while idle (`say._dim_text` false) | press Enter once and re-check (watchdog) | wb-watch / 10 min |
+| 2 | `permission_blocked` | a prompt on screen (`say._is_menu`, "Do you want to") or a classifier denial in the last 20 transcript records | **never answer**; write the exact command to needs-human.md | **human** / at once |
+| 3 | `usage_limit` | the usage guard's paused marker, or a limit message in the pane | wait for the reset | none |
+| 4 | `hung_subagent` | a subagent line ≥20 min with no transcript growth | pool: tell the lane to stop it; manual: alert wb-watch | wb-watch / 20 min |
+| 5 | `context_full` | `<10% until auto-compact`, or `/clear to save ≥180k` while idle | pool: ask for a handover, then wb-watch runs `/clear` (SessionStart re-injects the card); manual: alert | wb-watch / 15 min |
+| 6 | `ci_failed` | the lane's open PR (from its branch) has a failing required check at its head | pool: send the lane the failing check names; manual: alert | lane, then wb-watch / 30 min |
+| 7 | `waiting_human` | an unresolved needs-human.md entry naming the lane, or the lane's task, in the last 48 h | shown in "Needs you" with the recommendation | **human** |
+| 8 | `waiting_dependency` | the lane's task has an unmerged dependency (queue deps, or board `depends_on`) | none: it unblocks on merge | none |
+| 9 | `waiting_ci` | the lane's PR checks are queued or running | none; flag if no runner is online | wb-watch / 60 min |
+| 10 | `waiting_review` | the lane's PR is green at its head with no review at that head | pool: start a reviewer; manual: add to wb-watch's review list | wb-watch / 30 min |
+| 11 | `capped` | busy lanes ≥ the cap in `cap.json` | none: resumes when the cap rises | none |
+| 12 | `no_work` | no PR, no claim, and no `todo` row owned by the lane | pool: claim the next ready task; manual: alert wb-watch with the top 3 ready tasks | wb-watch / 15 min |
+| 13 | `unknown` | none of the above | ask the lane one line, "What are you waiting on? Reply in one line." (pool via `deliver`; manual via wb-watch), and record the answer as the note | wb-watch / 30 min |
+
+**Rules:**
+- The watchdog still never types text into a manual lane (FLEET-WD rule). For manual lanes, its actions are Enter (#1) and alerts; wb-watch does the rest.
+- Nothing ever answers a permission prompt or changes settings.
+
+**Files:**
+- Create: `lib/fleetlib/reasons.py`; `tests/test_reasons.py`; fixtures `tests/fixtures/reasons/` (pane captures, one per code, and a transcript with a classifier denial).
+- Modify: `bin/fleet-watchdog` (FLEET-WD), `lib/fleetlib/pool/tick.py` (step 7 uses reasons), `lib/fleetlib/pool/board.py` (lane rows show reason, since, action, owner), `docs/pool.md` (the table above).
+
+**Interfaces:**
+- Produces:
+  - `reasons.Facts`, a dataclass: `lane, status ("busy"|"idle"|"down"), idle_s, pane_tail_raw (str, never stored), transcript_recent (list), pr (dict|None: number, head_sha, checks "pass"|"fail"|"pending"|"none", reviewed_at_head bool), task (dict|None: id, deps_open bool), needs_human (bool), cap_reached (bool), usage_paused (bool), subagent_quiet_min (int|None)`.
+  - `reasons.classify(f: Facts) -> Reason`. `Reason(code: str, detail: str ≤80 chars, action: str, owner: str, escalate_after_min: int|None)`. It walks the table in order and returns the first match. Busy lanes get `Reason("working", …)`.
+  - `reasons.ESCALATE`, `ACTIONS` and `OWNERS`: dicts keyed by code, with the table's values.
+  - `reasons.track(state: dict, lane, reason, now) -> dict`: keeps `since` per lane, resetting when the code changes, and adds idle minutes to `state["minutes"][day][code]`.
+- **Outputs:**
+  - FLEET-WD writes `~/coord/watchdog/lanes.json`: `[{lane, status, code, detail, since, action, owner, escalate_at}]` (no pane text).
+  - `health.json` gains `idle_minutes_by_reason` per day.
+  - An alert is raised once per lane and code when `now ≥ since + escalate_after_min`.
+  - The pool writes the same fields for pool lanes into `pool_dir()/lanes.json`.
+
+- [ ] **Step 1: Write failing tests:**
+  - one test per code from its fixture (`test_classify_undelivered` … `test_classify_unknown`);
+  - `test_precedence` (undelivered and ci_failed together → undelivered; permission_blocked beats everything except undelivered);
+  - `test_since_resets_on_code_change`;
+  - `test_minutes_by_reason_accumulate`;
+  - `test_escalation_fires_once`;
+  - `test_no_pane_text_in_lanes_json`;
+  - `test_never_answers_prompt` (a `permission_blocked` fixture → no send-keys in the tmux stub's log).
+- [ ] **Step 2:** Run `python3 -m unittest tests.test_reasons -v`. Expected: FAIL.
+- [ ] **Step 3:** Implement `reasons.py`. Wire it into `fleet-watchdog` (each run builds `Facts` per lane; the PR comes from the lane's branch via `gh pr list --head <branch>`, cached for 2 min) and into `pool/tick.py` step 7.
+- [ ] **Step 4:** Run the full suite: `python3 -m unittest discover -s tests -v`. Expected: PASS.
+- [ ] **Step 5:** Commit: `git commit -m "feat(reasons): every idle lane gets a reason, an action, an owner and an escalation time"`
+- [ ] **Step 6** (Mac session, after merge): fleet-board's lanes table reads `~/coord/watchdog/lanes.json` and adds the columns reason, since, automatic action and owner. A new chart shows idle minutes by reason per day, and "Needs you" includes every lane with code `permission_blocked` or `waiting_human`.
