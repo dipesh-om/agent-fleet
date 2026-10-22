@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { formatReport, parseJsonl, weeklyReport } from '../lib/measures/measures.mjs';
+process.umask(0o077); // state and reports are for this user only (tests/test_private_files.py)
 
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
