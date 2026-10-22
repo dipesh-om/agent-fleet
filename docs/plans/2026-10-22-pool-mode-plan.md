@@ -215,7 +215,7 @@ class PoolQueueTest(FleetTestCase):
   - `test_paused_lets_lane_stop`;
   - `test_card_under_1500_chars` (a 5,000-char findings block still gives ≤1,500);
   - `test_session_start_reinjects_card`;
-  - `test_hook_exception_prints_nothing_and_exits_0` (run `bin/fleet-pool hook stop` with garbage stdin).
+  - `test_hook_error_is_silent` (run `bin/fleet-pool hook stop` with garbage stdin).
 - [ ] **Step 2:** Run `python3 -m unittest tests.test_pool_hooks -v`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
