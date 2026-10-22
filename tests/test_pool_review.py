@@ -37,11 +37,34 @@ class PoolReviewTest(FleetTestCase):
             time.sleep(0.05)
         self.fail("reviewer did not finish")
 
-    def wt(self):
-        return os.path.join(self.queue.pool_dir(), "review", "wb-7")
+    def p(self, suffix="", sha=None):
+        return os.path.join(self.queue.pool_dir(), "review", "wb-7-" + (sha or self.sha)[:8] + suffix)
+
+    def wt(self, sha=None):
+        return self.p("", sha)
+
+    def commit2(self):
+        with open(os.path.join(self.repo, "a.txt"), "a") as f:
+            f.write("two\n")
+        self.git("-C", self.repo, "commit", "-qam", "two")
+        return self.git("-C", self.repo, "rev-parse", "HEAD").strip()
+
+    def fake_running(self, rid, cwd, **over):
+        """Make the run's meta point at a live `sleep` started in `cwd`."""
+        proc = subprocess.Popen(["sleep", "30"], cwd=cwd, start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None) and proc.kill())
+        self.addCleanup(proc.wait)
+        meta = os.path.join(self.queue.pool_dir(), "review", rid + ".meta.json")
+        with open(meta) as f:
+            m = json.load(f)
+        m.update(pid=proc.pid, start=self.review._proc_start(proc.pid))
+        m.update(over)
+        with open(meta, "w") as f:
+            json.dump(m, f)
+        return proc
 
     def argv(self):
-        with open(os.path.join(self.fleet.home, ".stub", "claude.argv.wb-7")) as f:
+        with open(os.path.join(self.fleet.home, ".stub", "claude.argv.wb-7-" + self.sha[:8])) as f:
             return f.read().split("\n")
 
     def test_sensitive_paths(self):
@@ -129,39 +152,90 @@ class PoolReviewTest(FleetTestCase):
     def test_timeout_by_mtime_escalates(self):
         os.environ.pop("STUB_REVIEW", None)  # the stub prints nothing
         rid = self.review.start(self.cfg, "wb", 7, self.sha)
-        out = os.path.join(self.queue.pool_dir(), "review", "wb-7.json")
         # still young and the process gone: no output is an escalation, not a wait
-        r = self.wait_done(rid)
-        self.assertEqual(r["verdict"], "ESCALATE")
-        # a process that is still alive and past 30 min escalates, and is stopped
-        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        self.addCleanup(proc.kill)
-        meta = os.path.join(self.queue.pool_dir(), "review", "wb-7.meta.json")
-        with open(meta) as f:
-            m = json.load(f)
-        m["pid"] = proc.pid
-        with open(meta, "w") as f:
-            json.dump(m, f)
+        self.assertEqual(self.wait_done(rid)["verdict"], "ESCALATE")
+
+    def test_timeout_kills_the_live_reviewer(self):
+        os.environ.pop("STUB_REVIEW", None)
+        rid = self.review.start(self.cfg, "wb", 7, self.sha)
+        proc = self.fake_running(rid, self.wt())
+        out = self.p(".json")
         old = os.stat(out).st_mtime - 1900
         os.utime(out, (old, old))
         r = self.review.collect(self.cfg, rid, int(time.time()))
         self.assertEqual(r["verdict"], "ESCALATE")
         self.assertIn("timed out", " ".join(r["findings"]))
         self.assertEqual(r["head_sha"], self.sha)
+        proc.wait(timeout=5)  # it was stopped
+
+    def test_reused_pid_is_not_killed(self):
+        os.environ.pop("STUB_REVIEW", None)
+        rid = self.review.start(self.cfg, "wb", 7, self.sha)
+        proc = self.fake_running(rid, self.wt(), start=1)  # a different process start time
+        out = self.p(".json")
+        old = os.stat(out).st_mtime - 1900
+        os.utime(out, (old, old))
+        r = self.review.collect(self.cfg, rid, int(time.time()))
+        self.assertEqual(r["verdict"], "ESCALATE")
+        time.sleep(0.2)
+        self.assertIsNone(proc.poll())
+
+    def test_process_in_another_directory_is_not_killed(self):
+        os.environ.pop("STUB_REVIEW", None)
+        rid = self.review.start(self.cfg, "wb", 7, self.sha)
+        proc = self.fake_running(rid, self.fleet.home)  # right start time, wrong cwd
+        old = os.stat(self.p(".json")).st_mtime - 1900
+        os.utime(self.p(".json"), (old, old))
+        self.review.collect(self.cfg, rid, int(time.time()))
+        time.sleep(0.2)
+        self.assertIsNone(proc.poll())
 
     def test_running_returns_none(self):
         os.environ.pop("STUB_REVIEW", None)
         rid = self.review.start(self.cfg, "wb", 7, self.sha)
-        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        self.addCleanup(proc.kill)
-        meta = os.path.join(self.queue.pool_dir(), "review", "wb-7.meta.json")
-        with open(meta) as f:
-            m = json.load(f)
-        m["pid"] = proc.pid
-        with open(meta, "w") as f:
-            json.dump(m, f)
+        self.fake_running(rid, self.wt())
         self.assertIsNone(self.review.collect(self.cfg, rid, int(time.time())))
         self.assertTrue(os.path.isdir(self.wt()))
+
+    def test_second_start_stops_the_superseded_reviewer(self):
+        os.environ.pop("STUB_REVIEW", None)
+        rid1 = self.review.start(self.cfg, "wb", 7, self.sha)
+        old = self.fake_running(rid1, self.wt())
+        sha2 = self.commit2()
+        os.environ["STUB_REVIEW"] = "ok"
+        rid2 = self.review.start(self.cfg, "wb", 7, sha2)
+        old.wait(timeout=5)  # stopped
+        self.assertNotEqual(rid1, rid2)
+        self.assertFalse(os.path.exists(self.wt()))
+        self.assertFalse(os.path.exists(self.p(".json")))
+        self.assertTrue(os.path.isdir(self.wt(sha2)))
+        # a late write by the old run goes nowhere that counts
+        with open(self.p(".json"), "w") as f:
+            f.write(json.dumps({"verdict": "MERGE-OK", "findings": [], "head_sha": self.sha}))
+        r = self.review.collect(self.cfg, rid1, int(time.time()))
+        self.assertEqual(r["verdict"], "ESCALATE")
+        r2 = self.wait_done(rid2)
+        self.assertEqual(r2, {"verdict": "MERGE-OK", "findings": [], "head_sha": sha2})
+
+    def test_reviewer_clone_shares_no_refs_with_the_repo(self):
+        os.environ["STUB_REVIEW"] = "ok"
+        rid = self.review.start(self.cfg, "wb", 7, self.sha)
+        wt = self.wt()
+        self.assertTrue(os.path.isdir(os.path.join(wt, ".git")))  # a clone, not a linked worktree
+        self.git("-C", wt, "update-ref", "refs/heads/evil", "HEAD")
+        self.git("-C", wt, "tag", "evil-tag")
+        refs = self.git("-C", self.repo, "for-each-ref")
+        self.assertNotIn("evil", refs)
+        self.assertEqual(self.git("-C", self.repo, "worktree", "list").count("\n"), 1)
+        self.wait_done(rid)
+
+    def test_bad_ids_and_repo_keys(self):
+        for rid in ("wb/../x-7-deadbeef", "../wb-7-deadbeef", "wb-7-DEADBEEF", "wb-7-deadbee", "wb 7-deadbeef"):
+            self.assertEqual(self.review.collect(self.cfg, rid, int(time.time()))["verdict"], "ESCALATE", rid)
+        for key in ("../x", "a/b", "..", ".hidden", ""):
+            self.cfg["repos"][key] = {"path": self.repo}
+            with self.assertRaises(self.review.ReviewError):
+                self.review.start(self.cfg, key, 7, self.sha)
 
     def test_collect_removes_worktree(self):
         os.environ["STUB_REVIEW"] = "ok"
@@ -169,11 +243,11 @@ class PoolReviewTest(FleetTestCase):
         self.assertTrue(os.path.isdir(self.wt()))
         self.wait_done(rid)
         self.assertFalse(os.path.exists(self.wt()))
-        self.assertNotIn("review", self.git("-C", self.repo, "worktree", "list"))
 
     def test_unknown_run_escalates(self):
         r = self.review.collect(self.cfg, "wb-9-deadbeef", int(time.time()))
         self.assertEqual(r["verdict"], "ESCALATE")
+        self.assertEqual(r["head_sha"], "deadbeef")
         r = self.review.collect(self.cfg, "garbage", int(time.time()))
         self.assertEqual(r["verdict"], "ESCALATE")
 

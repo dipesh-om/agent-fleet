@@ -95,3 +95,41 @@ class PoolDeliverTest(FleetTestCase):
         with mock.patch("fleetlib.say.say_ex", side_effect=OSError("boom")):
             self.assertEqual(self.deliver.send(self.db, "ce-o7", "a", 1000, "fixes"), (False, "failed"))
         self.assertEqual(self.events(), [("ce-o7", "deliver", "fixes failed")])
+
+    def test_alert_clears_when_a_send_succeeds(self):
+        path = os.path.join(self.alerts, "ALERT-delivery.md")
+        with self.say((False, "busy", ""), (False, "down", ""), (False, "busy", ""), (False, "down", ""),
+                      (True, "sent", "")):
+            self.deliver.send(self.db, "ce-o7", "a", 1000, "fixes")
+            self.deliver.send(self.db, "ce-o7", "b", 1010, "fixes")
+            self.deliver.send(self.db, "ux-ds2", "c", 1020, "fixes")
+            self.deliver.send(self.db, "ux-ds2", "d", 1030, "fixes")
+            with open(path) as f:
+                text = f.read()
+            self.assertIn("ce-o7", text)
+            self.assertIn("ux-ds2", text)
+            self.deliver.send(self.db, "ce-o7", "e", 1040, "fixes")  # ce-o7 recovers
+            with open(path) as f:
+                text = f.read()
+            self.assertNotIn("ce-o7", text)
+            self.assertIn("ux-ds2", text)
+
+    def test_alert_file_removed_when_empty(self):
+        path = os.path.join(self.alerts, "ALERT-delivery.md")
+        with self.say((False, "busy", ""), (False, "busy", ""), (True, "sent", "")):
+            self.deliver.send(self.db, "ce-o7", "a", 1000, "fixes")
+            self.deliver.send(self.db, "ce-o7", "b", 1010, "fixes")
+            self.assertTrue(os.path.exists(path))
+            self.deliver.send(self.db, "ce-o7", "c", 1020, "fixes")
+        self.assertFalse(os.path.exists(path))
+
+    def test_card_in_flight_blocks_a_second_card(self):
+        inner = []
+
+        def fake(name, msg, now, cap=True):
+            inner.append(self.deliver.send(self.db, "ce-o7", "again", now + 1, "card"))
+            return True, "sent", ""
+        with mock.patch("fleetlib.say.say_ex", side_effect=fake):
+            self.assertEqual(self.deliver.send(self.db, "ce-o7", "a", 1000, "card"), (True, "sent"))
+        self.assertEqual(inner, [(False, "rate_limited")])
+        self.assertEqual(self.events()[-2:], [("ce-o7", "deliver", "card sent"), ("ce-o7", "deliver", "card rate_limited")])

@@ -1,4 +1,4 @@
-"""Parallel PR reviewers: one read-only `claude -p` per PR in a detached checkout.
+"""Parallel PR reviewers: one read-only `claude -p` per PR in a throwaway detached clone.
 
 Whatever the reviewer returns is data. Only a schema-valid answer for the requested head commit is
 passed on; anything else (bad JSON, other fields, other sha, no output, timeout) is an ESCALATE.
@@ -64,72 +64,127 @@ def _env():
     return env
 
 
-def _alive(pid):
+def _proc_start(pid):
+    """Start time of `pid` in clock ticks since boot (field 22 of /proc/<pid>/stat), or None."""
     try:
-        os.kill(pid, 0)
         with open("/proc/%d/stat" % pid) as f:
-            if f.read().rsplit(")", 1)[1].split()[0] == "Z":
-                return False
-        return True
+            rest = f.read().rsplit(")", 1)[1].split()
+        return None if rest[0] == "Z" else int(rest[19])  # a zombie is as good as gone
     except (OSError, IndexError, ValueError, TypeError):
+        return None
+
+
+def _ours(meta):
+    """True only for the very process we started: same pid, same start time, and running in the clone."""
+    pid, start = meta.get("pid"), meta.get("start")
+    if not isinstance(pid, int) or start is None or _proc_start(pid) != start:
+        return False
+    try:
+        return os.path.realpath(os.readlink("/proc/%d/cwd" % pid)) == os.path.realpath(meta.get("dir", ""))
+    except OSError:
         return False
 
 
-def _stop(pid):
-    """Stop the reviewer we started: its own process group, and only if the pid is still a claude run."""
-    try:
-        with open("/proc/%d/cmdline" % pid, "rb") as f:
-            if b"claude" not in f.read():
-                return
-        os.killpg(pid, signal.SIGTERM)
-    except (OSError, TypeError, ValueError):
-        pass
+def _stop(meta):
+    """SIGTERM the reviewer's process group (it is its own session), only if the pid is still ours."""
+    if _ours(meta):
+        try:
+            os.killpg(meta["pid"], signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def _names(rdir, run_id):
+    base = os.path.join(rdir, run_id)
+    return base, base + ".json", base + ".meta.json"
+
+
+def _supersede(rdir, repo_key, pr):
+    """Stop and delete every earlier run of this PR (any head): its files must never be mistaken for the new run's."""
+    prefix = f"{repo_key}-{pr}-"
+    for name in os.listdir(rdir):
+        m = re.fullmatch(re.escape(prefix) + r"([0-9a-f]{8})\.meta\.json", name)
+        if not m:
+            continue
+        d, out, meta = _names(rdir, prefix + m.group(1))
+        try:
+            with open(meta) as f:
+                _stop(json.load(f))
+        except (OSError, ValueError):
+            pass
+        shutil.rmtree(d, ignore_errors=True)
+        for x in (out, meta):
+            try:
+                os.unlink(x)
+            except OSError:
+                pass
 
 
 def start(cfg, repo_key, pr, head_sha) -> str:
+    """Start a read-only reviewer for `head_sha` of PR `pr`. Returns the run id `<repo>-<pr>-<sha8>`.
+
+    The reviewer runs in a throwaway `git clone --shared --no-checkout` under review/<run id>, detached at the
+    sha, with no remote. It is not a linked worktree: a linked one shares .git (refs, config, hooks) with the
+    main repo, so any git write by the reviewer would land there. Earlier runs of the same PR are stopped
+    first, and their files removed; file names carry the sha8 so runs never share a file.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", str(repo_key)) or ".." in str(repo_key):
+        raise ReviewError("bad repo key")
     repo = (cfg.get("repos") or {}).get(repo_key)
     if not isinstance(repo, dict) or not repo.get("path"):
         raise ReviewError("unknown repo " + str(repo_key))
-    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(head_sha)):
+    if not re.fullmatch(r"[0-9a-fA-F]{8,64}", str(head_sha)):
         raise ReviewError("bad head sha")
     rdir = _review_dir()
-    base = f"{repo_key}-{int(pr)}"
-    wt, out, meta = (os.path.join(rdir, base), os.path.join(rdir, base + ".json"), os.path.join(rdir, base + ".meta.json"))
-    _discard(repo["path"], wt)
-    add = ["-C", repo["path"], "worktree", "add", "--detach", wt, head_sha]
-    r = _git(add)
-    if r.returncode != 0:  # the head may not be fetched yet
-        _git(["-C", repo["path"], "fetch", "-q", "origin", head_sha])
-        r = _git(add)
-    if r.returncode != 0:
-        raise ReviewError("cannot check out " + head_sha[:8])
-    full = _git(["-C", wt, "rev-parse", "HEAD"]).stdout.strip()
-    with open(_share("review-brief.md")) as f:
-        brief = f.read().rstrip() + f"\n\nThis review is for PR #{int(pr)}. The head commit is {full}.\n"
-    with open(_share("review.schema.json")) as f:
-        schema = json.dumps(json.load(f))
+    pr = int(pr)
+    _supersede(rdir, repo_key, pr)
+    run_id = f"{repo_key}-{pr}-{str(head_sha)[:8].lower()}"
+    wt, out, meta = _names(rdir, run_id)
+    clone = ["clone", "-q", "--shared", "--no-checkout", repo["path"], wt]
+    if _git(clone).returncode != 0:
+        shutil.rmtree(wt, ignore_errors=True)
+        raise ReviewError("cannot clone " + repo_key)
+    try:
+        _prepare(repo["path"], wt, head_sha)
+        full = _git(["-C", wt, "rev-parse", "HEAD"]).stdout.strip()
+        with open(_share("review-brief.md")) as f:
+            brief = f.read().rstrip() + f"\n\nThis review is for PR #{pr}. The head commit is {full}.\n"
+        with open(_share("review.schema.json")) as f:
+            schema = json.dumps(json.load(f))
+    except Exception:
+        shutil.rmtree(wt, ignore_errors=True)
+        raise
     argv = [paths.claude_cmd(), "-p", "--model", "opus", "--permission-mode", "plan", "--output-format", "json",
             "--json-schema", schema, "--disallowedTools", ",".join(investigator.DENY_PLAN),
             "--setting-sources", "user", "--strict-mcp-config", brief]
+    try:
+        os.unlink(out)
+    except OSError:
+        pass
     fo = paths.open_private(out, "w")
     try:
         proc = subprocess.Popen(argv, cwd=wt, stdin=subprocess.DEVNULL, stdout=fo, stderr=subprocess.DEVNULL,
                                 env=_env(), start_new_session=True)
     except OSError as e:
         fo.close()
-        _discard(repo["path"], wt)
+        shutil.rmtree(wt, ignore_errors=True)
         raise ReviewError("cannot start claude: %s" % e.__class__.__name__)
     fo.close()
     with paths.open_private(meta, "w") as f:
-        json.dump({"repo": repo_key, "pr": int(pr), "head_sha": head_sha, "full_sha": full, "pid": proc.pid}, f)
-    return f"{base}-{full[:8]}"
+        json.dump({"repo": repo_key, "pr": pr, "head_sha": head_sha, "full_sha": full, "dir": wt,
+                   "pid": proc.pid, "start": _proc_start(proc.pid)}, f)
+    return run_id
 
 
-def _discard(repo_path, wt):
-    if os.path.lexists(wt):
-        _git(["-C", repo_path, "worktree", "remove", "--force", wt])
-        shutil.rmtree(wt, ignore_errors=True)
-    _git(["-C", repo_path, "worktree", "prune"])
+def _prepare(src, wt, head_sha):
+    """Check `head_sha` out detached in the clone; fetch it into the source repo first when it is missing."""
+    if _git(["-C", wt, "cat-file", "-e", head_sha + "^{commit}"]).returncode != 0:
+        _git(["-C", src, "fetch", "-q", "origin", head_sha])
+    # the source's remote-tracking main, so `git diff origin/main...HEAD` works in the clone
+    _git(["-C", wt, "fetch", "-q", src, "+refs/remotes/origin/*:refs/remotes/origin/*"])
+    _git(["-C", wt, "remote", "remove", "origin"])
+    if _git(["-C", wt, "checkout", "-q", "--detach", head_sha]).returncode != 0:
+        raise ReviewError("cannot check out " + head_sha[:8])
 
 
 def _escalate(reason, sha=""):
@@ -155,35 +210,42 @@ def _parse(text, shas):
 
 
 def collect(cfg, run_id, now):
-    """None while the reviewer runs; else {verdict, findings, head_sha}. The worktree is removed."""
-    m = re.fullmatch(r"(.+)-(\d+)-([0-9a-f]{8})", str(run_id))
-    if not m:
+    """None while the reviewer runs; else {verdict, findings, head_sha}. The clone is removed.
+
+    Contract: a MERGE-OK or CHANGES result only proves the reviewer's answer is schema-valid and names the
+    sha this run was started for. The caller (Task 9 tick) must re-check the PR's *current* head against
+    that sha before posting or acting on it, and must treat a PR whose file list may be truncated (the
+    `gh pr list --json files` list stops at 100 files) as sensitive, or page `gh pr view --json files`
+    before calling is_sensitive. A run replaced by start() for a newer head yields ESCALATE here.
+    """
+    m = re.fullmatch(r"([A-Za-z0-9._-]+)-(\d+)-([0-9a-f]{8})", str(run_id))
+    if not m or ".." in m.group(1) or m.group(1).startswith("."):
         return _escalate("unknown review run")
-    repo_key, pr, sha8 = m.group(1), m.group(2), m.group(3)
+    repo_key, sha8 = m.group(1), m.group(3)
     rdir = _review_dir()
-    base = f"{repo_key}-{pr}"
-    out, metaf, wt = (os.path.join(rdir, base + ".json"), os.path.join(rdir, base + ".meta.json"), os.path.join(rdir, base))
+    wt, out, metaf = _names(rdir, run_id)
     try:
         with open(metaf) as f:
             meta = json.load(f)
-        want = meta["head_sha"]
-        full = meta["full_sha"]
-        pid = meta.get("pid")
+        want, full = meta["head_sha"], meta["full_sha"]
     except (OSError, ValueError, KeyError, TypeError):
-        return _escalate("review run has no record")
-    if not full.startswith(sha8):
-        return _escalate("review run was superseded by a newer head", want)
+        return _escalate("review run has no record (replaced by a newer start?)", sha8)
+    if not str(full).startswith(sha8):
+        return _escalate("review run record does not match its id", want)
+    alive = _ours(meta)  # before the output is read
     try:
         age = now - os.stat(out).st_mtime
+    except OSError:
+        age = TIMEOUT_S + 1
+    if alive and age <= TIMEOUT_S:
+        return None
+    try:
         with open(out) as f:
             text = f.read()
     except OSError:
-        text, age = "", TIMEOUT_S + 1
-    alive = _alive(pid)
-    if alive and age <= TIMEOUT_S:
-        return None
+        text = ""
     if alive:
-        _stop(pid)
+        _stop(meta)
         result = _escalate("reviewer timed out after 30 minutes", want)
     elif age > TIMEOUT_S and not text.strip():
         result = _escalate("reviewer timed out after 30 minutes", want)
@@ -193,7 +255,5 @@ def collect(cfg, run_id, now):
         result, why = _parse(text, {want, full})
         if result is None:
             result = _escalate(why, want)
-    repo = (cfg.get("repos") or {}).get(repo_key) or {}
-    if repo.get("path"):
-        _discard(repo["path"], wt)
+    shutil.rmtree(wt, ignore_errors=True)
     return result

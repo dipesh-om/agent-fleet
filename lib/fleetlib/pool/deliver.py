@@ -26,29 +26,63 @@ def _flat(text):
 
 
 def _write_alerts(db, cfg, now):
+    """Rewrite ALERT-delivery.md from the last 10 minutes: a lane's failures count from its last `sent`;
+    a lane with two or more failures gets a line; no lines means no file."""
     rows = db.execute("SELECT lane, detail FROM events WHERE kind='deliver' AND ts>? AND ts<=? ORDER BY rowid",
                       (now - ALERT_WINDOW_S, now)).fetchall()
     fails = {}
     for r in rows:
         code = (r["detail"] or "").rsplit(" ", 1)[-1]
-        if code not in NOT_FAILURES:
+        if code == "sent":
+            fails.pop(r["lane"], None)
+        elif code != "rate_limited" and code != "pending":
             fails.setdefault(r["lane"], []).append(code)
     lines = [f"- {lane}: {len(codes)} undelivered pool messages in 10 min (last: {codes[-1]})"
              for lane, codes in sorted(fails.items()) if len(codes) >= 2]
-    if not lines:
-        return
     d = paths.private_dir(cfg["alerts_dir"])
-    with paths.open_private(os.path.join(d, ALERT_FILE)) as f:
+    path = os.path.join(d, ALERT_FILE)
+    if not lines:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    with paths.open_private(path, "w") as f:
         f.write("# ALERT delivery\n\n" + "\n".join(lines) + "\n")
 
 
+def _reserve_card(db, lane, now):
+    """Claim the card slot in one write transaction (a card in flight counts), so two senders can't both pass."""
+    own = not db.in_transaction
+    if own:
+        db.execute("BEGIN IMMEDIATE")
+    try:
+        recent = db.execute("SELECT 1 FROM events WHERE kind='deliver' AND lane=? AND ts>? "
+                            "AND detail IN ('card sent','card pending')", (lane, now - CARD_GAP_S)).fetchone()
+        rowid = None
+        if not recent:
+            rowid = db.execute("INSERT INTO events(ts, task, lane, kind, detail) VALUES(?,?,?,?,?)",
+                               (now, "", lane, "deliver", "card pending")).lastrowid
+        if own:
+            db.execute("COMMIT")
+        return rowid
+    except Exception:
+        if own and db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
 def send(db, lane: str, text: str, now: int, kind: str) -> tuple:
-    """Send `[from pool] <text>` to pool/<lane>. Returns (ok, code); the code is also logged."""
+    """Send `[from pool] <text>` to pool/<lane>. Returns (ok, code); the code is also logged.
+
+    The card slot is reserved in a BEGIN IMMEDIATE transaction before sending, so concurrent cards for one
+    lane are limited too (a crash leaves a `pending` mark that expires with the 5 minutes).
+    """
     cfg = config.load()
+    rowid = None
     if kind == "card":
-        recent = db.execute("SELECT 1 FROM events WHERE kind='deliver' AND lane=? AND detail='card sent' AND ts>?",
-                            (lane, now - CARD_GAP_S)).fetchone()
-        if recent:
+        rowid = _reserve_card(db, lane, now)
+        if rowid is None:
             _log(db, now, lane, kind, "rate_limited")
             return False, "rate_limited"
     try:
@@ -56,7 +90,9 @@ def send(db, lane: str, text: str, now: int, kind: str) -> tuple:
     except Exception:
         ok, code = False, "failed"
     code = code or ("sent" if ok else "failed")
-    _log(db, now, lane, kind, code)
-    if code not in NOT_FAILURES:
-        _write_alerts(db, cfg, now)
+    if rowid is not None:
+        db.execute("UPDATE events SET detail=? WHERE rowid=?", (f"{kind} {code}", rowid))
+    else:
+        _log(db, now, lane, kind, code)
+    _write_alerts(db, cfg, now)
     return bool(ok), code
