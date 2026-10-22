@@ -75,3 +75,16 @@ test('reap drops entries whose pid is dead', () => {
   reap(t.state);
   assert.match(status(t.state), /running=0 waiting=1/);
 });
+test('a poll that changes nothing does not rewrite the queue file', () => {
+  const t = tmp();
+  enqueue(t.state, { id: 'a', kind: 'build', pid: process.pid, plog: t.plog });
+  enqueue(t.state, { id: 'b', kind: 'build', pid: process.pid, plog: t.plog });
+  enqueue(t.state, { id: 'c', kind: 'build', pid: process.pid, plog: t.plog });
+  tryAdmit(t.state, 'a', ok);
+  tryAdmit(t.state, 'b', ok);
+  const before = fs.statSync(t.state).mtimeMs;
+  const ino = fs.statSync(t.state).ino;
+  assert.equal(tryAdmit(t.state, 'c', ok), false); // cap 2, nothing to write
+  assert.equal(fs.statSync(t.state).ino, ino);
+  assert.equal(fs.statSync(t.state).mtimeMs, before);
+});

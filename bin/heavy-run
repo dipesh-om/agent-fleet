@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // heavy-run <kind> [--priority] -- <cmd...>   |   heavy-run --status
 // kind: install|build|verify|snapshot|e2e-demo|stress. Exit code = the command's.
-// Env: HEAVY_DIR (default ~/coord/heavy), HEAVY_POLL_MS (default 10000),
-//      HEAVY_NO_SCOPE=1 to skip systemd-run (tests only).
+// Env: HEAVY_DIR (default ~/coord/heavy), HEAVY_POLL_MS (default 10000, at least 10),
+//      HEAVY_NO_SCOPE=1 to skip systemd-run (tests only; the MemoryMax cap is then NOT applied and a warning is printed).
+// HEAVY_DIR holds the one shared queue that enforces the caps. A lane that points it somewhere else gets a queue of its own and
+// is no longer counted against the others, so leave it unset except in tests.
+// Admission looks at MemAvailable and load when a job starts, not at the memory of jobs admitted a moment ago, and a slot is held
+// while the wrapper (this process) is alive: the per-kind MemoryMax scopes are what bound each job.
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,7 +44,7 @@ let released = false;
 function cleanup() { if (!released) { released = true; try { locked('release', { id }); } catch {} } }
 function onSignal(sig) {
   if (child) child.kill(sig); // wrapper then exits via child's 'exit'
-  else { cleanup(); process.exit(128 + (sig === 'SIGINT' ? 2 : 15)); }
+  else { cleanup(); process.exit(128 + os.constants.signals[sig]); }
 }
 process.on('SIGINT', () => onSignal('SIGINT'));
 process.on('SIGTERM', () => onSignal('SIGTERM'));
@@ -48,6 +52,7 @@ process.on('exit', cleanup);
 
 locked('enqueue', { id, kind, pid: process.pid, priority });
 const poll = Number(process.env.HEAVY_POLL_MS || 10000);
+if (!Number.isFinite(poll) || poll < 10) { console.error(`heavy-run: HEAVY_POLL_MS must be a number of at least 10, got ${process.env.HEAVY_POLL_MS}`); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let announced = false;
 while (!locked('admit', { id })) {
@@ -55,10 +60,11 @@ while (!locked('admit', { id })) {
   await sleep(poll);
 }
 
+if (process.env.HEAVY_NO_SCOPE === '1') console.error(`heavy-run: HEAVY_NO_SCOPE=1: running without the ${MEMORY_MAX[kind]} MemoryMax scope`);
 const full = process.env.HEAVY_NO_SCOPE === '1' ? cmd
   : ['systemd-run', '--user', '--scope', '--quiet', '-p', `MemoryMax=${MEMORY_MAX[kind]}`, '--', ...cmd];
 process.umask(userUmask);
 child = spawn(full[0], full.slice(1), { stdio: 'inherit' });
 process.umask(0o077);
 child.on('error', (e) => { console.error(`heavy-run: ${e.message}`); cleanup(); process.exit(127); });
-child.on('exit', (code, sig) => { cleanup(); process.exit(code ?? 128 + ({ SIGINT: 2, SIGTERM: 15 }[sig] || 1)); });
+child.on('exit', (code, sig) => { cleanup(); process.exit(code ?? 128 + (os.constants.signals[sig] || 1)); });
