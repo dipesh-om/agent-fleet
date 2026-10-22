@@ -9,6 +9,7 @@ so `run()` is testable without the real thing. `--dry-run` computes and prints; 
 Files under COORD_DIR (default ~/coord): watchdog/state.json, watchdog/cap.json, watchdog/health.json, watchdog/reaper.log
 (counts and lane names only), inbox/<HHMM>-watchdog.md, inbox/ALERT-coordinator.md, inbox/ALERT-delivery.md.
 """
+import calendar
 import hashlib
 import json
 import os
@@ -51,12 +52,14 @@ _FOOTER_HINTS = ("⏵", "auto mode", "for shortcuts", "shift+tab", "bypass permi
 _BELOW = re.compile(r"until auto-compact|/clear to save|^\s*[●◯]")
 _WINDOW_OK = re.compile(r"^[^:=\s.][^:\s.]*$")  # same idea as tmux._TARGET_RE for the window part
 GH_TIMEOUT = 20
+GIT_TIMEOUT = 5
 TMUX_TIMEOUT = 10
 CAP_KEYS = ("cap", "load5", "mem_available_gib", "since")
 NUDGE_TIMEOUT = 90
 AGENT_MISSES = 2
 ORPHAN_REALERT = 6 * 3600     # the same orphan, same outcome: alert again after this
 REAPER_LOG_LINES = 2000
+LANE_QUIET = 10 * 60          # no transcript growth this long before any signal
 
 
 class Deps:
@@ -64,13 +67,14 @@ class Deps:
 
     def __init__(self, agents, windows, capture, press_enter, nudge, load5, mem_gib, transcript_mtime, sleep, clock,
                  procs=None, read_proc=None, listening=None, kill=None, pr_merged=None, manager_pids=None, uid=None,
-                 protected_path=None):
+                 protected_path=None, handle=None, guard=None):
         self.agents, self.windows, self.capture, self.press_enter = agents, windows, capture, press_enter
         self.nudge, self.load5, self.mem_gib = nudge, load5, mem_gib
         self.transcript_mtime, self.sleep, self.clock = transcript_mtime, sleep, clock
         # the reaper's world; all None (the default) means the reaper does not run
         self.procs, self.read_proc, self.listening, self.kill = procs, read_proc, listening, kill
         self.pr_merged, self.manager_pids, self.uid, self.protected_path = pr_merged, manager_pids, uid, protected_path
+        self.handle, self.guard = handle, guard
 
 
 # ---- reading a pane ----
@@ -396,12 +400,14 @@ class _Run:
                 self.alert(name, "hung", f"lane {name}: subagent hung ({max(hung)}m, transcript quiet)")
 
 
-    def orphans(self, deps, windows, mapped, reap):
+    def orphans(self, deps, windows, mapped, reap, dups, agents):
         """Rule 9: stray node/nest/next processes in lane worktrees. Alert always; signal only with `reap`, when
-        the lane is idle and the process is re-verified. Counts and codes only leave this method."""
+        the lane is idle and quiet and the process is re-verified. Counts and codes only leave this method."""
+        if deps.procs is None or not mapped:
+            return
         lanes = {w: str(a["cwd"]) for w, a in mapped.items()
                  if w != COORD_WINDOW and isinstance(a.get("cwd"), str) and a["cwd"].startswith("/")}
-        if deps.procs is None or not lanes:
+        if not lanes:
             return
         try:
             procs = deps.procs()
@@ -410,51 +416,87 @@ class _Run:
             protected = reaper.read_protected(deps.protected_path)
         except Exception:
             return
+        ambiguous = _ambiguous_lanes(lanes, set(dups))
+        agent_pids = {a["pid"] for a in agents if isinstance(a.get("pid"), int) and not isinstance(a.get("pid"), bool)}
 
         def status_of(agents_map, lane):
             a = agents_map.get(lane)
             s = a.get("status") if a else None
             return True if s == "idle" else False if s == "busy" else None
+        idle_cache, pr_cache = {}, {}
 
-        def idle_snapshot(lane):
-            return status_of(mapped, lane)
+        def idle_cached(lane):  # once per lane per run
+            if lane not in idle_cache:
+                idle_cache[lane] = status_of(mapped, lane)
+            return idle_cache[lane]
 
-        def idle_live(lane):  # asked again right before each signal
+        def idle_fresh(lane):  # asked again right before KILL
             got = _agent_list(deps)
             return None if got is None else status_of(_map_windows(windows, got)[0], lane)
 
-        def pr_merged(lane):
-            pr = self.lane_pr.get(lane)
-            if not pr or deps.pr_merged is None:
-                return False
-            return deps.pr_merged(lane, pr, lanes[lane]) is True
+        def quiet(lane):
+            mt = deps.transcript_mtime(lanes[lane])
+            return None if mt is None else deps.clock() - mt >= LANE_QUIET
+
+        def pr_merged(lane):  # gh once per lane per run, not per process
+            if lane not in pr_cache:
+                pr = self.lane_pr.get(lane)
+                pr_cache[lane] = deps.pr_merged(lane, pr, lanes[lane]) if pr and deps.pr_merged else None
+            return pr_cache[lane]
 
         def listen(pid):
             return deps.listening(pid) if deps.listening else None
         found = reaper.find_orphans(procs, self.now, lanes=lanes, manager_pids=managers, uid=uid, listening=listen,
-                                    lane_idle=idle_snapshot, pr_merged=pr_merged, protected=protected)
-        enabled = bool(reap and not self.dry and deps.kill and deps.read_proc)
-        res = reaper.act(found, enabled=enabled, read_proc=deps.read_proc or (lambda pid: None), listening=listen,
-                         lane_idle=idle_live, kill=deps.kill or (lambda pid, sig: None), sleep=deps.sleep,
-                         manager_pids=managers, uid=uid)
-        skipped = {}
+                                    lane_idle=idle_cached, pr_merged=pr_merged, protected=protected, lane_quiet=quiet,
+                                    agent_pids=agent_pids, ambiguous=ambiguous)
+        enabled = bool(reap and not self.dry and deps.kill and deps.read_proc and deps.procs)
+        res = reaper.act(found, enabled=enabled, read_proc=deps.read_proc or (lambda pid: None), table=deps.procs,
+                         protected=lambda: reaper.read_protected(deps.protected_path), agent_pids=agent_pids,
+                         listening=listen, lane_idle=idle_cached, lane_idle_fresh=idle_fresh, lane_quiet=quiet,
+                         kill=deps.kill or (lambda pid, sig: None), sleep=deps.sleep, manager_pids=managers, uid=uid,
+                         handle=deps.handle, guard=deps.guard or reaper.default_guard)
+        skipped, texts = {}, []
         for o in found:
             code = res[o.pid]
             if code.startswith("skip_"):
                 skipped[code[5:]] = skipped.get(code[5:], 0) + 1
-            text = reaper.describe(o, code)
             if self.dry:
-                self.would.append(text)
+                texts.append((o, code))
                 continue
             key = f"{o.pid}:{o.start_ticks}:{code}"
             seen = self.state["orphan_alerts"]
-            if self.now - seen.get(key, -ORPHAN_REALERT - 1) >= ORPHAN_REALERT:
+            acted = code in ("reaped", "killed")
+            if acted or self.now - seen.get(key, -ORPHAN_REALERT - 1) >= ORPHAN_REALERT:
                 seen[key] = self.now
-                self.alerts.append({"lane": o.lane, "kind": "orphan", "text": text})
+                texts.append((o, code))
                 self.reaper_log.append(reaper.log_line(o, code, self.now))
         self.state["orphan_alerts"] = {k: t for k, t in self.state["orphan_alerts"].items() if self.now - t < 86400}
         self.reaper_counts = {"orphans_found": len(found), "reaped": sum(c in ("reaped", "killed") for c in res.values()),
                               "skipped": skipped, "enabled": enabled}
+        if not self.dry:  # the record of what was done, before anything else can go wrong
+            try:
+                _write(_wd(self.coord, "state.json"), json.dumps(self.state, indent=1))
+                _append_log(self)
+            except OSError:
+                pass
+        for o, code in texts:
+            text = reaper.describe(o, code)
+            if self.dry:
+                self.would.append(text)
+            else:
+                self.alerts.append({"lane": o.lane, "kind": "orphan", "text": text})
+
+
+def _ambiguous_lanes(lanes, dups):
+    """Lanes whose root cannot be trusted as one lane's own worktree: a duplicate folder name, a root that is
+    neither under a `worktrees` directory nor has a .git of its own, or one that contains (or equals) another lane."""
+    out = set(d for d in dups if d in lanes)
+    for name, root in lanes.items():
+        if "/worktrees/" not in root + "/" and not os.path.exists(os.path.join(root, ".git")):
+            out.add(name)
+        if any(o != name and (root == r or r.startswith(root.rstrip("/") + "/")) for o, r in lanes.items()):
+            out.add(name)
+    return out
 
 
 def _safe_call(fn):
@@ -486,7 +528,7 @@ def run(coord, deps, dry_run=False, reap=False):
     r = _Run(coord, deps, dry_run)
     windows = [w for w in deps.windows() if isinstance(w, str)]
     agents = _agent_list(deps)
-    mapped, error = {}, None
+    mapped, dups, error = {}, [], None
     if agents is None:
         r.state["agent_misses"] += 1
         error = "claude agents --json failed or returned nothing"
@@ -506,7 +548,7 @@ def run(coord, deps, dry_run=False, reap=False):
             except Exception:
                 r.lane_errors += 1
         try:
-            r.orphans(deps, windows, mapped, reap)
+            r.orphans(deps, windows, mapped, reap, dups, agents)
         except Exception:
             r.lane_errors += 1
         for name, e in list(r.state["entered"].items()):  # a lane gone for good loses its Enter marker
@@ -653,6 +695,24 @@ def mem_gib():
     return None
 
 
+def merged_info(pr, cwd, run=subprocess.run):
+    """{"merged_at": epoch} when `gh pr view` says the PR is MERGED and its head branch is the branch checked out
+    in `cwd`; None for anything else, any error and any doubt."""
+    try:
+        r = run(["gh", "pr", "view", str(pr), "--json", "state,mergedAt,headRefName"], cwd=cwd,
+                capture_output=True, text=True, timeout=GH_TIMEOUT)
+        if r.returncode != 0:
+            return None
+        d = json.loads(r.stdout)
+        g = run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        branch = g.stdout.strip() if g.returncode == 0 else ""
+        if d.get("state") != "MERGED" or not branch or branch == "HEAD" or d.get("headRefName") != branch:
+            return None
+        return {"merged_at": calendar.timegm(time.strptime(d["mergedAt"], "%Y-%m-%dT%H:%M:%SZ"))}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 def real_deps(session=None):
     sess = session or os.environ.get("WATCHDOG_TMUX_SESSION") or "main"
 
@@ -706,18 +766,12 @@ def real_deps(session=None):
         return {pid} if pid > 1 else set()
 
     def pr_merged(lane, pr, cwd):
-        """True only when `gh pr view` says MERGED; any failure or doubt is False."""
-        try:
-            r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "state", "--jq", ".state"], cwd=cwd,
-                               capture_output=True, text=True, timeout=GH_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return r.returncode == 0 and r.stdout.strip() == "MERGED"
+        return merged_info(pr, cwd)
     coord = os.environ.get("COORD_DIR") or os.path.join(paths.home(), "coord")
     return Deps(agents, windows, capture, press_enter, nudge, load5, mem_gib, mtime, time.sleep, time.time,
                 procs=reaper.read_table, read_proc=reaper.read_proc, listening=reaper.listening, kill=os.kill,
                 pr_merged=pr_merged, manager_pids=manager_pids, uid=os.getuid(),
-                protected_path=os.path.join(coord, "protected.txt"))
+                protected_path=os.path.join(coord, "protected.txt"), handle=reaper.open_handle)
 
 
 def _degraded(coord, now, e):

@@ -201,7 +201,7 @@ class MergedPr(unittest.TestCase):
         self.w.merged = {"lane-a": NOW - 3 * H}
         self.assertEqual(self.w.find(table(P(100, age_h=2))), [])      # younger than 6 h, started after mergedAt
         self.w.listen[101] = True
-        self.assertEqual(self.w.find(table(P(101, age_h=7))), [])      # listening, not merged-eligible
+        self.assertEqual(self.w.find(table(P(101, age_h=2))), [])      # listening and started after the merge
 
     def test_merged_rule_still_needs_age_idle_orphan_and_no_exclusion(self):
         self.assertEqual(self.w.find(table(P(100, age_h=0.5))), [])

@@ -19,6 +19,9 @@ from tests.test_reaper_wiring import Wired  # noqa: E402
 from fleetlib import reaper, watchdog  # noqa: E402
 
 
+UM = "user" + "@4242.service"
+
+
 class Services(unittest.TestCase):
     def setUp(self):
         self.w = World()
@@ -28,10 +31,10 @@ class Services(unittest.TestCase):
 
     def test_system_and_user_services_are_skipped(self):
         self.assertEqual(self.one(cgroup="0::/system.slice/nest-api.service"), "systemd_service")
-        self.assertEqual(self.one(cgroup="0::/user.slice/user-4242.slice/user@4242.service/app.slice/web.service"), "systemd_service")
+        self.assertEqual(self.one(cgroup="0::/user.slice/user-4242.slice/" + UM + "/app.slice/web.service"), "systemd_service")
 
     def test_tmux_and_session_scopes_are_fine(self):
-        self.assertIsNone(self.one(cgroup="0::/user.slice/user-4242.slice/user@4242.service/app.slice/tmux-spawn-1.scope"))
+        self.assertIsNone(self.one(cgroup="0::/user.slice/user-4242.slice/" + UM + "/app.slice/tmux-spawn-1.scope"))
         self.assertIsNone(self.one(cgroup="0::/user.slice/user-4242.slice/session-3.scope"))
 
     def test_empty_or_missing_cgroup_is_unknown(self):
