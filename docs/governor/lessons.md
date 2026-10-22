@@ -10,6 +10,7 @@ The rules themselves live in [playbook.md](playbook.md). Add new lessons at the 
 
 | date | what happened | rule | status |
 |---|---|---|---|
+| 23 Oct | one wall-clock-budget test (`test_say` restore budget) failed on a busy runner; a single runner queued 12 runs, half of them push and PR duplicates | tests use a fake clock, never wall-clock speed; cancel queued duplicate push runs; one run per change | manual (cancel); todo: FLEET-CI-2 fake clock, FLEET-CI-3 |
 | 23 Oct | 2 more workflow-builder runners (4 → 6) went straight to busy: jobs had been queueing 17–38 min | add runners when all are busy >⅓ of the time and memory allows | manual (sudo script) |
 | 23 Oct | idle time by reason (11.5 h): finished-not-reassigned 45%, context_full 23%, CI 22%, review 11% | measure idle minutes per reason; reassign within 15 min; act on context_full | board; FLEET-POOL (no_work), manual (/clear) |
 | 23 Oct | finished lanes showed as `unknown` because their branch's PR had merged | no open PR and the last task finished means `no_work` | board |
