@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""fleet-pool queue import <plan.md> --prefix ID --repo NAME: pool mode's command line."""
+import os
+import sys
+
+os.umask(0o077)  # queue, events and cards are for this user only
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib.pool import cli  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main(sys.argv[1:]))
