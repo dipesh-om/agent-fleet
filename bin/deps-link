@@ -38,7 +38,13 @@ try {
     const t0 = Date.now();
     const hash = lockHash(fs.readFileSync(path.join(worktree, 'package-lock.json'), 'utf8'), nodeMajor);
     const marker = await readMarker(worktree);
-    if (marker?.hash === hash && !marker.partial && (marker.mode ?? 'symlink') === mode && !(await check(worktree, { root })).length) { console.log(`already linked (${hash.slice(0, 12)})`); process.exit(0); }
+    if (marker?.hash === hash && !marker.partial && (marker.mode ?? 'symlink') === mode) {
+      const problems = await check(worktree, { root });
+      if (!problems.length) { console.log(`already linked (${hash.slice(0, 12)})`); process.exit(0); }
+      // fail closed: a farm that no longer matches its store is never relinked over and reported as fine
+      console.error(`deps-link: ${worktree} does not match its store:\n${problems.map((x) => `  ${x}`).join('\n')}\nrun \`deps-link --detach ${worktree}\` for a private install`);
+      process.exit(1);
+    }
     const { dir, built, seconds } = await ensureStore({ repo: worktree, hash, run: defaultRun, root });
     const { links } = await linkFarm({ store: dir, worktree, workspaces: await workspacesOf(worktree), hash, mode });
     console.log(`${built ? `built store in ${seconds} s, ` : ''}linked ${links} entries in ${(Date.now() - t0) / 1000} s (${hash.slice(0, 12)})`);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -319,5 +319,23 @@ test('a lock whose owner died before writing its pid is taken over; sweepLeftove
     assert.equal(await sweepLeftovers(f.root), 1);
     assert.equal(fs.existsSync(dead), false);
     assert.equal(fs.existsSync(live), true);
+  } finally { await clean(f); }
+});
+
+test('bin/deps-link: a linked worktree whose store has a writable file is reported and exits non-zero, never "linked" with exit 0', async () => {
+  const f = await fixture('lock corrupt');
+  try {
+    const fake = path.join(f.dir, 'heavy-run');
+    await fsp.writeFile(fake, '#!/bin/sh\nmkdir -p node_modules/pkg-a node_modules/@wb\necho 1 > node_modules/pkg-a/index.js\n', { mode: 0o755 });
+    const env = { ...process.env, DEPS_LINK_ROOT: f.root, DEPS_LINK_HEAVY_RUN: fake };
+    const bin = (...args) => spawnSync(process.execPath, [BIN, ...args], { env, encoding: 'utf8' });
+    const wt = path.join(f.dir, 'wt');
+    await fsp.cp(f.repo, wt, { recursive: true });
+    assert.equal(bin(wt).status, 0);
+    fs.chmodSync(path.join(wt, 'node_modules/pkg-a/index.js'), 0o755); // the shared inode
+    const r = bin(wt);
+    assert.notEqual(r.status, 0, 'corruption must not exit 0');
+    assert.match(r.stderr, /writable file/);
+    assert.match(r.stderr, /--detach/);
   } finally { await clean(f); }
 });
