@@ -98,13 +98,22 @@ def commit_range(repo):
     return ["HEAD"]
 
 
+def github_made_merge(committer_email, parents):
+    """True for a merge commit GitHub itself made: the pull_request test merge (refs/pull/N/merge)
+    or an "Update branch" merge. GitHub writes the account's address as author there; such a commit
+    never lands on main (the real merge is a separate commit), so its identity is not checked."""
+    return (committer_email or "").strip().lower() == "noreply@" + "github.com" and len(parents) >= 2
+
+
 def commit_findings(repo, deny):
     """Personal identities and leaks in the messages of the commits not yet on main."""
     findings = []
     rng = commit_range(repo)
-    for line in _git("log", "--format=%h %ae %ce", *rng, repo=repo).stdout.splitlines():
-        sha, *emails = line.split(" ")
-        for e in emails:
+    for line in _git("log", "--format=%h %ae %ce %p", *rng, repo=repo).stdout.splitlines():
+        sha, ae, ce, *parents = line.split(" ")
+        if github_made_merge(ce, parents):
+            continue
+        for e in (ae, ce):
             findings.extend("commit %s: %s" % (sha, f) for f in identity_findings(e))
     log = _git("log", "--format=%H%n%B%x00", *rng, repo=repo).stdout
     for entry in log.split("\x00"):

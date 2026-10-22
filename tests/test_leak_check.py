@@ -40,6 +40,11 @@ class LeakCheckTest(unittest.TestCase):
         self.assertTrue(leak_check.identity_findings("bob@" + "acme-corp" + ".io"))
         self.assertTrue(leak_check.identity_findings(""))
 
+    def test_github_made_merge_is_skipped_only_for_merges(self):
+        self.assertTrue(leak_check.github_made_merge("noreply@" + "github.com", ["aaa1111", "bbb2222"]))
+        self.assertFalse(leak_check.github_made_merge("noreply@" + "github.com", ["aaa1111"]))
+        self.assertFalse(leak_check.github_made_merge("bob@" + "acme-corp" + ".io", ["aaa1111", "bbb2222"]))
+
     def test_names_are_scanned(self):
         self.assertTrue(leak_check.scan_names(["docs/" + "acme-corp" + ".io.md"], []))
         self.assertTrue(leak_check.scan_names(["zone/10.1." + "2.3.txt"], []))
