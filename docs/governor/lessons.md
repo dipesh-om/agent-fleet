@@ -1,0 +1,33 @@
+# Governor lessons
+
+A dated log from running a pool of about 16 Claude Code lanes on one shared box. Each entry is an incident, the rule it produced, and where that rule is automated. **Status:**
+- **auto** means done by a script or hook in agent-fleet;
+- **board** means only reported, by the fleet board;
+- **manual** means the LLM governor or the human does it;
+- **todo** means it should become auto, with the task that will do it.
+
+The rules themselves live in [playbook.md](playbook.md). Add new lessons at the top.
+
+| date | what happened | rule | status |
+|---|---|---|---|
+| 23 Oct | 2 more workflow-builder runners (4 → 6) went straight to busy: jobs had been queueing 17–38 min | add runners when all are busy >⅓ of the time and memory allows | manual (sudo script) |
+| 23 Oct | idle time by reason (11.5 h): finished-not-reassigned 45%, context_full 23%, CI 22%, review 11% | measure idle minutes per reason; reassign within 15 min; act on context_full | board; FLEET-POOL (no_work), manual (/clear) |
+| 23 Oct | finished lanes showed as `unknown` because their branch's PR had merged | no open PR and the last task finished means `no_work` | board |
+| 23 Oct | agent-fleet CI ran every push twice (push + pull_request: 42 + 28 runs a day) on one runner | one run per change; cancel superseded PR runs | auto (FLEET-CI-3, af#14) |
+| 23 Oct | ~60 workflow-builder CI runs a day cancelled mid-way by new pushes | push once per task, plus once per review round | manual (lane rule) |
+| 23 Oct | an orphaned dev server (parent systemd, no port) leaked to 77 GB over 9 days; swap full, CPU saturated | reap orphans after 6 h; per-lane RAM/CPU reporting; box memory guard | board; FLEET-WD-2 todo; PQ-LEAK-1 |
+| 23 Oct | live showed no leak (light traffic), but load-driven leaks can appear later | per-process memory alerts on live servers | auto (cloud monitoring) |
+| 22 Oct | a delete script read config from a shared clone with the wrong id; the classifier blocked the lane's edit | scripts take the config path as an argument; one-off edits are done, run and reverted by the coordinator in one step | manual |
+| 22 Oct | a note from the governor to the coordinator sat unread for 4 h | the coordinator's check lists notes addressed to it at the top | auto (coordinator check) |
+| 22 Oct | a stray `git merge` landed in the checkout the build queue runs from; that queue's code had never been pushed | never work in a live tool checkout; every tool the fleet runs lives on a remote branch | manual; FLEET-HEAVY (af#13) |
+| 22 Oct | CI for a private-repo checkout failed with "could not read Username" | Basic auth `x-access-token:<token>` over HTTPS, not Bearer | fixed in the workspace repo |
+| 22 Oct | a repo's CI failed at job start with no log: the runner variable was never set there | every repo needs the runner switch plus a runner | manual check; todo: coordinator check verifies per repo |
+| 22 Oct | agent-fleet tests failed only between 10:00 and 11:00 UTC (a digest hour in the default config) | tests must not depend on the time of day | auto once FLEET-CI-2 merges |
+| 22 Oct | the coordinator's 3-hourly check sat on a permission prompt for 36 h and blocked every later run, so a release handover was missed | every scheduled run has timeouts, skips denied steps and finishes in 15 min | auto (coordinator check) |
+| 22 Oct | the live release needed 2 retries and had 18 min of downtime: role grants differed between box and live, verify wasn't the last safe point, gcloud as a snap refused a non-/home user, a missing env value | read-only preflight plus a dry restore before any drop; rehearse with live's role layout | todo (CLEAN2-T4b) |
+| 22 Oct | the human's pending items were spread across chat, the status file and needs-human | one pending list from three sources, in fixed formats | board |
+| 22 Oct | "permission" items were really merge conflicts or a missing CI variable | check before asking the human | manual |
+| 22 Oct | the board's plan totals were 35 tasks short: plans had moved to a new folder | read every plan directory; totals must match the plan files | board |
+| 21–22 Oct | 4 messages typed but never sent (Enter didn't land) | confirm delivery; press Enter for undelivered text | board; FLEET-WD |
+| 21–22 Oct | lanes idle for hours: no pull model, a stale backlog, the cap never raised again, a merge freeze that blocked new work | pull from a queue (Stop hook); compute the cap; a freeze holds merges, not work | FLEET-POOL, FLEET-WD |
+| 21 Oct | a whole plan (seed tiers) was lost for 5 days | every plan task gets a queue row from the plan file | board; FLEET-POOL importer |
