@@ -4,7 +4,8 @@ on:
   pull_request:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # CI_RUNNER=wb-box (repo variable) runs this on the self-hosted box runner while GitHub-hosted minutes are unavailable
+    runs-on: ${{ vars.CI_RUNNER == 'wb-box' && fromJSON('["self-hosted","wb-box"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -12,7 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get install -y tmux
+      - if: ${{ vars.CI_RUNNER != 'wb-box' }}  # the box already has tmux; its runner user has no sudo
+        run: sudo apt-get install -y tmux
       - run: pip install pyyaml
       - run: python -m unittest discover -s tests -t . -v
       - run: python tests/leak_check.py

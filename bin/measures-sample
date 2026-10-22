@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { eventRecord, sampleRecord } from '../lib/measures/measures.mjs';
+process.umask(0o077); // state and reports are for this user only (tests/test_private_files.py)
 
 const home = os.homedir();
 const dir = process.env.SWEEP_STATE_DIR || path.join(home, '.local', 'state', 'stacks-sweep');
