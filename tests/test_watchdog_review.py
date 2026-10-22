@@ -145,7 +145,7 @@ class WriteOrder(Base):
         d.nudge = lambda m: (_ for _ in ()).throw(TimeoutError("slow"))
         self.rig.now += 3 * MIN
         watchdog.run(self.coord, d)
-        self.assertTrue(state(self.rig)["lanes"]["lane-a"]["input"]["entered"])
+        self.assertIn("lane-a", state(self.rig)["entered"])
         self.assertEqual(self.rig.keys, ["lane-a"])
 
     def test_nudge_timeout_fits_the_unit_timeout(self):

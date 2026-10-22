@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import paths, say, tmux, transcript
@@ -32,7 +33,9 @@ CTX_PCT = 10
 CTX_TOKENS_K = 180
 DESC_MAX = 80
 KEEP_DAYS = 14
-CAP_LEVELS = ((16, 16), (28, 8), (40, 3))  # (load below, cap); 40 itself still gets 3
+LOAD_HIGH, LOAD_LOW = 30, 22          # 5-minute load average
+MEM_LOW_GIB, MEM_OK_GIB = 30, 40      # MemAvailable
+ENTERED_FORGET_RUNS = 10              # a lane absent this many good runs in a row is gone for good
 CAP_TOP = 16
 CAP_MIN = 1
 
@@ -47,6 +50,7 @@ _FOOTER_HINTS = ("⏵", "auto mode", "for shortcuts", "shift+tab", "bypass permi
 _BELOW = re.compile(r"until auto-compact|/clear to save|^\s*[●◯]")
 _WINDOW_OK = re.compile(r"^[^:=\s.][^:\s.]*$")  # same idea as tmux._TARGET_RE for the window part
 TMUX_TIMEOUT = 10
+CAP_KEYS = ("cap", "load5", "mem_available_gib", "since")
 NUDGE_TIMEOUT = 90
 AGENT_MISSES = 2
 
@@ -54,9 +58,10 @@ AGENT_MISSES = 2
 class Deps:
     """Everything outside the process. Tests pass fakes; `real_deps()` passes the real thing."""
 
-    def __init__(self, agents, windows, capture, press_enter, nudge, load, transcript_mtime, sleep, clock):
+    def __init__(self, agents, windows, capture, press_enter, nudge, load5, mem_gib, transcript_mtime, sleep, clock):
         self.agents, self.windows, self.capture, self.press_enter = agents, windows, capture, press_enter
-        self.nudge, self.load, self.transcript_mtime, self.sleep, self.clock = nudge, load, transcript_mtime, sleep, clock
+        self.nudge, self.load5, self.mem_gib = nudge, load5, mem_gib
+        self.transcript_mtime, self.sleep, self.clock = transcript_mtime, sleep, clock
 
 
 # ---- reading a pane ----
@@ -129,18 +134,25 @@ def _context_full(plain):
 
 # ---- lane cap ----
 
-def cap_from_load(load):
-    for below, cap in CAP_LEVELS:
-        if load < below or (below == 40 and load <= 40):
-            return cap
-    return CAP_MIN
+def cap_from(load5, mem_gib):
+    """1, 2 or 3 lanes. Unreadable load or memory is 1: when we cannot see, be careful."""
+    if not _num(load5) or not _num(mem_gib):
+        return 1
+    if load5 > LOAD_HIGH or mem_gib < MEM_LOW_GIB:
+        return 1
+    if load5 < LOAD_LOW and mem_gib >= MEM_OK_GIB:
+        return 3
+    return 2
 
 
-def step_cap(prev, load, now):
-    """Lower at once; raise only after 2 consecutive runs whose target is higher (to the lower of the two targets)."""
-    target = cap_from_load(load)
+def step_cap(prev, load5, mem_gib, now):
+    """Lower at once; raise only after 2 consecutive readings that agree on a higher target (to the lower of
+    the two). With no usable previous state the cap is 1 and that first reading does not count towards a raise."""
+    target = cap_from(load5, mem_gib)
+    seen = {"load5": round(load5, 2) if _num(load5) else None,
+            "mem_available_gib": round(mem_gib, 2) if _num(mem_gib) else None}
     if not prev:
-        return {"cap": target, "load": round(load, 2), "since": now, "pending": None, "pending_runs": 0}
+        return {"cap": 1, **seen, "since": now, "pending": None, "pending_runs": 0}
     cap = prev["cap"]
     pending, runs = prev.get("pending"), prev.get("pending_runs", 0)
     since = prev["since"]
@@ -153,7 +165,7 @@ def step_cap(prev, load, now):
             cap, since, pending, runs = pending, now, None, 0
     else:
         pending, runs = None, 0
-    return {"cap": cap, "load": round(load, 2), "since": since, "pending": pending, "pending_runs": runs}
+    return {"cap": cap, **seen, "since": since, "pending": pending, "pending_runs": runs}
 
 
 # ---- files ----
@@ -175,14 +187,18 @@ def _sanitize(raw):
         st = {k: v[k] for k in ("idle_since", "busy_since", "counted_to") if _num(v.get(k))}
         inp = _dict(v.get("input"))
         if isinstance(inp.get("h"), str) and _num(inp.get("since")):
-            st["input"] = {"h": inp["h"], "since": inp["since"], "entered": inp.get("entered") is True}
+            st["input"] = {"h": inp["h"], "since": inp["since"]}
         st["alerts"] = {k: t for k, t in _dict(v.get("alerts")).items() if _num(t)}
+        if v.get("idle_alerted") is True:
+            st["idle_alerted"] = True
         lanes[str(name)] = st
     out = {"lanes": lanes}
     c = _dict(raw.get("cap"))
-    if c.get("cap") in (1, 3, 8, 16) and _num(c.get("load")) and _num(c.get("since")):
-        out["cap"] = {"cap": c["cap"], "load": c["load"], "since": c["since"],
-                      "pending": c["pending"] if c.get("pending") in (1, 3, 8, 16) else None,
+    if c.get("cap") in (1, 2, 3) and _num(c.get("since")):
+        out["cap"] = {"cap": c["cap"], "load5": c["load5"] if _num(c.get("load5")) else None,
+                      "mem_available_gib": c["mem_available_gib"] if _num(c.get("mem_available_gib")) else None,
+                      "since": c["since"],
+                      "pending": c["pending"] if c.get("pending") in (1, 2, 3) else None,
                       "pending_runs": c["pending_runs"] if isinstance(c.get("pending_runs"), int) else 0}
     out["idle_with_work_min"] = {d: {l: m for l, m in _dict(v).items() if _num(m)}
                                  for d, v in _dict(raw.get("idle_with_work_min")).items() if isinstance(d, str)}
@@ -191,6 +207,8 @@ def _sanitize(raw):
     out["last_nudge"] = raw["last_nudge"] if _num(raw.get("last_nudge")) else None
     for k in ("delivery_failures", "agent_misses"):
         out[k] = raw[k] if isinstance(raw.get(k), int) and not isinstance(raw.get(k), bool) else 0
+    out["entered"] = {str(k): {"h": e["h"], "missing": e["missing"] if isinstance(e.get("missing"), int) else 0}
+                      for k, e in ((k, _dict(e)) for k, e in _dict(raw.get("entered")).items()) if isinstance(e.get("h"), str)}
     out["meta_alerts"] = {k: t for k, t in _dict(raw.get("meta_alerts")).items() if _num(t)}
     la = raw.get("last_alerts")
     out["last_alerts"] = [x for x in la if isinstance(x, str)] if isinstance(la, list) else []
@@ -206,11 +224,22 @@ def _read_state(path):
 
 
 def _write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    """Unique temp file in the same directory, fsync, then rename: a reader sees the old or the new file."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _wd(coord, name):
@@ -270,6 +299,7 @@ class _Run:
         else:
             st.pop("idle_since", None)
             st.pop("counted_to", None)
+            st.pop("idle_alerted", None)
             st.setdefault("busy_since", self.now)
         idle_min = int((self.now - st["idle_since"]) // 60) if "idle_since" in st else 0
         self.health_lanes[lane] = {"state": status, "idle_min": idle_min}
@@ -277,15 +307,23 @@ class _Run:
 
     def undelivered(self, lane, st, pane, raw_again):
         """Rule 2/7. Enter once for real text that sat unchanged; re-check; alert when it is still there."""
+        entered = self.state["entered"]
+        ent = entered.get(lane)
+        if pane.recognised and not pane.menu and not pane.busy:
+            # The marker lives until the box is seen empty or holding other text; a dialog or a
+            # vanished lane does not reset it, so the same stuck text never gets a second Enter.
+            if not pane.real_input or (ent and ent["h"] != _digest(pane.text)):
+                entered.pop(lane, None)
+                ent = None
         if not pane.real_input or pane.menu or pane.busy:
             st.pop("input", None)
             return
         h = _digest(pane.text)
         inp = st.get("input")
         if not inp or inp.get("h") != h:
-            st["input"] = {"h": h, "since": self.now, "entered": False}
+            st["input"] = {"h": h, "since": self.now}
             return
-        if inp.get("entered") or self.now - inp["since"] < INPUT_STABLE:
+        if ent or self.now - inp["since"] < INPUT_STABLE:
             return
         if self.dry:
             self.would.append(f"{lane}: would press Enter (input unchanged {int((self.now - inp['since']) // 60)} min)")
@@ -294,7 +332,7 @@ class _Run:
         if not now_pane.real_input or now_pane.menu or now_pane.busy or _digest(now_pane.text) != h:
             st.pop("input", None)
             return
-        inp["entered"] = True  # recorded before the key, so a crash later never presses twice
+        entered[lane] = {"h": h, "missing": 0}  # recorded before the key, so a crash later never presses twice
         self.deps.press_enter(lane)
         self.deps.sleep(RECHECK_SECONDS)
         after = parse_pane(raw_again(lane))
@@ -304,6 +342,7 @@ class _Run:
         else:
             self.enters.append({"lane": lane, "result": "delivered"})
             st.pop("input", None)
+            entered.pop(lane, None)
 
     def lane(self, name, agent, raw_again):
         status = agent.get("status") or "unknown"
@@ -314,6 +353,7 @@ class _Run:
             self.undelivered(name, st, pane, raw_again)
         else:
             st.pop("input", None)
+            self.state["entered"].pop(name, None)
         if coordinator:
             busy_min = (self.now - st["busy_since"]) // 60 if "busy_since" in st else 0
             mt = self.deps.transcript_mtime(agent.get("cwd"))
@@ -323,7 +363,9 @@ class _Run:
             return
         if status == "idle" and idle_min >= IDLE_WORK_MIN:
             pr = f"PR #{pane.pr}" if pane.pr else "no PR in footer"
-            self.alert(name, "idle", f"lane {name}: idle {idle_min} min (last {pr})")
+            if not st.get("idle_alerted"):  # once per idle episode, not every cooldown
+                st["idle_alerted"] = True
+                self.alerts.append({"lane": name, "kind": "idle", "text": f"lane {name}: idle {idle_min} min (last {pr})"})
             counted = st.get("counted_to", st["idle_since"])
             add = int((self.now - counted) // 60)
             if add > 0:
@@ -333,15 +375,19 @@ class _Run:
                 st["counted_to"] = self.now
         if status == "idle" and pane.context_full:
             self.alert(name, "context", f"lane {name}: context nearly full; ask for a handover then /clear")
-        mt = None
-        for _agent, desc, mins in pane.subagents:
-            if mins < SUB_MIN:
-                continue
-            if mt is None:
-                mt = self.deps.transcript_mtime(agent.get("cwd")) or 0
+        hung = [mins for _agent, _desc, mins in pane.subagents if mins >= SUB_MIN]
+        if hung:  # lane name, a fixed code and a count only: never the description
+            mt = self.deps.transcript_mtime(agent.get("cwd")) or 0
             if mt and self.now - mt >= SUB_QUIET:
-                self.alert(name, "hung-subagent", f"lane {name}: subagent '{desc}' looks hung ({mins}m, transcript quiet)",
-                           key="hung:" + desc)
+                self.alert(name, "hung", f"lane {name}: subagent hung ({max(hung)}m, transcript quiet)")
+
+
+def _reading(fn):
+    try:
+        v = fn()
+    except Exception:
+        return None
+    return v if _num(v) else None
 
 
 def _agent_list(deps):
@@ -377,16 +423,20 @@ def run(coord, deps, dry_run=False):
                 r.lane(w, a, deps.capture)
             except Exception:
                 r.lane_errors += 1
+        for name, e in list(r.state["entered"].items()):  # a lane gone for good loses its Enter marker
+            e["missing"] = 0 if name in mapped else e["missing"] + 1
+            if e["missing"] >= ENTERED_FORGET_RUNS:
+                del r.state["entered"][name]
         for name in list(r.lanes):  # forget lanes that are gone
             if name not in mapped:
                 del r.lanes[name]
-    cap = step_cap(r.state.get("cap"), deps.load(), r.now)
+    cap = step_cap(r.state.get("cap"), _reading(deps.load5), _reading(deps.mem_gib), r.now)
     r.state["cap"] = cap
     day_cut = time.strftime("%Y-%m-%d", time.localtime(r.now - KEEP_DAYS * 86400))
     r.state["idle_with_work_min"] = {d: v for d, v in r.state["idle_with_work_min"].items() if d >= day_cut}
     r.state["last_alerts"] = [a["text"] for a in r.alerts]
     report = {"dry_run": dry_run, "lanes": r.health_lanes, "alerts": [a["text"] for a in r.alerts],
-              "enters": r.enters, "would": r.would, "cap": {k: cap[k] for k in ("cap", "load", "since")},
+              "enters": r.enters, "would": r.would, "cap": {k: cap[k] for k in CAP_KEYS},
               "coordinator_alert": r.coord_alert, "nudged": False, "error": error,
               "lanes_seen": len(mapped), "unmapped_windows": sorted(w for w in windows if w not in mapped)}
     if dry_run:
@@ -403,7 +453,7 @@ def run(coord, deps, dry_run=False):
 def _persist(r, report):
     cap = r.state["cap"]
     _write(_wd(r.coord, "state.json"), json.dumps(r.state, indent=1))
-    _write(_wd(r.coord, "cap.json"), json.dumps({k: cap[k] for k in ("cap", "load", "since")}))
+    _write(_wd(r.coord, "cap.json"), json.dumps({k: cap[k] for k in CAP_KEYS}))
     health = {"last_run": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(r.now)),
               "lanes": r.health_lanes, "lanes_seen": report["lanes_seen"], "unmapped_windows": report["unmapped_windows"],
               "lane_errors": r.lane_errors, "enters": r.enters, "enters_pressed": len(r.enters),
@@ -480,6 +530,25 @@ def _tmux(*args):
         return subprocess.CompletedProcess(cmd, 124, "", str(e))
 
 
+def load5():
+    try:
+        return os.getloadavg()[1]
+    except OSError:
+        return None
+
+
+def mem_gib():
+    """MemAvailable from /proc/meminfo in GiB, None when unreadable."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1048576
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def real_deps(session=None):
     sess = session or os.environ.get("WATCHDOG_TMUX_SESSION") or "main"
 
@@ -520,13 +589,13 @@ def real_deps(session=None):
             return os.path.getmtime(files[-1]) if files else None
         except OSError:
             return None
-    return Deps(agents, windows, capture, press_enter, nudge, lambda: os.getloadavg()[0], mtime, time.sleep, time.time)
+    return Deps(agents, windows, capture, press_enter, nudge, load5, mem_gib, mtime, time.sleep, time.time)
 
 
 def _degraded(coord, now, e):
     health = {"last_run": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)), "lanes": {}, "lanes_seen": 0,
               "unmapped_windows": [], "lane_errors": 0, "enters": [], "enters_pressed": 0, "alerts": [],
-              "error": f"{type(e).__name__}: {str(e)[:80]}"}
+              "error": type(e).__name__}
     try:
         _write(_wd(coord, "health.json"), json.dumps(health, indent=1))
     except OSError:
@@ -559,5 +628,5 @@ def main(argv, deps=None):
         print(f"{tag}enter {e['lane']}: {e['result']}")
     if rep.get("error"):
         print(f"{tag}error: {rep['error']}", file=sys.stderr)
-    print(f"{tag}cap {rep['cap']['cap']} (load {rep['cap']['load']}), {len(rep['alerts'])} alert(s)")
+    print(f"{tag}cap {rep['cap']['cap']} (load5 {rep['cap']['load5']}, mem {rep['cap']['mem_available_gib']} GiB), {len(rep['alerts'])} alert(s)")
     return 0

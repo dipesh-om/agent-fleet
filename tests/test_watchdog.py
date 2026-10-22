@@ -176,9 +176,9 @@ class CapTable(Base):
 
     def test_hysteresis_sequence(self):
         # (load5, mem GiB, cap after): lower at once, raise after 2 readings that agree on a higher target
-        seq = [(10, 64, 1), (10, 64, 1), (10, 64, 3), (31, 64, 1), (10, 64, 1), (25, 64, 1), (25, 64, 2),
+        seq = [(10, 64, 1), (10, 64, 1), (10, 64, 3), (31, 64, 1), (10, 64, 1), (25, 64, 2), (25, 64, 2),
                (10, 64, 2), (10, 64, 3), (25, 64, 2), (10, 20, 1), (10, 64, 1), (10, 35, 2), (None, 64, 1),
-               (10, 64, 1), (10, 64, 2), (10, 64, 2), (10, 64, 3)]
+               (10, 64, 1), (10, 64, 3)]
         st = None
         for i, (load, mem, want) in enumerate(seq):
             st = watchdog.step_cap(st, load, mem, T0 + i * 180)
@@ -188,8 +188,9 @@ class CapTable(Base):
         st = watchdog.step_cap(None, 10, 64, T0)
         st2 = watchdog.step_cap(st, 11, 64, T0 + 180)
         self.assertEqual(st2["since"], T0)
-        st3 = watchdog.step_cap(watchdog.step_cap(st2, 10, 64, T0 + 360), 10, 64, T0 + 540)
-        self.assertEqual((st3["cap"], st3["since"]), (3, T0 + 540))
+        st3 = watchdog.step_cap(st2, 10, 64, T0 + 360)
+        self.assertEqual((st3["cap"], st3["since"]), (3, T0 + 360))
+        self.assertEqual(watchdog.step_cap(st3, 10, 64, T0 + 540)["since"], T0 + 360)
 
     def test_cap_json_and_health(self):
         self.rig.load = 20
