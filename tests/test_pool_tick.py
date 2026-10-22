@@ -32,7 +32,8 @@ class FakeReview(types.ModuleType):
     def is_sensitive(self, files, labels, cfg):
         return "security" in labels or any(f.startswith("db/migrations/") for f in files)
 
-    def start(self, cfg, repo_key, pr, head_sha):
+    def start(self, cfg, repo_key, pr, head_sha, base_ref="main"):
+        self.bases = getattr(self, "bases", []) + [base_ref]
         run = "%s-%d-%s" % (repo_key, pr, head_sha[:8])
         self.started.append((repo_key, pr, head_sha))
         return run
@@ -127,7 +128,10 @@ class PoolTickTest(FleetTestCase):
 
     def gh_flush(self):
         g = self.gh
-        rows = [("pr list", "[]", 0), ("headRefOid", json.dumps({"headRefOid": g["head"]}), 0)]
+        rows = [("pr list", "[]", 0)]
+        if g.get("base"):
+            rows.append(("baseRefName", json.dumps({"baseRefName": g["base"]}), 0))
+        rows += [("headRefOid", json.dumps({"headRefOid": g["head"]}), 0)]
         if g["api"] is not None:
             rows.append(("pr diff", "\n".join(g["api"]) + "\n", 0))
         state = "SUCCESS" if g["checks"] == "green" else "FAILURE"
@@ -645,6 +649,33 @@ class PoolTickTest(FleetTestCase):
         self.run_tick("shadow", **self.real_metrics())
         self.assertEqual(self.kinds("lane_idle"), [])
 
+    def test_review_gets_the_prs_base_branch(self):
+        self.lane("a", "busy", 0, grew=True)
+        self.add(1, "pr_open", owner="a", pr=7, head_sha="abc12345def")
+        self.pr_green()
+        self.gh["base"] = "stack-1"
+        self.gh_flush()
+        self.run_tick()
+        self.assertEqual(self.review.bases, ["stack-1"])
+
+    def test_review_waits_when_the_base_is_unknown(self):
+        self.lane("a", "busy", 0, grew=True)
+        self.add(1, "pr_open", owner="a", pr=7, head_sha="abc12345def")
+        self.pr_green()
+        with mock.patch("fleetlib.pool.tick.base_ref", return_value=None):
+            self.run_tick()
+        self.assertEqual(self.review.started, [])
+
+    def test_a_failing_stall_sample_does_not_stop_the_watchdog(self):
+        class Boom(FakeMetrics):
+            def record_stall(self, *a):
+                raise RuntimeError("db locked")
+        self.lane("a", "busy", 0, grew=False)
+        for m in (0, 15, 25):
+            self.run_tick(now=NOW + m * 60, **{"fleetlib.pool.metrics": Boom()})
+        self.assertIn("stall sample failed", self.log_text())
+        self.assertTrue([r for r in self.db.execute("SELECT 1 FROM events WHERE detail LIKE '%busy but quiet%'")])
+
     def test_stall_is_recorded_when_the_quiet_event_fires(self):
         self.lane("a", "busy", 0, grew=False)
         for m in (0, 15, 25):
@@ -928,6 +959,17 @@ class PoolCliTest(FleetTestCase):
         plain = self.cli("status")
         self.assertEqual(plain.returncode, 0)
         self.assertIn("Lanes", plain.stdout)
+
+    def test_status_last_events_skips_samples(self):
+        self.queue.log_event(self.db, 1000, "T1", "a", "review", "CHANGES")
+        for i in range(30):
+            self.queue.log_event(self.db, 2000 + i, "", "a", "lane_idle", "ready")
+        self.queue.log_event(self.db, 3000, "", "a", "stall_detected", "12")
+        out = self.cli("status").stdout
+        events = out.split("Last events")[1]
+        self.assertIn("review", events)
+        self.assertNotIn("lane_idle", events)
+        self.assertNotIn("stall_detected", events)
 
     def test_tick_dry_run_from_cli(self):
         out = self.cli("tick", "--dry-run")

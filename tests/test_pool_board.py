@@ -58,14 +58,14 @@ class RenderTest(BoardBase):
     def test_pilot_targets_marked(self):
         with open(self.cfg["baseline_file"], "w") as f:
             json.dump({"2026-10-14": {"other": {"idle_with_work": 100, "tasks_merged": 1}}}, f)
-        for i in range(105):  # 105 idle-with-ready minutes over 2 lanes x 7 days = 7.5 per lane-day (92% down)
+        for i in range(10):  # 10 idle-with-ready minutes in the one (lane, day) pair that has samples (baseline 100)
             self.queue.log_event(self.db, NOW - 60 * i, "", "ux-ds2", "lane_idle", "ready")
         self.queue.log_event(self.db, NOW - 10, "T1", "ce-o7", "deliver", "card lost")
         rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW)}
         self.assertEqual(rows["idle-with-ready minutes per lane-day"][4], "PASS")
         self.assertEqual(rows["deliveries without a result"][3:], ("0", "MISS"))
         self.assertEqual(rows["dispatch interventions (7 days)"][4], "PASS")
-        for i in range(105, 600):  # now only ~50% down
+        for i in range(10, 600):  # now far above 20% of the baseline
             self.queue.log_event(self.db, NOW - 60 * i, "", "ux-ds2", "lane_idle", "ready")
         rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW)}
         self.assertEqual(rows["idle-with-ready minutes per lane-day"][4], "MISS")
@@ -102,7 +102,7 @@ class RenderTest(BoardBase):
         self.cfg["timezone"] = "Pacific/Kiritimati"  # UTC+14: NOW is already the next local day
         self.queue.log_event(self.db, NOW - 60, "", "ux-ds2", "lane_idle", "ready")
         rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW, days=1)}
-        self.assertEqual(rows["idle-with-ready minutes per lane-day"][1], "0.5")
+        self.assertEqual(rows["idle-with-ready minutes per lane-day"][1], "1.0")
 
     def test_render_uses_the_given_lane_states_and_never_asks_for_them(self):
         from fleetlib.pool.lanes import LaneState
@@ -481,3 +481,31 @@ class TickWiringTest(BoardBase):
         pub = self.run_ticks("dry", 5)
         pub.assert_not_called()
         self.assertEqual(self.board.read_series(), [])
+
+
+class SampleNoiseTest(BoardBase):
+    def test_idle_samples_do_not_push_real_events_out_or_change_the_readme(self):
+        self.queue.log_event(self.db, NOW - 500, "T1", "ce-o7", "review", "CHANGES")
+        before = self.board.render(self.db, self.cfg, NOW)
+        for i in range(60):
+            self.queue.log_event(self.db, NOW - 400 + i, "", "ux-ds2", "lane_idle", "ready")
+        self.queue.log_event(self.db, NOW - 3, "", "ce-o7", "stall_detected", "12")
+        after = self.board.render(self.db, self.cfg, NOW + 61)
+        self.assertNotIn("lane_idle", after)
+        self.assertNotIn("stall_detected", after)
+        self.assertIn("| review |", after)
+        self.assertEqual(self.board._stable(before.split("## Pilot")[0]), self.board._stable(after.split("## Pilot")[0]))
+
+    def test_idle_measure_divides_by_sampled_lane_days(self):
+        with open(self.cfg["baseline_file"], "w") as f:
+            json.dump({"2026-10-14": {"other": {"idle_with_work": 100, "tasks_merged": 1}}}, f)
+        for i in range(30):  # one lane, one day: 30 min / 1 pair = 30, not 30 / 14 lane-days
+            self.queue.log_event(self.db, NOW - 60 * i, "", "ux-ds2", "lane_idle", "ready")
+        rows = {m[0]: m for m in self.board.pilot_measures(self.db, self.cfg, NOW)}
+        r = rows["idle-with-ready minutes per lane-day"]
+        self.assertEqual((r[1], r[4]), ("30.0", "MISS"))
+
+    def test_cap_json_that_is_a_list_is_ignored(self):
+        with open(self.cfg["cap_file"], "w") as f:
+            json.dump([1, 2], f)
+        self.assertEqual(self.board._cap(self.cfg, NOW)[1], "computed")

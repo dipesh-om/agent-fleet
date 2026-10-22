@@ -36,6 +36,16 @@ def record_stall(db, now, lane, minutes) -> None:
 
 
 INTERVENTIONS = ("queue_set", "queue_dep", "lane_add")
+SAMPLED_KINDS = ("lane_idle", "stall_detected")  # one row per idle lane per tick: never shown as news
+KEEP_SAMPLES_S = 14 * 86400
+
+
+def prune(db, now) -> int:
+    """Delete samples older than 14 days (about 1,440 lane_idle rows per idle lane per day)."""
+    cur = db.execute("DELETE FROM events WHERE kind IN (%s) AND ts<?" % ",".join("?" * len(SAMPLED_KINDS)),
+                     SAMPLED_KINDS + (int(now) - KEEP_SAMPLES_S,))
+    db.commit()
+    return cur.rowcount
 
 
 def _bounds(day, cfg):
@@ -58,12 +68,14 @@ def daily(db, day: str, cfg=None) -> dict:
                       " ('lane_idle','stall_detected','deliver','gh_sync','queue_set','queue_dep','lane_add')"
                       " ORDER BY rowid", (lo, hi)).fetchall()
     out = {"day": day, "idle_with_ready_min": {}, "deliveries_without_result": 0, "refused": 0, "deliveries": 0,
-           "idle_samples": 0, "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0}
+           "idle_samples": 0, "idle_lanes": [], "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0}
     unresolved = {}
     for r in rows:
         kind, detail, lane = r["kind"], r["detail"] or "", r["lane"] or "unowned"
         if kind == "lane_idle":
             out["idle_samples"] += 1
+            if lane not in out["idle_lanes"]:
+                out["idle_lanes"].append(lane)
             if detail == "ready":
                 out["idle_with_ready_min"][lane] = out["idle_with_ready_min"].get(lane, 0) + TICK_MIN
         elif kind == "deliver":
@@ -152,10 +164,12 @@ def table(db, cfg, days: int, end_day: str) -> str:
     pilot = sorted((cfg.get("lanes") or {}))
     per = [daily(db, d, cfg) for d in window]
     lane_days = max(1, len(pilot) * len(window))
+    sampled_pairs = sum(1 for p in per for l in pilot if l in p["idle_lanes"])  # (lane, day) pairs with samples
     idle = {l: sum(p["idle_with_ready_min"].get(l, 0) for p in per) for l in pilot}
     merged = {l: sum(p["tasks_merged"].get(l, 0) for p in per) for l in pilot}
-    idle_mean, merged_mean = sum(idle.values()) / lane_days, sum(merged.values()) / lane_days
-    sampled = sum(p["idle_samples"] for p in per) > 0  # no lane_idle samples: the idle measure is unknown, not 0
+    idle_mean = sum(idle.values()) / sampled_pairs if sampled_pairs else 0.0
+    merged_mean = sum(merged.values()) / lane_days
+    sampled = sampled_pairs > 0  # no lane_idle samples: the idle measure is unknown, not 0
     base = baseline(cfg, window, set(pilot))
     detect = [p["detect_minutes"] for p in per if p["detect_minutes"] is not None]
     rows = [

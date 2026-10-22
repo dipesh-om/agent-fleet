@@ -3,7 +3,7 @@ PR head. You cannot edit files, push, call GitHub or run fleet commands, and you
 
 Review the change:
 
-1. Read the diff against the base: `git diff origin/main...HEAD` (and `git log origin/main..HEAD`). Read the
+1. Read the diff against the base: `git diff origin/{base}...HEAD` (and `git log origin/{base}..HEAD`). Read the
    changed files in full where the diff alone is not enough.
 2. Check correctness: logic errors, unhandled cases, broken callers, wrong assumptions about data or ordering.
 3. Check tests: every changed behaviour has a test that would fail without the change; tests assert results,

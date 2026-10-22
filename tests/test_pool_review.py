@@ -245,6 +245,69 @@ class PoolReviewTest(FleetTestCase):
         self.assertIn("a.txt", self.git("-C", wt, "diff", "--name-only", "origin/main...HEAD"))
         self.assertEqual(self.git("-C", wt, "remote").strip(), "")
 
+    def _origin(self):
+        bare = os.path.join(self.fleet.home, "origin.git")
+        self.git("init", "-q", "--bare", "-b", "main", bare)
+        self.git("-C", self.repo, "branch", "-M", "main")
+        self.git("-C", self.repo, "remote", "add", "origin", bare)
+        self.git("-C", self.repo, "push", "-q", "origin", "main")
+        self.git("-C", self.repo, "fetch", "-q", "origin")
+        return bare
+
+    def test_stale_local_base_is_refreshed_before_the_clone(self):
+        bare = self._origin()
+        # origin/main moves on (another clone pushes), the source repo's remote-tracking ref is now stale
+        other = os.path.join(self.fleet.home, "other")
+        self.git("clone", "-q", bare, other)
+        self.git("-C", other, "config", "user.email", "t@example.com")
+        self.git("-C", other, "config", "user.name", "T")
+        with open(os.path.join(other, "b.txt"), "w") as f:
+            f.write("b\n")
+        self.git("-C", other, "add", "-A")
+        self.git("-C", other, "commit", "-qm", "main moved")
+        self.git("-C", other, "push", "-q", "origin", "main")
+        new_main = self.git("-C", other, "rev-parse", "HEAD").strip()
+        self.git("-C", self.repo, "checkout", "-q", "-b", "feat")
+        sha2 = self.commit2()
+        run = self.review.start(self.cfg, "wb", 7, sha2, "main")
+        wt = os.path.join(self.queue.pool_dir(), "review", run)
+        self.addCleanup(lambda: self.wait_done(run))
+        self.assertEqual(self.git("-C", wt, "rev-parse", "refs/remotes/origin/main").strip(), new_main)
+
+    def test_stacked_base_is_fetched_and_in_the_brief(self):
+        bare = self._origin()
+        self.git("-C", self.repo, "checkout", "-q", "-b", "stack-1")
+        self.commit2()
+        self.git("-C", self.repo, "push", "-q", "origin", "stack-1")
+        self.git("-C", self.repo, "checkout", "-q", "-b", "stack-2")
+        with open(os.path.join(self.repo, "c.txt"), "w") as f:
+            f.write("c\n")
+        self.git("-C", self.repo, "add", "-A")
+        self.git("-C", self.repo, "commit", "-qm", "top")
+        sha3 = self.git("-C", self.repo, "rev-parse", "HEAD").strip()
+        self.git("-C", self.repo, "update-ref", "-d", "refs/remotes/origin/stack-1")  # not known locally
+        run = self.review.start(self.cfg, "wb", 7, sha3, "stack-1")
+        wt = os.path.join(self.queue.pool_dir(), "review", run)
+        self.addCleanup(lambda: self.wait_done(run))
+        names = self.git("-C", wt, "diff", "--name-only", "origin/stack-1...HEAD").split()
+        self.assertEqual(names, ["c.txt"])  # only the top PR's change, not the whole stack
+        os.environ["STUB_REVIEW"] = "ok"
+        self.wait_done(run)
+        with open(os.path.join(self.fleet.home, ".stub", "claude.argv." + run)) as f:
+            argv = f.read()
+        self.assertIn("origin/stack-1...HEAD", argv)
+        self.assertNotIn("origin/main", argv)
+
+    def test_bad_base_ref_is_refused(self):
+        for bad in ("", "--upload-pack=x", "a..b", "x y", "-x"):
+            with self.assertRaises(self.review.ReviewError):
+                self.review.start(self.cfg, "wb", 7, self.sha, bad)
+
+    def test_unfetchable_base_is_an_error_not_a_stale_diff(self):
+        self._origin()
+        with self.assertRaises(self.review.ReviewError):
+            self.review.start(self.cfg, "wb", 7, self.sha, "no-such-branch")
+
     def test_meta_write_failure_kills_the_reviewer(self):
         procs = []
         real = subprocess.Popen

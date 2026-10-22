@@ -185,7 +185,6 @@ def _cap(cfg, now):
     try:
         with open(config._expand(cfg.get("cap_file") or config.DEFAULTS["cap_file"])) as f:
             d = json.load(f)
-        since = d.get("since")
         if isinstance(d, dict) and isinstance(d.get("cap"), int) and not isinstance(d["cap"], bool):
             fresh = os.stat(config._expand(cfg["cap_file"])).st_mtime
             if now - fresh <= CAP_FRESH_S:
@@ -310,7 +309,7 @@ def _reviews(db, now):
 def _events(db):
     rows = []
     for e in db.execute("SELECT e.ts, e.kind, e.task, e.lane, t.pr FROM events e LEFT JOIN tasks t ON t.id=e.task"
-                        " ORDER BY e.rowid DESC LIMIT 20"):
+                        " WHERE e.kind NOT IN (?,?) ORDER BY e.rowid DESC LIMIT 20", metrics.SAMPLED_KINDS):
         rows.append([_hm(e["ts"]), _cell(e["kind"]), _cell(e["task"]), _cell(e["lane"]), _pr(e["pr"])])
     return "## Events (last 20)\n\n" + _table(["time (UTC)", "kind", "task", "lane", "PR"], rows)
 
@@ -324,10 +323,11 @@ def pilot_measures(db, cfg, now, days=7):
     pilot = sorted(cfg.get("lanes") or {})
     per = [metrics.daily(db, d, cfg) for d in window]
     lane_days = max(1, len(pilot) * len(window))
-    idle = sum(sum(p["idle_with_ready_min"].values()) for p in per) / lane_days
+    pairs = sum(1 for p in per for l in pilot if l in p["idle_lanes"])  # (lane, day) pairs that have samples
+    idle = sum(sum(v for l, v in p["idle_with_ready_min"].items() if l in pilot) for p in per) / pairs if pairs else 0.0
     merged = sum(sum(p["tasks_merged"].values()) for p in per) / lane_days
     base = metrics.baseline(cfg, window, set(pilot))
-    sampled = sum(p["idle_samples"] for p in per) > 0
+    sampled = pairs > 0
     deliveries = sum(p["deliveries"] for p in per)
     undelivered = sum(p["deliveries_without_result"] for p in per)
     detect = [p["detect_minutes"] for p in per if p["detect_minutes"] is not None]
@@ -474,6 +474,8 @@ def _verify_origin(git, clone, remote):
             raise BoardError("board_clone origin %s is not board_repo" % u)
     if _name(_canon(fetch[0])) != REPO_NAME:
         raise BoardError("board_clone origin is not named %s" % REPO_NAME)
+    if git(clone, "config", "--get-regexp", r"^url\..*insteadof$", check=False).stdout.strip():
+        raise BoardError("board_clone has a url rewrite rule (insteadOf)")
     if git(clone, "ls-remote", "--get-url", remote).stdout.strip() != remote:
         raise BoardError("a url rewrite rule applies to board_repo")
 

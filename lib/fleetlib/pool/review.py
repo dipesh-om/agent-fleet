@@ -120,7 +120,7 @@ def _supersede(rdir, repo_key, pr):
                 pass
 
 
-def start(cfg, repo_key, pr, head_sha) -> str:
+def start(cfg, repo_key, pr, head_sha, base_ref="main") -> str:
     """Start a read-only reviewer for `head_sha` of PR `pr`. Returns the run id `<repo>-<pr>-<sha8>`.
 
     The reviewer runs in a throwaway `git clone --shared --no-checkout` under review/<run id>, detached at the
@@ -135,6 +135,9 @@ def start(cfg, repo_key, pr, head_sha) -> str:
         raise ReviewError("unknown repo " + str(repo_key))
     if not re.fullmatch(r"[0-9a-fA-F]{8,64}", str(head_sha)):
         raise ReviewError("bad head sha")
+    base_ref = "main" if base_ref is None else str(base_ref)
+    if not BASE_RE.fullmatch(base_ref) or ".." in base_ref or base_ref.endswith((".lock", "/", ".")):
+        raise ReviewError("bad base ref")
     rdir = _review_dir()
     pr = int(pr)
     _supersede(rdir, repo_key, pr)
@@ -145,10 +148,10 @@ def start(cfg, repo_key, pr, head_sha) -> str:
         shutil.rmtree(wt, ignore_errors=True)
         raise ReviewError("cannot clone " + repo_key)
     try:
-        _prepare(repo["path"], wt, head_sha)
+        _prepare(repo["path"], wt, head_sha, base_ref)
         full = _git(["-C", wt, "rev-parse", "HEAD"]).stdout.strip()
         with open(_share("review-brief.md")) as f:
-            brief = f.read().rstrip() + f"\n\nThis review is for PR #{pr}. The head commit is {full}.\n"
+            brief = f.read().replace("{base}", base_ref).rstrip() + f"\n\nThis review is for PR #{pr}. The head commit is {full}.\n"
         with open(_share("review.schema.json")) as f:
             schema = json.dumps(json.load(f))
     except Exception:
@@ -185,15 +188,33 @@ def start(cfg, repo_key, pr, head_sha) -> str:
     return run_id
 
 
-def _prepare(src, wt, head_sha):
-    """Check `head_sha` out detached in the clone; fetch it into the source repo first when it is missing."""
+BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def _fetch_base(src, base_ref):
+    """Bring the PR's base branch up to date in the source's refs/remotes/origin/<base>. A source without an
+    origin remote has nothing to fetch (local-only repo); with one, a failed fetch is an error, never a stale base."""
+    if _git(["-C", src, "remote", "get-url", "origin"]).returncode != 0:
+        return
+    try:
+        r = _git(["-C", src, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (base_ref, base_ref)],
+                 timeout=30)
+    except subprocess.TimeoutExpired:
+        raise ReviewError("timed out fetching base " + base_ref)
+    if r.returncode != 0:
+        raise ReviewError("cannot fetch base " + base_ref)
+
+
+def _prepare(src, wt, head_sha, base_ref="main"):
+    """Check `head_sha` out detached in the clone; fetch it (and the base branch) into the source repo first."""
     if _git(["-C", wt, "cat-file", "-e", head_sha + "^{commit}"]).returncode != 0:
         try:
             _git(["-C", src, "fetch", "-q", "origin", head_sha], timeout=30)
         except subprocess.TimeoutExpired:
             raise ReviewError("timed out fetching " + head_sha[:8])
+    _fetch_base(src, base_ref)
     # drop the remote first (this also deletes refs/remotes/origin/*), then copy the source's remote-tracking
-    # refs in by explicit refspec, so `git diff origin/main...HEAD` works in the clone and nothing can be fetched
+    # refs in by explicit refspec, so `git diff origin/<base>...HEAD` works in the clone and nothing can be fetched
     _git(["-C", wt, "remote", "remove", "origin"])
     _git(["-C", wt, "fetch", "-q", src, "+refs/remotes/origin/*:refs/remotes/origin/*"])
     if _git(["-C", wt, "checkout", "-q", "--detach", head_sha]).returncode != 0:

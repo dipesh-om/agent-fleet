@@ -74,7 +74,8 @@ def status_text(now) -> str:
     out += ["", "## Running reviews"] + (["- %s (#%s %s)" % (k, v.get("pr"), v.get("task")) for k, v in running.items()]
                                           or ["none"])
     out += ["", "## Last events"]
-    rows = db.execute("SELECT ts, task, lane, kind, detail FROM events ORDER BY rowid DESC LIMIT 10").fetchall()
+    rows = db.execute("SELECT ts, task, lane, kind, detail FROM events WHERE kind NOT IN (?,?) ORDER BY rowid DESC LIMIT 10",
+                      metrics.SAMPLED_KINDS).fetchall()
     out += ["- %s %s %s%s" % (time.strftime("%m-%d %H:%M", time.localtime(r["ts"])), r["kind"], r["detail"],
                               " (%s)" % r["task"] if r["task"] else "") for r in rows] or ["none"]
     return "\n".join(out) + "\n"

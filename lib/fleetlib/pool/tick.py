@@ -113,6 +113,15 @@ def pr_info(full, n):
     return files, labels
 
 
+def base_ref(full, n):
+    """The PR's base branch name, or None when gh failed (a stacked PR's base is not main)."""
+    d = github.gh_json(_home(), "pr", "view", str(n), "-R", full, "--json", "baseRefName")
+    if not isinstance(d, dict):
+        return None
+    b = d.get("baseRefName")
+    return b if isinstance(b, str) and b else "main"
+
+
 def live_head(full, n):
     d = github.gh_json(_home(), "pr", "view", str(n), "-R", full, "--json", "headRefOid")
     return d.get("headRefOid") if isinstance(d, dict) else None
@@ -550,7 +559,11 @@ class Tick:
                 self.planned.add(tid)
                 self.log("%swould start review #%s %s at %s" % ("dry: " if self.dry else "", n, tid, sha[:8]))
                 continue
-            run_id = review.start(self.cfg, repo_key, n, sha)
+            base = base_ref(full, n)
+            if base is None:
+                self.log("review waits: base branch of #%s unknown" % n)
+                continue
+            run_id = review.start(self.cfg, repo_key, n, sha, base)
             running[run_id] = {"task": tid, "pr": n, "repo": repo_key, "full": full, "head_sha": sha,
                                "started": self.now}
             self._save("reviews.json", self.reviews)
@@ -605,6 +618,11 @@ class Tick:
             p = os.path.join(queue.pool_dir(), "metrics", day + ".json")
             if not os.path.exists(p):
                 paths.private_dir(os.path.dirname(p))
+                if hasattr(metrics, "prune"):  # once a day, with the daily file
+                    try:
+                        metrics.prune(self.db, self.now)
+                    except Exception as e:
+                        self.log("sample prune failed: %s" % type(e).__name__)
                 data = metrics.daily(self.db, day, self.cfg)
                 tmp = "%s.%d.tmp" % (p, os.getpid())
                 with paths.open_private(tmp) as f:
@@ -615,7 +633,10 @@ class Tick:
         """Log a `stall_detected` sample (minutes from the stall's start to this event) when metrics is installed."""
         metrics = _mod("metrics")
         if metrics is not None and self.live and self.db is not None:
-            metrics.record_stall(self.db, self.now, lane, minutes)
+            try:
+                metrics.record_stall(self.db, self.now, lane, minutes)
+            except Exception as e:  # a sample is never worth the rest of the watchdog
+                self.log("stall sample failed: %s" % type(e).__name__)
 
     def _reasons(self, reasons):
         """Task 13: one reason per lane. Facts are what the pool knows without reading panes (never stored)."""

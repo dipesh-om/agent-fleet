@@ -112,7 +112,7 @@ class PoolMetricsTest(FleetTestCase):
 
     def test_empty_db(self):
         d = self.metrics.daily(self.db, DAY, self.cfg)
-        self.assertEqual(d, {"day": DAY, "idle_with_ready_min": {}, "deliveries_without_result": 0,
+        self.assertEqual(d, {"day": DAY, "idle_with_ready_min": {}, "idle_lanes": [], "deliveries_without_result": 0,
                              "detect_minutes": None, "tasks_merged": {}, "dispatch_interventions": 0,
                              "refused": 0, "deliveries": 0, "idle_samples": 0})
 
@@ -176,6 +176,26 @@ class PoolMetricsTest(FleetTestCase):
         self.assertEqual(row["deliveries_without_result"][1], "0")
         self.assertIn("ce-o7", out)
         self.assertIn("-96.7%", out)  # (3 - 90) / 90
+
+    def test_table_idle_mean_divides_by_sampled_lane_days(self):
+        # 2 lanes x 3 days = 6 lane-days, but only one lane on one day has samples: 20 min / 1, not 20 / 6
+        for i in range(20):
+            self.metrics.record_idle(self.db, D0 + 3600 + 60 * i, "ce-o7", True)
+        row = {l.split()[0]: l.split() for l in self.metrics.table(self.db, self.cfg, 3, DAY).splitlines()}
+        self.assertEqual(row["idle_with_ready_min"][1], "20.0")
+        for i in range(10):  # a second day, second lane: 30 / 2 pairs
+            self.metrics.record_idle(self.db, D0 + 86400 + 60 * i, "ux-ds2", True)
+        row = {l.split()[0]: l.split() for l in self.metrics.table(self.db, self.cfg, 3, "2026-10-%02d" % (int(DAY[-2:]) + 1)).splitlines()}
+        self.assertEqual(row["idle_with_ready_min"][1], "15.0")
+
+    def test_prune_drops_old_samples_only(self):
+        now = D0 + 30 * 86400
+        self.ev(now - 15 * 86400, "ce-o7", "lane_idle", "ready")
+        self.ev(now - 15 * 86400, "ce-o7", "stall_detected", "9")
+        self.ev(now - 15 * 86400, "ce-o7", "review", "MERGE-OK")
+        self.ev(now - 86400, "ce-o7", "lane_idle", "ready")
+        self.assertEqual(self.metrics.prune(self.db, now), 2)
+        self.assertEqual(sorted(r[0] for r in self.db.execute("SELECT kind FROM events")), ["lane_idle", "review"])
 
     def test_table_without_baseline_shows_na(self):
         self.seed_week()
