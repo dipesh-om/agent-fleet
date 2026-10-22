@@ -118,3 +118,33 @@ class PoolGhSyncTest(FleetTestCase):
         self.assertEqual(self.sync(), [])
         self.assertEqual(self.queue.get(self.db, tid)["state"], "pr_open")
         self.assertEqual(self.queue.get(self.db, other)["state"], "pr_open")
+
+    def test_pr_repo_stored_and_cross_repo_merge_needs_title(self):
+        self.repos = {"wb": "o/wb", "af": "o/af"}
+        a = self.add(10, "claimed", owner="l")
+        self.reply([], "o/wb")
+        self.reply([pr(10, title="CLEAN4-T10: x", branch="zz", sha="s10")], "o/af")
+        self.assertEqual(self.sync(), ["CLEAN4-T10 -> pr_open (#10)"])
+        row = self.queue.get(self.db, a)
+        self.assertEqual((row["pr"], row["pr_repo"], row["head_sha"]), (10, "o/af", "s10"))
+        # a merged PR in another repo, linked only by its branch name, does not mark a task merged
+        b = self.add(11, "claimed", owner="l")
+        os.unlink(os.path.join(self.fleet.home, ".stub", "gh.replies"))
+        self.reply([], "o/wb")
+        self.reply([pr(3, title="unrelated", branch="clean4-t11-x", state="MERGED", merged="t")], "o/af")
+        self.sync()
+        self.assertEqual(self.queue.get(self.db, b)["state"], "claimed")
+        # ... but the title prefix does
+        os.unlink(os.path.join(self.fleet.home, ".stub", "gh.replies"))
+        self.reply([], "o/wb")
+        self.reply([pr(3, title="CLEAN4-T11: done", branch="x", state="MERGED", merged="t")], "o/af")
+        self.sync()
+        row = self.queue.get(self.db, b)
+        self.assertEqual((row["state"], row["pr_repo"]), ("merged", "o/af"))
+
+    def test_same_repo_merge_by_branch_still_counts(self):
+        tid = self.add(12, "claimed", owner="l")
+        self.reply([pr(4, title="no prefix", branch="clean4-t12-x", state="MERGED", merged="t")])
+        self.sync()
+        self.assertEqual(self.queue.get(self.db, tid)["state"], "merged")
+

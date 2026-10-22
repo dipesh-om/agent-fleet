@@ -11,15 +11,30 @@ from . import config, hooks, importer, lanes, queue, tick
 
 def _hook(kind):
     """Run a hook: print only the JSON dict; on any error log to hooks.log and print nothing. Always 0."""
+    import signal
+
+    def _late(*_):
+        raise TimeoutError("hook deadline")
     try:
-        payload = json.loads(sys.stdin.read())
-        if not isinstance(payload, dict):
-            raise ValueError("hook payload is not an object")
-        out = hooks.stop_hook(payload, int(time.time())) if kind == "stop" else hooks.session_start_hook(payload)
-        if out is not None:
-            sys.stdout.write(json.dumps(out) + "\n")
-    except BaseException as e:  # a hook bug must never trap a lane
-        hooks.log_error("hook " + str(kind), e)
+        signal.signal(signal.SIGALRM, _late)
+        signal.alarm(hooks.HOOK_DEADLINE_S)  # backstop: a hook that cannot finish in time exits 0, silent
+    except (ValueError, OSError):
+        pass
+    try:  # the alarm can land anywhere up to the final alarm(0): nothing it raises may leave this function
+        try:
+            payload = json.loads(sys.stdin.read())
+            if not isinstance(payload, dict):
+                raise ValueError("hook payload is not an object")
+            out = hooks.stop_hook(payload, int(time.time())) if kind == "stop" else hooks.session_start_hook(payload)
+            if out is not None:
+                sys.stdout.write(json.dumps(out) + "\n")
+        except BaseException as e:  # a hook bug must never trap a lane
+            signal.alarm(0)  # first: logging must not be interrupted, and the alarm must not fire again
+            hooks.log_error("hook " + str(kind), e)
+        finally:
+            signal.alarm(0)
+    except BaseException:  # the deadline fired inside the handler above
+        signal.alarm(0)
     return 0
 
 

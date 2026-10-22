@@ -1,4 +1,4 @@
-"""Pool configuration: ~/fleet/pool/pool.yaml over built-in defaults (a missing file means defaults)."""
+"""Pool configuration: ~/fleet/pool/pool.yaml over built-in defaults (a missing or unreadable file means shadow mode)."""
 import copy
 import os
 
@@ -17,6 +17,9 @@ SENSITIVE_PATHS = [
 ]
 
 DEFAULTS = {
+    # Only the exact string "live" acts. Anything else (shadow, a typo, a wrong type, no key) is shadow, which makes
+    # `tick` inert and the Stop/SessionStart hooks do nothing. Going live is an explicit `mode: live` in pool.yaml.
+    "mode": "shadow",
     "repos": {
         "workflow-builder": {"gh": "dipesh-om/workflow-builder", "path": "~/work/workflow-builder"},
         "agent-fleet": {"gh": "dipesh-om/agent-fleet", "path": "~/work/agent-fleet"},
@@ -44,15 +47,23 @@ def path() -> str:
     return os.path.join(paths.home(), "fleet", "pool", "pool.yaml")
 
 
+def is_live(cfg) -> bool:
+    """True only for the exact string "live". Every other value, of any type, means shadow."""
+    mode = cfg.get("mode") if isinstance(cfg, dict) else None
+    return isinstance(mode, str) and mode == "live"
+
+
 def load() -> dict:
     cfg = copy.deepcopy(DEFAULTS)
     try:
         with open(path()) as f:
             data = yaml.safe_load(f)
-    except (OSError, yaml.YAMLError):
+    except (OSError, yaml.YAMLError, ValueError):  # a missing, half-edited or undecodable file fails closed
         data = None
     if isinstance(data, dict):
         cfg.update({k: v for k, v in data.items() if v is not None})
+    else:
+        cfg["mode"], cfg["lanes"] = "shadow", {}  # no usable config: shadow, and no lane is acted on
     for k in ("cap_file", "alerts_dir"):
         cfg[k] = _expand(cfg[k])
     repos = cfg.get("repos")
