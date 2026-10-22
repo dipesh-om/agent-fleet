@@ -51,7 +51,8 @@ class Rig:
         self.status = {}        # lane -> busy/idle
         self.panes = {}         # window -> raw capture, or list of captures (consumed one per call, last repeats)
         self.mtime = {}         # cwd -> transcript mtime
-        self.load = 3.0
+        self.load = 3.0         # 5-minute load average (None: unreadable)
+        self.mem = 64.0         # MemAvailable in GiB (None: unreadable)
         self.keys = []
         self.nudges = []
         self.nudge_ok = True
@@ -72,7 +73,7 @@ class Rig:
             agents=agents, windows=lambda: list(self.status), capture=capture,
             press_enter=lambda w: self.keys.append(w),
             nudge=lambda m: (self.nudges.append(m), self.nudge_ok)[1],
-            load=lambda: self.load, transcript_mtime=lambda cwd: self.mtime.get(cwd),
+            load5=lambda: self.load, mem_gib=lambda: self.mem, transcript_mtime=lambda cwd: self.mtime.get(cwd),
             sleep=lambda s: (self.sleeps.append(s), setattr(self, "now", self.now + s))[0],
             clock=lambda: self.now)
 
@@ -145,30 +146,64 @@ class PaneParse(Base):
 
 
 class CapTable(Base):
-    def test_target_levels(self):
-        for load, cap in [(0, 16), (15.9, 16), (16, 8), (27.9, 8), (28, 3), (40, 3), (40.1, 1), (90, 1)]:
-            self.assertEqual(watchdog.cap_from_load(load), cap, load)
+    def test_target_table(self):
+        for load, mem, cap in [(10, 64, 3), (10, 35, 2), (10, 29.9, 1), (10, 30, 2), (31, 64, 1), (30.1, 64, 1),
+                               (30, 64, 2), (22, 64, 2), (21.9, 64, 3), (21.9, 40, 3), (21.9, 39.9, 2),
+                               (25, 64, 2), (None, 64, 1), (10, None, 1), (None, None, 1)]:
+            self.assertEqual(watchdog.cap_from(load, mem), cap, (load, mem))
+
+    def test_only_caps_1_2_3(self):
+        self.assertFalse(hasattr(watchdog, "CAP_LEVELS"))
+        for load in (0, 15, 25, 35, 99):
+            for mem in (1, 35, 99):
+                self.assertIn(watchdog.cap_from(load, mem), (1, 2, 3))
+
+    def test_missing_state_is_failsafe_one_then_two_readings_raise(self):
+        st = watchdog.step_cap(None, 10, 64, T0)
+        self.assertEqual(st["cap"], 1)
+        st = watchdog.step_cap(st, 10, 64, T0 + 180)
+        self.assertEqual(st["cap"], 1)
+        st = watchdog.step_cap(st, 10, 64, T0 + 360)
+        self.assertEqual(st["cap"], 3)
+
+    def test_corrupt_state_is_failsafe(self):
+        os.makedirs(os.path.join(self.coord, "watchdog"))
+        for body in ("{not json", '{"cap": {"cap": 16, "load": 1, "since": 1}}', '{"cap": {"cap": "x"}}', '{"cap": []}'):
+            with open(os.path.join(self.coord, "watchdog", "state.json"), "w") as f:
+                f.write(body)
+            self.rig.run(0)
+            self.assertEqual(self.rig.read("watchdog", "cap.json")["cap"], 1, body)
 
     def test_hysteresis_sequence(self):
-        # (load, expected cap after the run): lower at once, raise only on the 2nd consecutive better run
-        seq = [(10, 16), (20, 8), (10, 8), (10, 16), (30, 3), (45, 1), (30, 1), (30, 3),
-               (10, 3), (30, 3), (10, 3), (10, 16), (50, 1), (10, 1), (20, 8), (20, 8)]
+        # (load5, mem GiB, cap after): lower at once, raise after 2 readings that agree on a higher target
+        seq = [(10, 64, 1), (10, 64, 1), (10, 64, 3), (31, 64, 1), (10, 64, 1), (25, 64, 1), (25, 64, 2),
+               (10, 64, 2), (10, 64, 3), (25, 64, 2), (10, 20, 1), (10, 64, 1), (10, 35, 2), (None, 64, 1),
+               (10, 64, 1), (10, 64, 2), (10, 64, 2), (10, 64, 3)]
         st = None
-        for i, (load, want) in enumerate(seq):
-            st = watchdog.step_cap(st, load, T0 + i * 180)
-            self.assertEqual(st["cap"], want, (i, load))
+        for i, (load, mem, want) in enumerate(seq):
+            st = watchdog.step_cap(st, load, mem, T0 + i * 180)
+            self.assertEqual(st["cap"], want, (i, load, mem))
 
     def test_since_changes_only_with_cap(self):
-        st = watchdog.step_cap(None, 10, T0)
-        st2 = watchdog.step_cap(st, 11, T0 + 180)
+        st = watchdog.step_cap(None, 10, 64, T0)
+        st2 = watchdog.step_cap(st, 11, 64, T0 + 180)
         self.assertEqual(st2["since"], T0)
-        st3 = watchdog.step_cap(st2, 20, T0 + 360)
-        self.assertEqual(st3["since"], T0 + 360)
+        st3 = watchdog.step_cap(watchdog.step_cap(st2, 10, 64, T0 + 360), 10, 64, T0 + 540)
+        self.assertEqual((st3["cap"], st3["since"]), (3, T0 + 540))
 
-    def test_cap_json_written(self):
+    def test_cap_json_and_health(self):
         self.rig.load = 20
+        self.rig.mem = 64
         self.rig.run()
-        self.assertEqual(self.rig.read("watchdog", "cap.json"), {"cap": 8, "load": 20, "since": T0})
+        want = {"cap": 1, "load5": 20, "mem_available_gib": 64, "since": T0}
+        self.assertEqual(self.rig.read("watchdog", "cap.json"), want)
+        self.assertEqual(self.rig.read("watchdog", "health.json")["cap"], want)
+
+    def test_unreadable_inputs_give_one(self):
+        self.rig.load = None
+        self.rig.run()
+        self.assertEqual(self.rig.read("watchdog", "cap.json")["cap"], 1)
+        self.assertIsNone(self.rig.read("watchdog", "cap.json")["load5"])
 
 
 class UndeliveredInput(Base):
@@ -268,16 +303,16 @@ class IdleWithWork(Base):
 class Cooldown(Base):
     def test_alert_cooldown_30_min(self):
         self.rig.status = {"lane-a": "idle", "lane-b": "idle"}
+        self.rig.panes = {l: pane(footer="3% until auto-compact") for l in self.rig.status}
         self.rig.run(0)
-        self.rig.run(16)
-        first = self.rig.inbox()
-        self.assertEqual(len(first), 1)
         self.rig.run(3)
         self.rig.run(3)
-        self.assertEqual(self.rig.inbox(), first)         # still cooling down
+        self.assertEqual(len([a for a in watchdog.last_alerts(self.rig.coord) if "context" in a]), 0)
+        first = [f for f in self.rig.inbox() if f.endswith("-watchdog.md")]
+        self.assertEqual(len(first), 1)                   # only the first run alerted
         self.rig.run(30)
-        self.assertGreaterEqual(len(self.rig.inbox()), 1)
-        self.assertEqual(len(watchdog.last_alerts(self.rig.coord)), 2)   # both lanes again
+        ctx = [a for a in watchdog.last_alerts(self.rig.coord) if "context" in a]
+        self.assertEqual(len(ctx), 2)                     # both lanes again, after the cooldown
 
 
 class HungSubagent(Base):
@@ -291,7 +326,7 @@ class HungSubagent(Base):
     def test_quiet_transcript_is_hung(self):
         self.rig.mtime = {"/w/lane-a": T0 - 25 * MIN}
         self.rig.run(0)
-        self.assertIn("lane lane-a: subagent 'Waiting on shard 8 results.' looks hung (61m, transcript quiet)",
+        self.assertIn("lane lane-a: subagent hung (61m, transcript quiet)",
                       watchdog.last_alerts(self.rig.coord))
         self.assertEqual(self.rig.keys, [])               # never kills or types
 
