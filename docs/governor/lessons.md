@@ -10,6 +10,8 @@ The rules themselves live in [playbook.md](playbook.md). Add new lessons at the 
 
 | date | what happened | rule | status |
 |---|---|---|---|
+| 23 Oct | the same ~7 integration files and 3 e2e tests failed on unrelated PRs; PRs sat open 24–47 h; the full suite never ran on main | fix or quarantine (owner, expiry ≤48 h) shared failures centrally; run the suite on main; failures only in the known list count as green for review | manual; todo: HYG-INT-3, HYG-E2E-1, HYG-MAIN-CI |
+| 23 Oct | a lane's tools read config from another lane's working copy (the old workspace id); two blocks and a needless mint attempt; the key already existed | every lane gets its own clone or worktree; check stored credentials before minting | manual; todo: per-lane clone in launch |
 | 23 Oct | one wall-clock-budget test (`test_say` restore budget) failed on a busy runner; a single runner queued 12 runs, half of them push and PR duplicates | tests use a fake clock, never wall-clock speed; cancel queued duplicate push runs; one run per change | manual (cancel); todo: FLEET-CI-2 fake clock, FLEET-CI-3 |
 | 23 Oct | 2 more workflow-builder runners (4 → 6) went straight to busy: jobs had been queueing 17–38 min | add runners when all are busy >⅓ of the time and memory allows | manual (sudo script) |
 | 23 Oct | idle time by reason (11.5 h): finished-not-reassigned 45%, context_full 23%, CI 22%, review 11% | measure idle minutes per reason; reassign within 15 min; act on context_full | board; FLEET-POOL (no_work), manual (/clear) |
