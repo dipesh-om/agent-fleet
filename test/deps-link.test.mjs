@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as store from '../lib/deps/store.mjs';
 import { buildStore, check, detach, ensureStore, linkFarm, lockHash, planLink, removeStore, retainStores, scanInUse, sweepLeftovers, storeDir, workspacesOf } from '../lib/deps/store.mjs';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'deps-link');
@@ -94,8 +95,8 @@ test('a stale lock of a dead process is taken over; a failed install leaves no s
   const f = await fixture('lock v3');
   try {
     const hash = await lockOf(f.repo);
-    await fsp.mkdir(path.join(f.root, `${hash}.lock`), { recursive: true });
-    await fsp.writeFile(path.join(f.root, `${hash}.lock`, 'pid'), '2147483646');
+    await fsp.mkdir(f.root, { recursive: true });
+    await fsp.writeFile(path.join(f.root, `${hash}.lock`), '2147483646\n');
     await assert.rejects(ensureStore({ repo: f.repo, hash, run: async () => { throw new Error('npm failed'); }, root: f.root, pollMs: 5 }), /npm failed/);
     assert.deepEqual((await fsp.readdir(f.root)).filter((e) => e.startsWith(hash)), [], 'neither store, temp dir nor lock remains');
     await ensureStore({ repo: f.repo, hash, run: fakeRun, root: f.root, pollMs: 5 });
@@ -307,7 +308,8 @@ test('a lock whose owner died before writing its pid is taken over; sweepLeftove
   const f = await fixture();
   try {
     const hash = await lockOf(f.repo);
-    await fsp.mkdir(path.join(f.root, `${hash}.lock`), { recursive: true });
+    await fsp.mkdir(f.root, { recursive: true });
+    await fsp.writeFile(path.join(f.root, `${hash}.lock`), '');
     const old = new Date(Date.now() - 120000);
     await fsp.utimes(path.join(f.root, `${hash}.lock`), old, old);
     const r = await ensureStore({ repo: f.repo, hash, run: fakeRun, root: f.root, pollMs: 5 });
@@ -391,10 +393,8 @@ test('--gc skips a store whose lock is held by a live process and takes over a s
       const t = new Date(Date.now() - (8 - i) * 2 * 86400000);
       await fsp.utimes(path.join(f.root, h), t, t);
     }
-    await fsp.mkdir(path.join(f.root, `${hashes[0]}.lock`));
-    await fsp.writeFile(path.join(f.root, `${hashes[0]}.lock`, 'pid'), String(process.pid)); // alive
-    await fsp.mkdir(path.join(f.root, `${hashes[1]}.lock`));
-    await fsp.writeFile(path.join(f.root, `${hashes[1]}.lock`, 'pid'), deadPid()); // stale
+    await fsp.writeFile(path.join(f.root, `${hashes[0]}.lock`), `${process.pid}\n`); // alive
+    await fsp.writeFile(path.join(f.root, `${hashes[1]}.lock`), `${deadPid()}\n`); // stale
     const empty = path.join(f.dir, 'nowt');
     await fsp.mkdir(empty);
     const r = bin('--gc', empty);
@@ -424,14 +424,13 @@ test('two runs on one worktree: the second waits a bounded time and exits non-ze
   const { f, bin, wt } = await binFixture('lock wt');
   try {
     const lock = path.join(wt, '.deps-link.lock');
-    await fsp.mkdir(lock);
-    await fsp.writeFile(path.join(lock, 'pid'), String(process.pid));
+    await fsp.writeFile(lock, `${process.pid}\n`);
     const t0 = Date.now();
     const r = bin(wt);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /another deps-link/);
     assert.ok(Date.now() - t0 < 10000);
-    await fsp.writeFile(path.join(lock, 'pid'), deadPid());
+    await fsp.writeFile(lock, `${deadPid()}\n`);
     assert.equal(bin(wt).status, 0, 'stale lock taken over');
     assert.ok(!fs.existsSync(lock), 'lock released');
   } finally { await clean(f); }
@@ -447,5 +446,142 @@ test('--check exits non-zero for a writable shared file and prints the detach hi
     assert.equal(r.status, 1);
     assert.match(r.stdout, /writable file/);
     assert.match(r.stderr, /deps-link --detach/);
+  } finally { await clean(f); }
+});
+
+// ---- review round 2 ----
+test('lock file: exactly one of many concurrent takers of a stale lock wins; a young pid-less file is never taken; a reused pid is stale', async () => {
+  const f = await fixture();
+  try {
+    const lock = path.join(f.dir, 'x.lock');
+    await fsp.writeFile(lock, `${deadPid()}\n`);
+    const results = await Promise.all(Array.from({ length: 12 }, async () => {
+      for (;;) { const r = await store.tryLock(lock); if (r !== 'retry') return r; }
+    }));
+    assert.equal(results.filter((r) => r === 'held').length, 1);
+    assert.equal(results.filter((r) => r === 'busy').length, 11);
+    await store.unlock(lock);
+    assert.ok(!fs.existsSync(lock), 'released');
+    await fsp.writeFile(lock, ''); // the owner is between open and write: young, no pid
+    assert.equal(await store.tryLock(lock), 'busy');
+    const old = new Date(Date.now() - 120000);
+    await fsp.utimes(lock, old, old);
+    assert.equal(await store.tryLock(lock), 'retry');
+    assert.equal(await store.tryLock(lock), 'held');
+    await store.unlock(lock);
+    if (fs.existsSync('/proc/self/stat')) { // our pid, but a start time that is not ours: the pid was reused
+      await fsp.writeFile(lock, `${process.pid}\n1\nabc\n`);
+      assert.equal(await store.tryLock(lock), 'retry');
+    }
+    // unlock never removes a lock somebody else holds now
+    await fsp.rm(lock, { force: true });
+    assert.equal(await store.tryLock(lock), 'held');
+    await fsp.writeFile(lock, '999999999\n');
+    await store.unlock(lock);
+    assert.ok(fs.existsSync(lock));
+  } finally { await clean(f); }
+});
+
+test('the worktree lock lives in the git dir, not in the working tree; outside a repo it falls back and is excluded', async () => {
+  const f = await fixture();
+  try {
+    const wt = path.join(f.dir, 'gwt');
+    await fsp.mkdir(wt);
+    execFileSync('git', ['init', '-q'], { cwd: wt });
+    const p = await store.worktreeLockPath(wt);
+    assert.equal(p, path.join(await fsp.realpath(wt), '.git', 'deps-link.lock'));
+    await store.withWorktreeLock(wt, async () => { assert.ok(fs.existsSync(p)); assert.ok(!fs.existsSync(path.join(wt, '.deps-link.lock'))); });
+    assert.ok(!fs.existsSync(p));
+    // a worktree that is a subdirectory of another repo (git does not name it as its top level): fallback + info/exclude
+    const sub = path.join(wt, 'sub');
+    await fsp.mkdir(sub);
+    assert.equal(await store.worktreeLockPath(sub), path.join(sub, '.deps-link.lock'));
+    await store.withWorktreeLock(sub, async () => {});
+    await store.withWorktreeLock(sub, async () => {});
+    const ex = fs.readFileSync(path.join(wt, '.git', 'info', 'exclude'), 'utf8');
+    assert.equal(ex.split('\n').filter((l) => l === '.deps-link.lock*').length, 1, 'appended once');
+    // not a repo at all
+    const plain = path.join(f.dir, 'plain');
+    await fsp.mkdir(plain);
+    assert.equal(await store.worktreeLockPath(plain), path.join(plain, '.deps-link.lock'));
+    await store.withWorktreeLock(plain, async () => {});
+  } finally { await clean(f); }
+});
+
+test('sweepLeftovers removes dead .stale-<pid> lock leftovers', async () => {
+  const f = await fixture();
+  try {
+    await fsp.mkdir(f.root, { recursive: true });
+    const a = path.join(f.root, `${'a'.repeat(64)}.lock.stale-99999999`);
+    const b = path.join(f.root, `${'b'.repeat(64)}.lock.stale-${process.pid}`);
+    await fsp.mkdir(a); await fsp.writeFile(b, 'x');
+    await store.sweepLeftovers(f.root);
+    assert.ok(!fs.existsSync(a));
+    assert.ok(fs.existsSync(b), 'a live pid is left alone');
+  } finally { await clean(f); }
+});
+
+test('removeStoreLocked re-checks under the lock: a store used within 24 h, or in use after a rescan, is kept', async () => {
+  const f = await fixture();
+  try {
+    await fsp.mkdir(f.root, { recursive: true });
+    const [h1, h2, h3] = ['1', '2', '3'].map((c) => c.repeat(64));
+    const old = new Date(Date.now() - 3 * 86400000);
+    for (const h of [h1, h2, h3]) await fsp.mkdir(path.join(f.root, h));
+    for (const h of [h1, h2]) await fsp.utimes(path.join(f.root, h), old, old);
+    assert.equal(await store.removeStoreLocked(h3, f.root, { recheck: async () => new Set() }), false, 'touched just now');
+    assert.equal(await store.removeStoreLocked(h2, f.root, { recheck: async () => new Set([h2]) }), false, 'a worktree links it now');
+    assert.equal(await store.removeStoreLocked(h1, f.root, { recheck: async () => new Set() }), true);
+    assert.ok(fs.existsSync(path.join(f.root, h3)) && fs.existsSync(path.join(f.root, h2)) && !fs.existsSync(path.join(f.root, h1)));
+  } finally { await clean(f); }
+});
+
+test('check: a changed lockfile returns at once; dot-prefixed extras are fine; an old marker without workspaces still checks nested farms; sampling still sees top-level damage', async () => {
+  const f = await fixture('lock c2');
+  try {
+    const l = await link(f, fakeRun, 'hardlink');
+    const nm = path.join(l.worktree, 'node_modules');
+    const ok = (o = {}) => check(l.worktree, { root: f.root, nodeMajor: '24', ...o });
+    await fsp.mkdir(path.join(nm, '.vite'));
+    assert.deepEqual(await ok(), [], 'a dot-prefixed top-level extra is not reported');
+    assert.deepEqual(await ok({ sample: 10 }), []);
+    const mk = path.join(nm, '.deps-link.json');
+    const m = JSON.parse(await fsp.readFile(mk, 'utf8'));
+    delete m.workspaces;
+    await fsp.writeFile(mk, JSON.stringify(m));
+    const nested = path.join(l.worktree, 'apps/ops/node_modules/nested/index.js');
+    await fsp.rm(nested); await fsp.writeFile(nested, '3\n');
+    assert.match((await ok()).join('\n'), /apps\/ops\/node_modules\/nested\/index\.js/, 'workspaces derived from the worktree');
+    await fsp.rm(path.join(nm, 'pkg-a'), { recursive: true });
+    assert.match((await ok({ sample: 10 })).join('\n'), /pkg-a/);
+    await fsp.writeFile(path.join(l.worktree, 'package-lock.json'), 'lock changed');
+    const p = await ok();
+    assert.equal(p.length, 1, 'only the lockfile problem, no walk');
+    assert.match(p[0], /lockfile changed/);
+  } finally { await clean(f); }
+});
+
+test('hintFor: relink for a changed lockfile, detach for a farm mismatch', () => {
+  assert.match(store.hintFor(['lockfile changed: linked a, now b'], '/w'), /deps-link \/w\b(?! --)/);
+  assert.doesNotMatch(store.hintFor(['lockfile changed: linked a, now b'], '/w'), /--detach/);
+  assert.match(store.hintFor(['x/y is different: not a hard link to the store file'], '/w'), /deps-link --detach \/w/);
+  assert.equal(store.hintFor(['no .deps-link.json: node_modules is not a deps-link farm'], '/w'), null);
+});
+
+test('bin --check: lockfile hint is "relink"; a link in progress (live lock) exits 2 and reports nothing else', async () => {
+  const { f, bin, wt } = await binFixture('lock hint2');
+  try {
+    assert.equal(bin(wt).status, 0);
+    await fsp.writeFile(path.join(wt, 'package-lock.json'), 'changed lock');
+    const r = bin('--check', wt);
+    assert.equal(r.status, 1);
+    assert.doesNotMatch(r.stderr, /--detach/);
+    assert.match(r.stderr, /deps-link /);
+    await fsp.writeFile(path.join(wt, '.deps-link.lock'), `${process.pid}\n`);
+    const r2 = bin('--check', wt);
+    assert.equal(r2.status, 2);
+    assert.match(r2.stderr, /a link is in progress/);
+    assert.equal(r2.stdout, '');
+    assert.ok(fs.existsSync(path.join(wt, '.deps-link.lock')), '--check never touches the lock');
   } finally { await clean(f); }
 });
