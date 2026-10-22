@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { MODES, check, defaultRun, detach, ensureStore, linkFarm, lockHash, readMarker, removeStore, retainStores, scanInUse, sweepLeftovers, workspacesOf } from '../lib/deps/store.mjs';
 
+process.umask(0o077); // stores and markers are for this user only (tests/test_private_files.py)
 const root = process.env.DEPS_LINK_ROOT || undefined;
 const mode = process.env.DEPS_LINK_MODE || 'hardlink';
 if (!MODES.includes(mode)) { console.error(`DEPS_LINK_MODE must be one of ${MODES.join(', ')}`); process.exit(2); }
