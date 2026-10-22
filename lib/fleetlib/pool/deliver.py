@@ -53,7 +53,7 @@ def _write_alerts(db, cfg, now):
 
 def _reserve_card(db, lane, now):
     """Claim the card slot in one write transaction (a card in flight counts), so two senders can't both pass."""
-    own = not db.in_transaction
+    own = not getattr(db, "in_transaction")
     if own:
         db.execute("BEGIN IMMEDIATE")
     try:
@@ -67,7 +67,7 @@ def _reserve_card(db, lane, now):
             db.execute("COMMIT")
         return rowid
     except Exception:
-        if own and db.in_transaction:
+        if own and getattr(db, "in_transaction"):
             db.execute("ROLLBACK")
         raise
 
