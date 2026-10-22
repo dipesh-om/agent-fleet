@@ -62,7 +62,7 @@ class Detectors(unittest.TestCase):
         for c in ("skip_protected", "skip_wb_live", "skip_runner", "skip_heavy_run", "skip_agent_tree", "skip_systemd_service"):
             self.assertNotEqual(code(orphans=[{"pid": 1, "rss_mib": 1, "code": c}]), "orphan_process", c)
 
-    def test_orphan_escalates_at_once_from_4_gib(self):
+    def test_big_orphan_escalates_now(self):
         small = classify(F(orphans=[{"pid": 1, "rss_mib": 4095, "code": "would_reap"}]))
         big = classify(F(orphans=[{"pid": 1, "rss_mib": 100, "code": "would_reap"}, {"pid": 2, "rss_mib": 4096, "code": "would_reap"}]))
         self.assertIsNone(small.escalate_after_min)
@@ -188,7 +188,8 @@ class Tracking(unittest.TestCase):
         for i in range(4, 6):
             reasons.track(self.st, "l", self.r("working"), T0 + 180 * i)
         day = list(self.st["minutes"])[0]
-        self.assertEqual(reasons.minutes_view(self.st)[day], {"unknown": 9})
+        # the interval ending in the first working run still belongs to the idle code it started in
+        self.assertEqual(reasons.minutes_view(self.st)[day], {"unknown": 12})
 
     def test_a_long_gap_counts_at_most_ten_minutes(self):
         reasons.track(self.st, "l", self.r(), T0)

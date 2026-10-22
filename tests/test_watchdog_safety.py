@@ -136,7 +136,7 @@ class AtomicWrite(Base):
             self.assertNotEqual(src, dst + ".tmp")
             self.assertEqual(os.path.dirname(src), os.path.dirname(dst))
         self.assertEqual(sorted(os.listdir(os.path.join(self.coord, "watchdog"))),
-                         ["cap.json", "health.json", "state.json"])
+                         ["cap.json", "health.json", "lanes.json", "state.json"])
 
 
 class Docs(unittest.TestCase):

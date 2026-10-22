@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-from . import paths, reaper, say, tmux, transcript
+from . import paths, reasons, reaper, say, tmux, transcript
 
 COORD_WINDOW = "wb-watch"
 COORD_CWD_NAMES = ("wb-watch", "watch")  # the coordinator's cwd folder is not its window name
@@ -57,6 +57,18 @@ TMUX_TIMEOUT = 10
 CAP_KEYS = ("cap", "load5", "mem_available_gib", "since")
 NUDGE_TIMEOUT = 90
 AGENT_MISSES = 2
+SAMPLE_GAP = 120              # seconds between memory/cpu samples that count
+GUARD_MEM_LOW, GUARD_MEM_OK = 15, 18      # GiB MemAvailable: enter / leave the box guard
+GUARD_SWAP_HIGH, GUARD_SWAP_OK = 80, 70   # percent swap used: enter / leave
+CPU_RECENT_TOOL = 5 * 60      # transcript grew this recently: a tool call is running
+MEM_SAMPLE_KEEP = 3
+CPU_SAMPLE_MAX = 300
+OWN_ALERT = "orphan_process"  # its own alert already went out; the escalation at once adds nothing
+try:
+    CLK_TCK = os.sysconf("SC_CLK_TCK")
+except (ValueError, OSError):
+    CLK_TCK = 100
+_LIMIT = re.compile(r"(usage|rate|5-hour|weekly|session) limit (reached|hit)|limit reached", re.I)
 ORPHAN_REALERT = 6 * 3600     # the same orphan, same outcome: alert again after this
 REAPER_LOG_LINES = 2000
 LANE_QUIET = 10 * 60          # no transcript growth this long before any signal
@@ -67,14 +79,14 @@ class Deps:
 
     def __init__(self, agents, windows, capture, press_enter, nudge, load5, mem_gib, transcript_mtime, sleep, clock,
                  procs=None, read_proc=None, listening=None, kill=None, pr_merged=None, manager_pids=None, uid=None,
-                 protected_path=None, handle=None, guard=None):
+                 protected_path=None, handle=None, guard=None, swap_used_pct=None):
         self.agents, self.windows, self.capture, self.press_enter = agents, windows, capture, press_enter
         self.nudge, self.load5, self.mem_gib = nudge, load5, mem_gib
         self.transcript_mtime, self.sleep, self.clock = transcript_mtime, sleep, clock
         # the reaper's world; all None (the default) means the reaper does not run
         self.procs, self.read_proc, self.listening, self.kill = procs, read_proc, listening, kill
         self.pr_merged, self.manager_pids, self.uid, self.protected_path = pr_merged, manager_pids, uid, protected_path
-        self.handle, self.guard = handle, guard
+        self.handle, self.guard, self.swap_used_pct = handle, guard, swap_used_pct
 
 
 # ---- reading a pane ----
@@ -222,6 +234,17 @@ def _sanitize(raw):
         out[k] = raw[k] if isinstance(raw.get(k), int) and not isinstance(raw.get(k), bool) else 0
     out["entered"] = {str(k): {"h": e["h"], "missing": e["missing"] if isinstance(e.get("missing"), int) else 0}
                       for k, e in ((k, _dict(e)) for k, e in _dict(raw.get("entered")).items()) if isinstance(e.get("h"), str)}
+    out["reasons"] = reasons.sanitize(raw.get("reasons"))
+    out["mem_samples"] = {str(l): [[t, m] for t, m in v if _num(t) and _num(m)][-MEM_SAMPLE_KEEP:]
+                          for l, v in _dict(raw.get("mem_samples")).items()
+                          if isinstance(v, list) and all(isinstance(x, list) and len(x) == 2 for x in v)}
+    out["cpu_samples"] = {str(l): {str(k): {"t": e["t"], "ticks": e["ticks"], "hot": e["hot"] if _num(e.get("hot")) else None,
+                                            "pct": e["pct"] if _num(e.get("pct")) else 0}
+                                   for k, e in ((k, _dict(e)) for k, e in _dict(v).items())
+                                   if _num(e.get("t")) and _num(e.get("ticks"))}
+                          for l, v in _dict(raw.get("cpu_samples")).items()}
+    g = _dict(raw.get("guard"))
+    out["guard"] = {"active": g.get("active") is True, "since": g["since"] if _num(g.get("since")) else None}
     out["orphan_alerts"] = {k: t for k, t in _dict(raw.get("orphan_alerts")).items() if isinstance(k, str) and _num(t)}
     out["meta_alerts"] = {k: t for k, t in _dict(raw.get("meta_alerts")).items() if _num(t)}
     la = raw.get("last_alerts")
@@ -295,6 +318,10 @@ class _Run:
         self.coord_alert = None
         self.lane_errors = 0
         self.lane_pr = {}
+        self.panes, self.sub_quiet = {}, {}
+        self.procs, self.lane_pids, self.lane_rss = None, {}, {}
+        self.mem_facts, self.cpu_facts, self.orphans_by_lane = {}, {}, {}
+        self.lanes_out, self.cap_out = [], None
         self.reaper_counts = None
         self.reaper_log = []
 
@@ -367,6 +394,7 @@ class _Run:
         st, idle_min = self.track_state(name, status)
         pane = parse_pane(raw_again(name))
         self.lane_pr[name] = pane.pr
+        self.panes[name] = pane
         if status == "idle":
             self.undelivered(name, st, pane, raw_again)
         else:
@@ -393,6 +421,11 @@ class _Run:
                 st["counted_to"] = self.now
         if status == "idle" and pane.context_full:
             self.alert(name, "context", f"lane {name}: context nearly full; ask for a handover then /clear")
+        long_rows = [mins for _agent, _desc, mins in pane.subagents if mins >= reasons.HUNG_MIN]
+        if long_rows:
+            mt0 = self.deps.transcript_mtime(agent.get("cwd"))
+            if mt0 and self.now - mt0 >= SUB_QUIET:
+                self.sub_quiet[name] = max(long_rows)
         hung = [mins for _agent, _desc, mins in pane.subagents if mins >= SUB_MIN]
         if hung:  # lane name, a fixed code and a count only: never the description
             mt = self.deps.transcript_mtime(agent.get("cwd")) or 0
@@ -410,7 +443,9 @@ class _Run:
         if not lanes:
             return
         try:
-            procs = deps.procs()
+            procs = self.procs
+            if procs is None:
+                return
             managers = set(_safe_call(deps.manager_pids) or ())
             uid = deps.uid if deps.uid is not None else os.getuid()
             protected = reaper.read_protected(deps.protected_path)
@@ -458,6 +493,7 @@ class _Run:
         skipped, texts = {}, []
         for o in found:
             code = res[o.pid]
+            self.orphans_by_lane.setdefault(o.lane, []).append({"pid": o.pid, "rss_mib": o.rss_mib, "code": code})
             if code.startswith("skip_"):
                 skipped[code[5:]] = skipped.get(code[5:], 0) + 1
             if self.dry:
@@ -485,6 +521,158 @@ class _Run:
                 self.would.append(text)
             else:
                 self.alerts.append({"lane": o.lane, "kind": "orphan", "text": text})
+
+    def sample(self, deps, mapped, agents):
+        """Read the process table once: per-lane RAM (the lane agent's tree plus processes whose cwd is in the
+        lane's worktree), memory and CPU samples, and the mem_hog / cpu_hog alerts. Numbers and names only."""
+        if deps.procs is None or not mapped:
+            return
+        try:
+            procs = deps.procs()
+        except Exception:
+            return
+        self.procs = procs
+        lanes = {w: str(a["cwd"]) for w, a in mapped.items()
+                 if w != COORD_WINDOW and isinstance(a.get("cwd"), str) and a["cwd"].startswith("/")}
+        kids = reaper._children_map(procs)
+        owner = {}
+        for w in lanes:
+            pid = mapped[w].get("pid")
+            if reaper._valid_pid(pid) and pid in procs:
+                for q in [pid] + reaper._descendants(pid, kids, procs):
+                    owner.setdefault(q, w)
+        for q, p in procs.items():
+            if q not in owner and q > 1:
+                w = reaper._lane_of(p.cwd, lanes)
+                if w:
+                    owner[q] = w
+        members = {w: [procs[q] for q, l in owner.items() if l == w] for w in lanes}
+        ms = self.state["mem_samples"]
+        for w, plist in members.items():
+            self.lane_rss[w] = sum(p.rss_kib for p in plist) // 1024
+            self._mem(deps, w, plist, mapped[w], ms)
+            self._cpu(deps, w, plist, mapped[w])
+        for w in list(ms):
+            if w not in lanes:
+                del ms[w]
+        for w in list(self.state["cpu_samples"]):
+            if w not in lanes:
+                del self.state["cpu_samples"][w]
+
+    def _mem(self, deps, lane, plist, agent, ms):
+        if not plist:
+            ms.pop(lane, None)
+            return
+        tree = self.lane_rss[lane]
+        top = max(plist, key=lambda p: p.rss_kib)
+        kind = reaper._kind(top.comm) is not None
+        dev = bool(kind and _safe_call(lambda: deps.listening(top.pid)) is True)
+        samples = ms.setdefault(lane, [])
+        if not samples or self.now - samples[-1][0] >= SAMPLE_GAP:
+            samples.append([self.now, tree])
+            del samples[:-MEM_SAMPLE_KEEP]
+        growth = None
+        if len(samples) == MEM_SAMPLE_KEEP and samples[0][1] < samples[1][1] < samples[2][1] and samples[2][0] > samples[0][0]:
+            growth = (samples[2][1] - samples[0][1]) / ((samples[2][0] - samples[0][0]) / 3600)
+        m = {"tree_mib": tree, "growth_mib_h": growth, "samples": len(samples),
+             "top": {"name": top.comm, "rss_mib": top.rss_kib // 1024, "age_h": int(max(0, self.now - top.start) // 3600),
+                     "dev_server": dev}}
+        if not reasons._mem_hog(reasons.Facts(lane=lane, mem=m)):
+            return
+        self.mem_facts[lane] = m
+        t = m["top"]
+        text = f"lane {lane}: mem_hog tree {tree} MiB, top {t['name']} {t['rss_mib']} MiB age {t['age_h']}h"
+        if growth is not None and growth >= reasons.MEM_GROWTH_MIB_H and tree < reasons.MEM_HOG_MIB:
+            text += f" (growing about {int(growth)} MiB/h)"
+        if agent.get("status") == "idle" and dev:
+            text += " (lane idle, dev/test server: ask the lane to stop its stack)"
+        self.alert(lane, "mem_hog", text)
+
+    def _cpu(self, deps, lane, plist, agent):
+        samples = self.state["cpu_samples"].setdefault(lane, {})
+        seen, best = set(), None
+        for p in plist[:CPU_SAMPLE_MAX]:
+            key = f"{p.pid}:{p.start_ticks}"
+            seen.add(key)
+            prev = samples.get(key)
+            ticks = getattr(p, "cpu_ticks", 0) or 0
+            if not prev:
+                samples[key] = {"t": self.now, "ticks": ticks, "hot": None, "pct": 0}
+                continue
+            dt = self.now - prev["t"]
+            if dt < 30:
+                continue
+            pct = max(0, ticks - prev["ticks"]) / CLK_TCK / dt * 100
+            hot = (prev["hot"] if prev["hot"] is not None else prev["t"]) if pct >= reasons.CPU_HOG_PCT else None
+            samples[key] = {"t": self.now, "ticks": ticks, "hot": hot, "pct": pct}
+            if hot is not None and (best is None or hot < best[0]):
+                best = (hot, p, pct)
+        for k in list(samples):
+            if k not in seen:
+                del samples[k]
+        if best is None or agent.get("status") != "idle":
+            return
+        mt = deps.transcript_mtime(agent.get("cwd"))
+        if mt is None or self.now - mt < CPU_RECENT_TOOL:      # unknown, or a tool call is running
+            return
+        hot, p, pct = best
+        minutes = int((self.now - hot) // 60)
+        self.cpu_facts[lane] = {"name": p.comm, "pid": p.pid, "pct": pct, "minutes": minutes}
+        if pct >= reasons.CPU_HOG_PCT and minutes >= reasons.CPU_HOG_MIN:
+            self.alert(lane, "cpu_hog", f"lane {lane}: cpu_hog {p.comm} pid {p.pid} at {int(pct)}% for {minutes} min "
+                                        "while idle; ask the lane what it runs")
+
+    def box_guard(self, cap, mem, swap):
+        """Memory/swap guard with hysteresis. Returns the cap to publish: one step lower (min 1) while active."""
+        g = self.state["guard"]
+        trigger = (mem is not None and mem < GUARD_MEM_LOW) or (swap is not None and swap > GUARD_SWAP_HIGH)
+        recovered = mem is not None and mem >= GUARD_MEM_OK and (swap is None or swap < GUARD_SWAP_OK)
+        if not g["active"] and trigger:
+            g["active"], g["since"] = True, self.now
+            top = sorted(self.lane_rss.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+            lanes = "; top lanes by RAM: " + ", ".join(f"{l} {m} MiB" for l, m in top if m > 0) if any(m > 0 for _l, m in top) else ""
+            mem_txt = f"{mem:.1f} GiB" if mem is not None else "unknown"
+            swap_txt = f"{int(swap)}%" if swap is not None else "unknown"
+            self.alert("watchdog", "boxguard", f"watchdog: box under memory pressure (MemAvailable {mem_txt}, swap used {swap_txt}){lanes}; cap lowered one step")
+        elif g["active"] and recovered:
+            g["active"], g["since"] = False, None
+        out = dict(cap)
+        if g["active"]:
+            out["cap"] = max(CAP_MIN, cap["cap"] - 1)
+        return out
+
+    def reason_stage(self, mapped):
+        """Classify every lane (first match wins), track it, build lanes.json rows and the escalation alerts."""
+        busy = sum(1 for w, a in mapped.items() if w != COORD_WINDOW and a.get("status") == "busy")
+        cap = self.cap_out["cap"] if self.cap_out else CAP_MIN
+        rs = self.state["reasons"]
+        for w, a in sorted(mapped.items()):
+            pane = self.panes.get(w)
+            if w == COORD_WINDOW or pane is None:
+                continue
+            status = a.get("status") or "unknown"
+            st = self.lanes.get(w, {})
+            idle_s = int(self.now - st["idle_since"]) if "idle_since" in st else 0
+            tail = "\n".join(pane.lines[-15:])
+            f = reasons.Facts(
+                lane=w, status=status, idle_s=idle_s, real_input=bool(pane.real_input and not pane.menu), menu=pane.menu,
+                limit_message=bool(_LIMIT.search(tail)), context_full=pane.context_full,
+                subagent_quiet_min=self.sub_quiet.get(w), pr={"number": int(pane.pr)} if pane.pr else None,
+                cap_reached=status == "idle" and busy >= cap, orphans=self.orphans_by_lane.get(w, []),
+                mem=self.mem_facts.get(w), cpu=self.cpu_facts.get(w))
+            reason = reasons.classify(f)
+            rec = reasons.track(rs, w, reason, self.now)
+            n = reason.escalate_after_min
+            self.lanes_out.append({"lane": w, "status": status, "code": reason.code, "detail": reason.detail,
+                                   "since": rec["since"], "action": reason.action, "owner": reason.owner,
+                                   "escalate_at": rec["since"] + n * 60 if n is not None else None})
+            if reasons.due(rs, w, reason, self.now) and not (n == 0 and reason.code == OWN_ALERT):
+                mins = int((self.now - rec["since"]) // 60)
+                self.alert(w, "reason:" + reason.code, f"lane {w}: {reason.code} for {mins} min (owner {reason.owner})",
+                           key="reason:" + reason.code)
+        for w in list(rs["lanes"]):
+            if w not in mapped:
+                del rs["lanes"][w]
 
 
 def _ambiguous_lanes(lanes, dups):
@@ -548,6 +736,10 @@ def run(coord, deps, dry_run=False, reap=False):
             except Exception:
                 r.lane_errors += 1
         try:
+            r.sample(deps, mapped, agents)
+        except Exception:
+            r.lane_errors += 1
+        try:
             r.orphans(deps, windows, mapped, reap, dups, agents)
         except Exception:
             r.lane_errors += 1
@@ -560,11 +752,18 @@ def run(coord, deps, dry_run=False, reap=False):
                 del r.lanes[name]
     cap = step_cap(r.state.get("cap"), _reading(deps.load5), _reading(deps.mem_gib), r.now)
     r.state["cap"] = cap
+    r.cap_out = r.box_guard(cap, _reading(deps.mem_gib), _reading(deps.swap_used_pct) if deps.swap_used_pct else None)
+    try:
+        r.reason_stage(mapped)
+    except Exception:
+        r.lane_errors += 1
+    for key in ("mem_samples", "cpu_samples"):
+        r.state[key] = {k: v for k, v in r.state[key].items() if k in mapped}
     day_cut = time.strftime("%Y-%m-%d", time.localtime(r.now - KEEP_DAYS * 86400))
     r.state["idle_with_work_min"] = {d: v for d, v in r.state["idle_with_work_min"].items() if d >= day_cut}
     r.state["last_alerts"] = [a["text"] for a in r.alerts]
     report = {"dry_run": dry_run, "lanes": r.health_lanes, "alerts": [a["text"] for a in r.alerts],
-              "enters": r.enters, "would": r.would, "cap": {k: cap[k] for k in CAP_KEYS},
+              "enters": r.enters, "would": r.would, "cap": {k: r.cap_out[k] for k in CAP_KEYS},
               "coordinator_alert": r.coord_alert, "nudged": False, "error": error,
               "lanes_seen": len(mapped), "unmapped_windows": sorted(w for w in windows if w not in mapped),
               "reaper": r.reaper_counts}
@@ -580,7 +779,7 @@ def run(coord, deps, dry_run=False, reap=False):
 
 
 def _persist(r, report):
-    cap = r.state["cap"]
+    cap = r.cap_out or r.state["cap"]
     _write(_wd(r.coord, "state.json"), json.dumps(r.state, indent=1))
     _append_log(r)
     _write(_wd(r.coord, "cap.json"), json.dumps({k: cap[k] for k in CAP_KEYS}))
@@ -588,7 +787,9 @@ def _persist(r, report):
               "lanes": r.health_lanes, "lanes_seen": report["lanes_seen"], "unmapped_windows": report["unmapped_windows"],
               "lane_errors": r.lane_errors, "enters": r.enters, "enters_pressed": len(r.enters),
               "alerts": [{"lane": a["lane"], "kind": a["kind"]} for a in r.alerts],
-              "cap": report["cap"], "idle_with_work_min": r.state["idle_with_work_min"]}
+              "cap": report["cap"], "idle_with_work_min": r.state["idle_with_work_min"],
+              "idle_minutes_by_reason": reasons.minutes_view(r.state["reasons"])}
+    _write(_wd(r.coord, "lanes.json"), json.dumps(r.lanes_out, indent=1))
     if r.reaper_counts is not None:
         health["reaper"] = r.reaper_counts
     if report.get("error"):
@@ -713,6 +914,23 @@ def merged_info(pr, cwd, run=subprocess.run):
         return None
 
 
+def swap_used_pct(path="/proc/meminfo"):
+    """Percent of swap in use; 0.0 when there is no swap, None when unreadable."""
+    total = free = None
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith("SwapTotal:"):
+                    total = int(line.split()[1])
+                elif line.startswith("SwapFree:"):
+                    free = int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    if total is None or free is None:
+        return None
+    return 0.0 if total <= 0 else (total - free) * 100.0 / total
+
+
 def real_deps(session=None):
     sess = session or os.environ.get("WATCHDOG_TMUX_SESSION") or "main"
 
@@ -771,7 +989,8 @@ def real_deps(session=None):
     return Deps(agents, windows, capture, press_enter, nudge, load5, mem_gib, mtime, time.sleep, time.time,
                 procs=reaper.read_table, read_proc=reaper.read_proc, listening=reaper.listening, kill=os.kill,
                 pr_merged=pr_merged, manager_pids=manager_pids, uid=os.getuid(),
-                protected_path=os.path.join(coord, "protected.txt"), handle=reaper.open_handle)
+                protected_path=os.path.join(coord, "protected.txt"), handle=reaper.open_handle,
+                swap_used_pct=swap_used_pct)
 
 
 def _degraded(coord, now, e):

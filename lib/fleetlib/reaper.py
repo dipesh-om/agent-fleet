@@ -22,9 +22,10 @@ _MAX_ANCESTORS = 64
 class Proc:
     """One row of the process table. `start_ticks` (from /proc stat) is the identity check against pid reuse."""
 
-    def __init__(self, pid, ppid, uid, start, start_ticks, rss_kib, comm, cwd, cmdline, cgroup):
+    def __init__(self, pid, ppid, uid, start, start_ticks, rss_kib, comm, cwd, cmdline, cgroup, cpu_ticks=0):
         self.pid, self.ppid, self.uid, self.start, self.start_ticks = pid, ppid, uid, start, start_ticks
         self.rss_kib, self.comm, self.cwd, self.cmdline, self.cgroup = rss_kib, comm, cwd, cmdline, cgroup
+        self.cpu_ticks = cpu_ticks    # utime + stime, clock ticks
 
 
 class Orphan:
@@ -432,6 +433,7 @@ def _one(pid, root, btime, clk_tck, page_size):
         rest = raw[raw.rindex(")") + 2:].split()
         comm = raw[raw.index("(") + 1:raw.rindex(")")]
         ppid, ticks, pages = int(rest[1]), int(rest[19]), int(rest[21])
+        cpu = int(rest[11]) + int(rest[12])
         uid = os.stat(d).st_uid
     except (OSError, ValueError, IndexError):
         return None
@@ -446,7 +448,7 @@ def _one(pid, root, btime, clk_tck, page_size):
     except OSError:
         cwd = None
     return Proc(pid, ppid, uid, btime + ticks / clk_tck, ticks, pages * page_size // 1024, comm, cwd,
-                text("cmdline"), text("cgroup"))
+                text("cmdline"), text("cgroup"), cpu)
 
 
 def _units(clk_tck, page_size):

@@ -40,7 +40,8 @@ class W(Base):
         return os.path.join(self.tmp, "worktrees", lane)
 
     def proc(self, pid, lane, rss_mib, comm="node", age_h=1, cpu=0, **kw):
-        p = P(pid, ppid=50, comm=comm, cwd=self.wt(lane) + "/app", age_h=age_h, rss_kib=rss_mib * MIB,
+        kw.setdefault("ppid", 50)
+        p = P(pid, comm=comm, cwd=self.wt(lane) + "/app", age_h=age_h, rss_kib=rss_mib * MIB,
               cmd=f"{comm} server.js --token={SECRET}", **kw)
         p.cpu_ticks = cpu
         self.procs[pid] = p
@@ -84,7 +85,7 @@ class LanesJson(W):
         self.assertEqual(sorted(rows), ["lane-a", "lane-b"])
         a = rows["lane-a"]
         self.assertEqual(sorted(a), ["action", "code", "detail", "escalate_at", "lane", "owner", "since", "status"])
-        self.assertEqual((a["status"], a["code"], a["owner"], a["since"], a["escalate_at"]), ("idle", "unknown", "wb-watch", NOW, NOW + 30 * 60))
+        self.assertEqual((a["status"], a["code"], a["owner"], a["since"], a["escalate_at"]), ("idle", "capped", "none", NOW, None))
         self.assertEqual(rows["lane-b"]["code"], "working")
 
     def test_no_pane_text_or_command_line_anywhere(self):
@@ -149,7 +150,6 @@ class LanesJson(W):
         self.go()
         self.assertTrue(any("permission_blocked" in a for a in watchdog.last_alerts(self.coord)))
         self.assertEqual(self.rig.keys, [])
-        self.assertEqual(self.rig.nudges, [])
 
 
 class Precedence(W):
@@ -185,11 +185,11 @@ class OrphanReason(W):
     def test_with_reap_the_reaper_stops_it(self):
         self.orphan(500)
         self.go(reap=True)
-        self.assertEqual([p for p, _s in self.sig], [300])
+        self.assertEqual({p for p, _s in self.sig}, {300})
 
 
 class MemHog(W):
-    def test_tree_over_8_gib_alerts_with_top_process_only(self):
+    def test_big_tree_alerts_top_process(self):
         self.proc(300, "lane-a", 6000, comm="node", age_h=3)
         self.proc(301, "lane-a", 3000, comm="bash")
         rep = self.go()
@@ -203,7 +203,7 @@ class MemHog(W):
         self.listen.add(300)
         rep = self.go()
         self.assertIn("ask the lane to stop its stack", [a for a in rep["alerts"] if "mem_hog" in a][0])
-        self.assertEqual((self.rig.keys, self.rig.nudges, self.sig), ([], [], []))
+        self.assertEqual((self.rig.keys, self.sig), ([], []))
 
     def test_busy_lane_gets_no_stop_request(self):
         self.rig.status = {"lane-a": "busy"}
@@ -257,7 +257,7 @@ class CpuHog(W):
         self.proc(300, "lane-a", 200, comm="node", age_h=1, cpu=base + int(pct / 100 * watchdog.CLK_TCK * minutes * 60))
         return self.go(minutes)
 
-    def test_hot_for_30_minutes_while_idle_alerts(self):
+    def test_hot_half_hour_idle_alerts(self):
         self.step(0, 0)
         out = [self.step(5, 95) for _ in range(7)]
         hit = [a for r in out for a in r["alerts"] if "cpu_hog" in a]

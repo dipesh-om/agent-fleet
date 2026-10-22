@@ -95,6 +95,34 @@ Safety, all fail closed (any error or doubt is a skip with a reason code, never 
   `lane_unknown`, `lane_ambiguous`, `child_listening`, `listening_unknown`, `merged_listening`, `pid_guard`,
   `changed`, `gone`, `signal_failed`.
 
+## Lane reasons
+
+Every lane gets one reason per run, from `lib/fleetlib/reasons.py`: a code, an automatic action, an owner and an
+escalation time. The first match wins, in this order: `undelivered`, `orphan_process`, `mem_hog`,
+`permission_blocked`, `usage_limit`, `hung_subagent`, `cpu_hog`, `context_full`, `ci_failed`, `waiting_human`,
+`waiting_dependency`, `waiting_ci`, `waiting_review`, `capped`, `no_work`, `unknown`. Busy lanes are `working`.
+The table with actions, owners and times is Task 13 of the pool-mode plan. A reason that lasts past its escalation
+time raises one alert per episode (`lane X: CODE for N min (owner O)`). The watchdog still only presses Enter for
+`undelivered`; it never types text, answers a prompt or changes settings.
+
+- `orphan_process`: the orphan reaper above is the action. It escalates at once when the largest orphan holds 4 GB RSS or more.
+- `mem_hog`: the lane's process tree (the agent's children plus processes whose cwd is in its worktree) holds 8 GB RSS or more, or grew
+  1 GB/h or more over three samples at least two minutes apart (strictly rising). The alert names the top process, its RSS and age. If the lane is idle and
+  that process is a listening dev or test server, the alert text asks the lane to stop its stack. This is text in the alert only; nothing is typed. Owner wb-watch, 15 min.
+- `cpu_hog`: one process at 90% CPU or more (from /proc tick deltas, samples 30 s or more apart) for 30 min or more while the lane is idle and its
+  transcript has had no tool call for 5 min. The alert asks the lane what it runs. Owner wb-watch, 30 min.
+
+The box guard: MemAvailable under 15 GiB or swap used over 80% raises an alert at once, naming the three lanes with the most RAM (lane
+names and RSS only), and lowers the published cap by one step (minimum 1). It ends when MemAvailable is 18 GiB or more and swap is under 70%;
+an unreadable swap counts as fine. The natural cap in state.json is not changed.
+
+`lanes.json` (in the watchdog directory) lists `lane, status, code, detail, since, action, owner, escalate_at` per lane, with no pane text and no
+command lines. `health.json` gains `idle_minutes_by_reason` per day. Samples in state.json hold only times, RSS numbers, pids and tick counts.
+
+Limits: the watchdog does not know a lane's PR checks, task, dependencies or needs-human entries, so `ci_failed`, `waiting_human`,
+`waiting_dependency`, `waiting_ci`, `waiting_review` and `no_work` are never raised from here (the facts stay empty); those need the pool or the
+Mac session to supply them. `usage_limit` comes from a limit message in the last pane lines only, and a classifier denial in the transcript is not read.
+
 ## What is written
 
 Lane names, fixed reason codes and counts only (the reaper also writes pids, ages, RSS and worktree folder names): no pane text and no subagent descriptions in any file or in the
