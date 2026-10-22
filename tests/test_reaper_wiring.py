@@ -137,7 +137,7 @@ class Cli(unittest.TestCase):
         deps = Rig(d).deps()
         for argv in ([], ["--dry-run"], ["--reap"], ["--dry-run", "--reap"]):
             watchdog.main(argv, deps=deps)
-        self.assertEqual(seen, [(False, False), (True, False), (False, True), (True, True)])
+        self.assertEqual(seen, [(False, False), (True, False), (False, True), (True, False)])   # a dry run never reaps
         self.assertEqual(watchdog.main(["--bogus"], deps=deps), 2)
 
 

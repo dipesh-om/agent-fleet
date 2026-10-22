@@ -62,7 +62,7 @@ class Detection(unittest.TestCase):
     def setUp(self):
         self.w = World()
 
-    def test_orphan_of_pid1_and_of_user_manager_is_found(self):
+    def test_orphan_of_init_and_of_user_manager_is_found(self):
         found = self.w.find(table(P(100, ppid=SYSTEMD), P(101, ppid=MANAGER, comm="nest")))
         self.assertEqual(codes(found), {100: None, 101: None})
         o = {x.pid: x for x in found}[100]
@@ -154,7 +154,7 @@ class Exclusions(unittest.TestCase):
     def test_heavy_run_by_cmd_or_cgroup(self):
         self.assertEqual(self.one(P(100, cmd="node lib/heavy/queue.mjs")), "heavy_run")
         self.assertEqual(self.one(P(101, cmd="node heavy-run child")), "heavy_run")
-        self.assertEqual(self.one(P(102, cgroup="0::/user.slice/user@4242.service/app.slice/heavy-run-123.scope")), "heavy_run")
+        self.assertEqual(self.one(P(102, cgroup="0::/user.slice/user-4242.slice/app.slice/heavy-run-123.scope")), "heavy_run")
 
     def test_protected_entries_by_path_name_and_pid(self):
         self.w.protected = [LANE + "/app/keep", "special-name", "pid:105"]
