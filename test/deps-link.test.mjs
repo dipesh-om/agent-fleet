@@ -162,6 +162,7 @@ test('check reports a changed lockfile and a broken entry', async () => {
     const { worktree } = await link(f);
     await fsp.appendFile(path.join(worktree, 'package-lock.json'), '\nchanged');
     assert.match((await check(worktree, { root: f.root, nodeMajor: '24' })).join('\n'), /lockfile changed/);
+    await fsp.writeFile(path.join(worktree, 'package-lock.json'), 'lock v7'); // check returns at once on a changed lockfile, so restore it to see the entry
     await fsp.rm(path.join(worktree, 'node_modules/pkg-a'));
     await fsp.mkdir(path.join(worktree, 'node_modules/pkg-a'));
     assert.match((await check(worktree, { root: f.root, nodeMajor: '24' })).join('\n'), /pkg-a is not a link into the store/);
