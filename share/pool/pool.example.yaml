@@ -2,7 +2,8 @@
 repos:
   workflow-builder: {gh: dipesh-om/workflow-builder, path: ~/work/workflow-builder}
   agent-fleet: {gh: dipesh-om/agent-fleet, path: ~/work/agent-fleet}
-lanes:
+lanes:             # optional per-lane `worktree: <path>` is what the Stop hook matches the hook's cwd against;
+                   # unset means the cwd's basename must equal the lane name
   ux-ds2: {repos: [workflow-builder, agent-fleet]}
   ce-o7: {repos: [workflow-builder]}
 tmux_session: main

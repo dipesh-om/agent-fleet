@@ -21,10 +21,10 @@ def pool_dir() -> str:
     return paths.private_dir(os.path.join(paths.home(), "fleet", "pool"))
 
 
-def open_db(path=None) -> sqlite3.Connection:
+def open_db(path=None, timeout=30) -> sqlite3.Connection:
     path = path or os.path.join(pool_dir(), "queue.db")
     # autocommit mode: claim() issues its own BEGIN IMMEDIATE; a busy timeout makes writers queue up
-    db = sqlite3.connect(path, timeout=30, isolation_level=None)
+    db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
