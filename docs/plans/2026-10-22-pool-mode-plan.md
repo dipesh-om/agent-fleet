@@ -1,8 +1,8 @@
-# Pool Mode Implementation Plan
+# Pool Mode Implementation Plan (and the live board)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Lanes in an existing tmux pool pull their next task themselves from a queue built from the plans. A non-LLM dispatcher handles leases, push fallback, delivery receipts, the load cap, starting reviewers, and stall events, so wb-watch keeps only judgment and merges.
+**Goal:** The live fleet board moves into agent-fleet (Task 12) and lanes in an existing tmux pool pull their next task themselves from a queue built from the plans. A non-LLM dispatcher handles leases, push fallback, delivery receipts, the load cap, starting reviewers, and stall events, so wb-watch keeps only judgment and merges.
 
 **Architecture:**
 - A new package `lib/fleetlib/pool/` with its own CLI `bin/fleet-pool` and its own 60-second systemd user timer.
@@ -382,3 +382,70 @@ class PoolQueueTest(FleetTestCase):
      Keep the existing `permissions` block untouched. If the classifier blocks the edit, log the exact JSON in needs-human.md for the human.
   3. Tell wb-watch, via an inbox note, to stop hand-assigning ux-ds2 and ce-o7, and to merge on `ready to merge` events as usual.
 - [ ] **Step 6:** Daily for 7 days: `fleet-pool metrics --days 7` goes into the Mac fleet check report. Day 7: compare against spec §2 and hand the numbers to the human for the roll-out decision.
+
+### Task 12: The live board moves into agent-fleet and reads the pool queue
+
+**Why** (the human, 22 Oct: "who will make sure to give overall Live board of the agent fleet's works … have we consider this too with fleet-agent"):
+- The live board (`dipesh-om/fleet-board`, every 5 min) is built today by two untested scripts on the box: `~/coord/bin/board-sync` and `board-publish`. They live in no repo, and only the Mac session maintains them.
+- Pool mode adds the queue as a second source of task state. Without this task, the board would guess the pilot lanes' tasks from branch names, while the queue knows their claims, leases, reviews and blocks.
+
+From now on, **agent-fleet owns the board**: tested code, reviewed by wb-watch like any PR. **One merged view:** GitHub PR state is the truth for done and review. The queue adds `claimed`, `changes` and `blocked`, and lease minutes. Manual lanes keep the branch-based task guess.
+
+**Files:**
+- Create:
+  - `lib/fleetlib/board/__init__.py`;
+  - `lib/fleetlib/board/sync.py`: the port of `board-sync` (registers, plans, PRs, manual overrides → `board.csv`);
+  - `lib/fleetlib/board/publish.py`: the port of `board-publish` (README dashboard, charts, series, push);
+  - `bin/fleet-board`;
+  - `share/board/board.example.yaml`;
+  - `systemd/fleet-board.service` and `systemd/fleet-board.timer` (`OnCalendar=*:0/5`).
+- Modify: `install.sh` (copy board files), `docs/pool.md` (a "The live board" section).
+- Test: `tests/test_board.py`, fixtures `tests/fixtures/board/`.
+
+**Interfaces:**
+- Consumes: `pool.queue` (read-only), `pool.lanes.states`, `pool.metrics.daily`, `pool.config.load`.
+- Produces:
+  - `board.config.load() -> dict` from `~/.config/fleet/board.yaml`. Keys:
+    - `board_repo` (`dipesh-om/fleet-board`), `state_dir` (`~/coord`), `clone_dir`;
+    - `registers: {name: path}`, `plan_dirs: [..]` (both `docs/superpowers/plans` and `docs/internal/superpowers/plans`);
+    - `repos: {short: owner/name}`, `lane_aliases: {}`, `skip_windows: []`;
+    - `needs_human_file`, `status_dir` (copied to `status/`);
+    - `cap_file`.
+  - No project names in code: everything specific to wb-app lives in this yaml.
+  - `sync.build(cfg) -> list[dict]`: board rows. Same rules as the current script:
+    - plan tasks from every `plan_dirs` entry;
+    - IDs from PR titles, longest multi-segment ID that is a row (`PAY-GAP-1`, not `GAP-1`);
+    - PRs keyed `(repo, number)`, printed `#n` / `cw#n` / `af#n`;
+    - a row is merged only when all its PRs merged.
+
+    Then the pool overlay: for ids in the queue, `claimed` / `changes` / `blocked` override `todo` / `in_progress`; `owner` fills `lane`.
+  - `publish.render(rows, lanes, pool, series, now) -> str`: the README. Same sections as today:
+    - at a glance, charts, plans (split rows folded, so totals match the plan files), lanes, needs the human, to do;
+
+    and new for pool:
+    - a **Pool** section: ready, claimed, PR open, changes, blocked, running reviews, the last 10 pool events (ids, kinds and PR numbers only);
+    - a lane column `mode` (`pool` / `manual`), and lease minutes left for pool lanes;
+    - a **Pilot** table with `fleet-pool metrics --days 7` against the baseline.
+  - `publish.run(cfg) -> str`: under a lock it appends the series files, writes the clone, and force-pushes ONE commit. It returns `pushed` / `push failed: …`.
+
+- [ ] **Step 1: Write failing tests:**
+  - `test_plan_totals_match_plan_files` (a fixture plan with 27 tasks, of which T13a/T13b and T22a/T22b are split rows → total 27);
+  - `test_reads_both_plan_dirs`;
+  - `test_multi_segment_ids` (`PAY-GAP-1: x` links `PAY-GAP-1`, not `GAP-1`);
+  - `test_pr_keys_per_repo` (`cw#4` and `#4` are different PRs);
+  - `test_pool_overlay` (queue `claimed` by ux-ds2 → row lane `ux-ds2`, status shown `claimed`);
+  - `test_lane_task_from_branch_for_manual_lanes` (`clean4-t27-scenarios-34` → `CLEAN4-T27`);
+  - `test_pool_section_and_pilot_table`;
+  - `test_no_pane_text_in_output` (fixture pane text with a fake secret never appears in README or CSVs);
+  - `test_needs_human_lists_only_open_entries`;
+  - `test_mermaid_blocks_parse`: skipped when `node` and mermaid are missing; otherwise each `xychart-beta` block parses.
+- [ ] **Step 2:** Run `python3 -m unittest tests.test_board -v`. Expected: FAIL.
+- [ ] **Step 3:** Implement by porting the box scripts, which are copied as they were on 22 Oct into `contrib/board-2026-10-22/board-sync` and `board-publish`. Move every wb-app path and name into `board.yaml`, then delete `contrib/board-2026-10-22/` in the same commit.
+- [ ] **Step 4:** Run the full suite: `python3 -m unittest discover -s tests -v`. Expected: PASS.
+- [ ] **Step 5:** Commit: `git commit -m "feat(board): the live fleet board in agent-fleet, with the pool queue overlay"`
+- [ ] **Step 6** (cutover on wb-app, after merge; in the same PR as Task 11, or right after it):
+  1. Write `~/.config/fleet/board.yaml` from the example, with the wb-app values (registers, plan dirs, the 3 repos, `lane_aliases: {wb-v3-anseed: seed, watch: wb-watch}`).
+  2. Run `fleet-board --dry-run` and diff its README against the live one. The plan totals and lane rows must match, apart from the new pool parts.
+  3. Point `fleet-board.service`'s `ExecStart` at `fleet-board`.
+  4. Keep `~/coord/bin/board-*` for 7 days as a fallback (rename the timer target back to restore). After that, delete them, which needs the human's yes.
+- [ ] **Step 7:** The Mac fleet check already reports "dashboard stale" when README `Updated` is over 20 min old. No change needed. wb-watch owns board bugs from now on, as with any agent-fleet code.

@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Run board-sync, then publish the fleet dashboard to a clone of dipesh-om/fleet-board and force-push ONE commit.
+
+Writes README.md (dashboard with charts), board.csv, lanes.csv, series.csv (one row per run), series-plans.csv,
+and status/*.md. Appends history to ~/coord/series*.csv so charts survive the single-commit force push.
+IDs, titles, PR numbers, lane names, counts and box numbers only: no pane text, secrets or row data."""
+import csv, collections, datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, time
+H = os.path.expanduser('~'); C = H + '/coord'; CL = C + '/fleet-board'
+CLAUDE = H + '/.local/bin/claude'
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+def run(*a, cwd=None, timeout=120):
+    try: return subprocess.run(a, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except Exception as e: return subprocess.CompletedProcess(a, 1, '', str(e))
+lock = open(C + '/.board-publish.lock', 'w')
+try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError: print('another board-publish is running'); sys.exit(0)
+
+run('python3', C + '/bin/board-sync', timeout=300)
+if not os.path.isdir(CL + '/.git'):
+    run('git', 'clone', '-q', 'https://github.com/dipesh-om/fleet-board.git', CL)
+    if not os.path.isdir(CL + '/.git'): run('git', 'init', '-q', '-b', 'main', CL); run('git', 'remote', 'add', 'origin', 'https://github.com/dipesh-om/fleet-board.git', cwd=CL)
+board = list(csv.DictReader(open(C + '/board.csv')))
+now = time.time()
+ist = lambda t, f='%d %b %H:%M': datetime.datetime.fromtimestamp(t, IST).strftime(f)
+STATUS = lambda r: r['status'].split(':')[0]
+
+# ---------- plans: fold split rows (T13a, T13b) into their plan task so totals match the plan file ----------
+def plan_and_task(i):
+    m = re.match(r'^(.*?)-T(\d+)[a-z]?\w*$', i)
+    if m: return m.group(1), 'T' + m.group(2)
+    m = re.match(r'^(.*?)-([A-Z]?\d+\w*)$', i)
+    return (m.group(1), i) if m else (i, i)
+def combine(sts):
+    s = set(sts)
+    if s <= {'merged', 'parked', 'superseded'}: return 'merged' if 'merged' in s else ('parked' if 'parked' in s else 'superseded')
+    if s == {'todo'}: return 'todo'
+    act = s - {'merged', 'parked', 'superseded', 'todo'}
+    return 'review' if act == {'review'} else 'in_progress'
+groups = collections.defaultdict(list)
+for r in board: groups[plan_and_task(r['id'])].append(STATUS(r))
+plans = collections.defaultdict(collections.Counter)
+for (p, t), sts in groups.items():
+    s = combine(sts); s = 'parked' if s == 'superseded' else s
+    plans[p][s] += 1; plans[p]['total'] += 1
+def bucket(c): return dict(done=c['merged'], active=c['in_progress'] + c['review'], review=c['review'], todo=c['todo'], parked=c['parked'], total=c['total'])
+P = {p: bucket(c) for p, c in plans.items()}
+T = {k: sum(v[k] for v in P.values()) for k in ('done', 'active', 'review', 'todo', 'parked', 'total')}
+
+# ---------- PRs (from board-sync's prs.json) ----------
+try: prs = json.load(open(C + '/prs.json'))
+except Exception: prs = []
+open_prs = collections.Counter(p['repo'] or 'wb' for p in prs if p['state'] == 'OPEN')
+def merged_at(p):
+    try: return datetime.datetime.fromisoformat(p['mergedAt'].replace('Z', '+00:00')).timestamp()
+    except Exception: return None
+mts = [t for t in (merged_at(p) for p in prs if p['state'] == 'MERGED') if t]
+merged_24h = sum(1 for t in mts if now - t <= 86400)
+per_day = collections.Counter(ist(t, '%d %b') for t in mts if now - t <= 14 * 86400)
+days = [ist(now - d * 86400, '%d %b') for d in range(13, -1, -1)]
+
+# ---------- lanes: claude agents --json for busy/idle, tmux for idle minutes and the PR in the footer ----------
+ALIAS = {'wb-v3-anseed': 'seed', 'watch': 'wb-watch'}
+NOT_LANE = ('bash', 'wb-watch')
+try: agents = json.loads(run(CLAUDE, 'agents', '--json', timeout=30).stdout or '[]')
+except Exception: agents = []
+def lane_name(a):
+    n = a.get('name', '')
+    n = re.sub(r'-[0-9a-f]{2}$', '', n)
+    return ALIAS.get(n, n)
+astate = {lane_name(a): a.get('status', '') for a in agents}
+acwd = {lane_name(a): a.get('cwd', '') for a in agents}
+acts = {}
+for w in run('tmux', 'list-windows', '-t', 'main', '-F', '#{window_name} #{window_activity}').stdout.split('\n'):
+    if w.strip():
+        n, act = w.split(); acts[ALIAS.get(n, n)] = (n, int(act))
+byprnum = collections.defaultdict(list)
+for r in board:
+    for tok in r['pr'].split():
+        if re.fullmatch(r'#\d+', tok): byprnum[tok].append(r)
+lanes = []
+for n in sorted(set(astate) | set(k for k in acts if not k.startswith(('wb-v3-', 'pq', 'uw-')))):
+    if n in NOT_LANE: continue
+    win, act = acts.get(n, (n, now))
+    idle = int((now - act) / 60)
+    pane = run('tmux', 'capture-pane', '-p', '-t', 'main:' + win).stdout if n in acts else ''
+    tail = '\n'.join(pane.rstrip().split('\n')[-8:])
+    rows = []
+    cwd = acwd.get(n, '')
+    br = run('git', '-C', cwd, 'branch', '--show-current').stdout.strip().upper() if cwd else ''
+    ids = {r['id'].upper(): r for r in board}
+    parts = br.split('-')
+    for j, part in enumerate(parts):  # every slice ending at a task number: CLEAN4-T27 in clean4-t27-scenarios-34
+        if not re.fullmatch(r'T?\d+[A-Z]?', part): continue
+        for i in range(j):
+            if '-'.join(parts[i:j + 1]) in ids: rows = [ids['-'.join(parts[i:j + 1])]]; break
+        if rows: break
+    m = re.search(r'PR #(\d+)', tail)
+    if not rows and m and any(p['state'] == 'OPEN' and not p['repo'] and p['number'] == int(m.group(1)) for p in prs):
+        rows = byprnum.get('#' + m.group(1), [])
+    t = rows[0] if rows else {}
+    st = astate.get(n) or ('working' if 'esc to interrupt' in tail else 'idle')
+    st = 'working' if st == 'busy' else st
+    ctx = ''
+    mc = re.search(r'(\d+)% until auto-compact', tail); mk = re.search(r'/clear to save ([\d.]+)k tokens', tail)
+    if (mc and int(mc.group(1)) < 10) or (mk and float(mk.group(1)) >= 180): ctx = 'context nearly full'
+    lanes.append(dict(lane=n, status=st, task_id=t.get('id', ''), task_title=t.get('title', '')[:80],
+                      pr=t.get('pr', ''), branch=br.lower()[:40], idle_min=idle if st != 'working' else 0,
+                      last_activity_ist=ist(act), note=ctx))
+working = sum(1 for l in lanes if l['status'] == 'working')
+idle_lanes = [l for l in lanes if l['status'] != 'working']
+
+# ---------- box ----------
+def box():
+    b = {}
+    try:
+        l = open('/proc/loadavg').read().split(); b['load1'], b['load5'], b['load15'] = float(l[0]), float(l[1]), float(l[2])
+        mi = {x.split(':')[0]: int(x.split()[1]) for x in open('/proc/meminfo')}
+        b['mem_total'] = mi['MemTotal'] // 1048576; b['mem_avail'] = mi['MemAvailable'] // 1048576
+        b['swap_used'] = (mi['SwapTotal'] - mi['SwapFree']) // 1048576
+        du = shutil.disk_usage('/'); b['disk_free'] = du.free // 2**30; b['disk_total'] = du.total // 2**30
+        b['cores'] = os.cpu_count()
+    except Exception: pass
+    try: b['heavy'] = len(json.load(open(C + '/heavy/queue.json'))['jobs'])
+    except Exception: b['heavy'] = ''
+    b['runners'] = run('bash', '-c', "systemctl list-units --no-pager --plain 'actions.runner*' 2>/dev/null | grep -c running").stdout.strip()
+    b['ci_alert'] = os.path.exists(C + '/inbox/ci-health-alert.md')
+    try: b['cap'] = json.load(open(C + '/watchdog/cap.json')).get('cap', '')
+    except Exception: b['cap'] = ''
+    return b
+B = box()
+
+# ---------- needs the human: open entries in needs-human.md that ask for the human, plus the curated list ----------
+def needs_human():
+    out = []
+    try:
+        txt = open(C + '/inbox/needs-human.md').read()
+        for sec in re.split(r'\n(?=## )', txt):
+            head = sec.split('\n', 1)[0]
+            if not head.startswith('## ') or re.search(r'RESOLVED|DECIDED', head, re.I): continue
+            if re.search(r'(^|\n)\s*[-*]?\s*\**Need(s|ed)?\b[^\n]*(human|from the human)', sec, re.I):
+                out.append(re.sub(r'^##\s*', '', head)[:140])
+    except Exception: pass
+    try: out += [x.strip() for x in open(C + '/needs-human-wait.txt') if x.strip()]
+    except Exception: pass
+    return list(dict.fromkeys(out))
+NH = needs_human()
+
+# ---------- history ----------
+SER = C + '/series.csv'; SERP = C + '/series-plans.csv'
+cols = ['ts', 'epoch', 'done', 'active', 'review', 'todo', 'parked', 'total', 'load1', 'load5', 'load15', 'mem_avail', 'disk_free',
+        'swap_used', 'lanes_working', 'lanes_idle', 'prs_open', 'merged_24h', 'heavy', 'runners']
+row = dict(ts=ist(now, '%Y-%m-%d %H:%M'), epoch=int(now), **T, load1=B.get('load1', ''), load5=B.get('load5', ''), load15=B.get('load15', ''),
+           mem_avail=B.get('mem_avail', ''), disk_free=B.get('disk_free', ''), swap_used=B.get('swap_used', ''), lanes_working=working,
+           lanes_idle=len(idle_lanes), prs_open=sum(open_prs.values()), merged_24h=merged_24h, heavy=B['heavy'], runners=B['runners'])
+new = not os.path.exists(SER)
+with open(SER, 'a', newline='') as f:
+    w = csv.DictWriter(f, cols); new and w.writeheader(); w.writerow(row)
+newp = not os.path.exists(SERP)
+with open(SERP, 'a', newline='') as f:
+    w = csv.writer(f); newp and w.writerow(['ts', 'plan', 'total', 'done', 'active', 'todo', 'parked'])
+    for p, v in sorted(P.items()):
+        if v['active'] or v['todo']: w.writerow([row['ts'], p, v['total'], v['done'], v['active'], v['todo'], v['parked']])
+hist = [r for r in csv.DictReader(open(SER)) if now - int(r['epoch']) <= 48 * 3600]
+hourly = collections.OrderedDict()
+for r in hist: hourly[ist(int(r['epoch']), '%d %Hh')] = r  # last row in each hour
+def num(x, d=0.0):
+    try: return float(x)
+    except Exception: return d
+
+# ---------- render ----------
+SPARK = '▁▂▃▄▅▆▇█'
+def spark(vals):
+    if not vals: return ''
+    lo, hi = min(vals), max(vals)
+    return ''.join(SPARK[0 if hi == lo else int((v - lo) / (hi - lo) * 7)] for v in vals)
+def bar(done, total, width=12):
+    if not total: return ''
+    k = round(done / total * width); return '▓' * k + '░' * (width - k) + f' {round(100 * done / total)}%'
+def chart(title, labels, series, ylabel):
+    if len(labels) < 2: return []
+    L = ['```mermaid', 'xychart-beta', f'  title "{title}"', '  x-axis [' + ', '.join(f'"{x}"' for x in labels) + ']', f'  y-axis "{ylabel}"']
+    for kind, vals in series: L.append(f'  {kind} [' + ', '.join(str(round(v, 1)) for v in vals) + ']')
+    return L + ['```']
+lab = list(hourly.keys()); hv = list(hourly.values())
+
+L = ['# Fleet board', '',
+     f'**Updated {ist(now)} IST** · refreshed every 5 min · [Master status](status/MASTER-STATUS.md) · history: [series.csv](series.csv), [series-plans.csv](series-plans.csv)', '',
+     '## At a glance', '', '| | now | last 48 h |', '|---|---|---|',
+     f"| **Tasks** | **{T['done']}** done · **{T['active']}** in progress + review ({T['review']} in review) · **{T['todo']}** to do · {T['parked']} parked · **{T['total']}** total | done {spark([num(r['done']) for r in hv])} |",
+     f"| **Lanes** | **{working}** working · **{len(idle_lanes)}** idle (of {len(lanes)}) | working {spark([num(r['lanes_working']) for r in hv])} |",
+     f"| **PRs** | **{sum(open_prs.values())}** open (" + ', '.join(f'{k} {v}' for k, v in sorted(open_prs.items())) + f") · **{merged_24h}** merged in 24 h | open {spark([num(r['prs_open']) for r in hv])} |",
+     f"| **Box** | load {B.get('load1', '?')} / {B.get('load5', '?')} / {B.get('load15', '?')} on {B.get('cores', '?')} cores · memory free {B.get('mem_avail', '?')} of {B.get('mem_total', '?')} GB · swap used {B.get('swap_used', '?')} GB · disk free {B.get('disk_free', '?')} of {B.get('disk_total', '?')} GB | load {spark([num(r['load5']) for r in hv])} |",
+     f"| **CI and queue** | runners running {B['runners']} · heavy queue {B['heavy']} jobs" + (f" · lane cap {B['cap']}" if B['cap'] != '' else '') + (' · ⚠️ CI health alert' if B['ci_alert'] else '') + ' | |',
+     f"| **Needs you** | **{len(NH)}** (list below) | |", '']
+L += ['## Charts', '']
+L += ['**PRs merged per day (14 days)**', ''] + chart('PRs merged per day', [d[:2] for d in days], [('bar', [per_day.get(d, 0) for d in days])], 'PRs') + ['']
+if len(lab) >= 2:
+    L += ['**Tasks over 48 h.** Bars: in progress + review. Line: to do.', '']
+    L += chart('Open work', lab, [('bar', [num(r['active']) for r in hv]), ('line', [num(r['todo']) for r in hv])], 'tasks') + ['']
+    L += ['**Tasks done over 48 h**', ''] + chart('Tasks done', lab, [('line', [num(r['done']) for r in hv])], 'tasks') + ['']
+    L += ['**Box over 48 h.** Bars: lanes working. Line: load (5-min average).', '']
+    L += chart('Box load and lanes', lab, [('bar', [num(r['lanes_working']) for r in hv]), ('line', [num(r['load5']) for r in hv])], 'load or lanes') + ['']
+    L += ['**Memory free over 48 h (GB)**', ''] + chart('Memory free', lab, [('line', [num(r['mem_avail']) for r in hv])], 'GB') + ['']
+else:
+    L += ['_Hourly charts appear after two hours of history (collection started ' + ist(now) + ' IST)._', '']
+L += ['## Plans', '', 'Split rows (T13a, T13b) count as one plan task, so each total matches its plan file. Extra rows (e.g. X1) add to the total.', '',
+      '| plan | total | done | in progress + review | to do | parked | progress |', '|---|---:|---:|---:|---:|---:|---|']
+shown, old_plans, fin = {}, collections.Counter(), collections.Counter()
+for p, v in P.items():
+    if p.startswith(('PLAN-', 'SALV-', 'BLK')) and not (v['active'] or v['todo']):
+        for k in v: old_plans[k] += v[k]
+    elif v['total'] < 3 and not (v['active'] or v['todo']):
+        for k in v: fin[k] += v[k]
+    else: shown[p] = v
+if fin: shown['other small items (all done)'] = fin
+if old_plans: shown['old plan files and salvage (parked, one row each)'] = old_plans
+order = sorted(shown.items(), key=lambda kv: (not (kv[1]['active'] or kv[1]['todo']), kv[0].startswith(('other', 'old')), -kv[1]['total']))
+for p, v in order:
+    L.append(f"| {p} | {v['total']} | {v['done']} | {v['active']} | {v['todo']} | {v['parked']} | {bar(v['done'], v['total'] - v['parked'])} |")
+L.append(f"| **total** | **{T['total']}** | **{T['done']}** | **{T['active']}** | **{T['todo']}** | **{T['parked']}** | {bar(T['done'], T['total'] - T['parked'])} |")
+L += ['', '## Lanes', '', '| lane | state | task | PR | idle | note |', '|---|---|---|---|---:|---|']
+for l in sorted(lanes, key=lambda l: (l['status'] == 'working', -l['idle_min'])):
+    icon = '🟢 working' if l['status'] == 'working' else ('🔴 idle' if l['idle_min'] >= 30 else '🟡 idle')
+    L.append(f"| {l['lane']} | {icon} | {l['task_id']} {l['task_title'] if l['task_title'] != l['task_id'] else ''} | {l['pr']} | {l['idle_min'] or ''} | {l['note'] or ('branch ' + l['branch'] if not l['task_id'] and l['branch'] else '')} |")
+L += ['', '## Needs the human', ''] + ([f'- {x}' for x in NH] or ['- nothing waiting'])
+L += ['', '## To do (not started)', '']
+todo = [r for r in board if STATUS(r) == 'todo']
+by = collections.defaultdict(list)
+for r in todo: by[plan_and_task(r['id'])[0]].append(r)
+for p in sorted(by, key=lambda p: -len(by[p])):
+    L.append(f"- **{p}** ({len(by[p])}): " + ', '.join(f"{r['id'].split('-')[-1]} {r['title'][:50]}" for r in by[p][:12]) + (' …' if len(by[p]) > 12 else ''))
+open(CL + '/README.md', 'w').write('\n'.join(L) + '\n')
+
+# ---------- data files ----------
+with open(CL + '/lanes.csv', 'w', newline='') as f:
+    if lanes: w = csv.DictWriter(f, list(lanes[0].keys())); w.writeheader(); w.writerows(lanes)
+shutil.copy(C + '/board.csv', CL + '/board.csv'); shutil.copy(SER, CL + '/series.csv'); shutil.copy(SERP, CL + '/series-plans.csv')
+os.makedirs(CL + '/status', exist_ok=True)
+for f in glob.glob(C + '/human/*.md'): shutil.copyfile(f, CL + '/status/' + os.path.basename(f))
+
+# ---------- push ONE commit (history lives in the series files) ----------
+run('git', 'add', '-A', cwd=CL)
+run('git', 'config', 'user.name', 'fleet-board', cwd=CL); run('git', 'config', 'user.email', 'noreply@anthropic.com', cwd=CL)
+has = bool(run('git', 'rev-parse', '--verify', 'HEAD', cwd=CL).stdout.strip())
+run('git', 'commit', '-q', *(['--amend'] if has else []), '-m', 'Fleet board ' + ist(now) + ' IST', cwd=CL)
+r = run('git', 'push', '-q', '--force', 'origin', 'HEAD:main', cwd=CL)
+print('pushed' if r.returncode == 0 else 'push failed: ' + r.stderr[-200:])
