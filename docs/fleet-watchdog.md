@@ -106,15 +106,23 @@ time raises one alert per episode (`lane X: CODE for N min (owner O)`). The watc
 `undelivered`; it never types text, answers a prompt or changes settings.
 
 - `orphan_process`: the orphan reaper above is the action. It escalates at once when the largest orphan holds 4 GB RSS or more.
+- `orphan_process` and `mem_hog` come right after `undelivered` in the order, before `working`: a busy lane that holds an orphan or is a memory hog is shown with that code, not as `working`.
+  An orphan of 4 GiB or more always gets its own alert text ("largest orphan >= 4 GiB", one per process, with its own dedupe key), even after a smaller orphan alert.
 - `mem_hog`: the lane's process tree (the agent's children plus processes whose cwd is in its worktree) holds 8 GB RSS or more, or grew
-  1 GB/h or more over three samples at least two minutes apart (strictly rising). The alert names the top process, its RSS and age. If the lane is idle and
+  1 GB/h or more over three strictly rising samples (at least two minutes apart; the first and last must be 20 minutes or more apart, and the total growth 1 GiB or more; a series whose newest sample is over 15 minutes old, or in the future, is dropped). The alert names the top process, its RSS and age. If the lane is idle and
   that process is a listening dev or test server, the alert text asks the lane to stop its stack. This is text in the alert only; nothing is typed. Owner wb-watch, 15 min.
 - `cpu_hog`: one process at 90% CPU or more (from /proc tick deltas, samples 30 s or more apart) for 30 min or more while the lane is idle and its
-  transcript has had no tool call for 5 min. The alert asks the lane what it runs. Owner wb-watch, 30 min.
+  transcript has had no tool call for 5 min (time spent busy, or with a recent tool call, does not count toward the 30 minutes). The alert asks the lane what it runs. Owner wb-watch, 30 min.
 
 The box guard: MemAvailable under 15 GiB or swap used over 80% raises an alert at once, naming the three lanes with the most RAM (lane
 names and RSS only), and lowers the published cap by one step (minimum 1). It ends when MemAvailable is 18 GiB or more and swap is under 70%;
-an unreadable swap counts as fine. The natural cap in state.json is not changed.
+an unreadable swap counts as fine. While it lasts, the entry alert is repeated every 60 minutes (the 30-minute alert cooldown still applies).
+The guard stacks with the memory and load rule of the lane cap: the published cap is that rule's value minus one step, never below 1.
+The natural cap in state.json is not changed, and the guard's `since` is the time it was entered; the time of the last guard alert is kept apart.
+If the guard code itself fails, the natural cap is published.
+
+Process names in alerts and `lanes.json` are cut to the characters A-Z a-z 0-9 . _ + - and at most 15 of them. When `claude agents --json` fails, `lanes.json`, the reasons and the samples in state.json are left as they were.
+A failure in one lane's sampling or classification is counted in `lane_errors` and the other lanes carry on.
 
 `lanes.json` (in the watchdog directory) lists `lane, status, code, detail, since, action, owner, escalate_at` per lane, with no pane text and no
 command lines. `health.json` gains `idle_minutes_by_reason` per day. Samples in state.json hold only times, RSS numbers, pids and tick counts.
