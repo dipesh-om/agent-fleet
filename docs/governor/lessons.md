@@ -10,6 +10,8 @@ The rules themselves live in [playbook.md](playbook.md). Add new lessons at the 
 
 | date | what happened | rule | status |
 |---|---|---|---|
+| 23 Oct | a generator built a whole workspace as drafts and stopped at "a person publishes"; nobody was that person, so for 3 days nothing reached live and no board row showed it | a step that says "a person does X" names the person and gets a board row; builds of user-facing screens wait on a recorded human approval (a gate command the coordinator runs before assigning) | manual; board (screens gate section); gate command in the workspace repo |
+| 23 Oct | the board read plans from one repo only, so plans in a second repo had no rows | the board reads every repo the fleet works in, plans included | board |
 | 23 Oct | two runners added to cut CI queues weren't in the CI port-base map; both used the default base, their test stacks collided ('port is already allocated'), and about 10 PRs went red | adding a runner includes its port base in every workflow map; an unknown runner fails loudly; check the first jobs on a new runner | manual; fixed in the platform CI (HYG-CI-PORTS) |
 | 23 Oct | the same ~7 integration files and 3 e2e tests failed on unrelated PRs; PRs sat open 24–47 h; the full suite never ran on main | fix or quarantine (owner, expiry ≤48 h) shared failures centrally; run the suite on main; failures only in the known list count as green for review | manual; todo: HYG-INT-3, HYG-E2E-1, HYG-MAIN-CI |
 | 23 Oct | a lane's tools read config from another lane's working copy (the old workspace id); two blocks and a needless mint attempt; the key already existed | every lane gets its own clone or worktree; check stored credentials before minting | manual; todo: per-lane clone in launch |
