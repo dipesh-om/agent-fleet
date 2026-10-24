@@ -57,6 +57,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - A manual "in progress" mark never outlives its PRs: all linked PRs merged means done.
 - Totals must add up to the plan file. Fold split rows (T13a, T13b) into one task.
 - A merge freeze holds merges, not new branches.
+- The coordinator's PR survey covers every repo the fleet works in (platform, workspace, governor), not just the platform repo. A green PR older than 4 h with no review is an alert.
 - **Push once per task** (plus once per review round). Every push cancels and restarts the PR's CI.
 
 ## 6. CI and runners
@@ -87,6 +88,8 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - The governor never answers permission prompts, never changes settings, never handles credentials, and never deploys. It routes these to the human with the exact command and a recommendation.
 - Before asking the human, check whether it's really theirs: a "permission" item can be a merge conflict or a missing CI variable.
 - Notes addressed to the coordinator must surface on its next check; a request can't sit unread for hours.
+- **A safety-check refusal is not the human's "no".** When the coordinator's own auto-mode safety check refuses an action, record it as "refused by safety check", try one narrower form, then raise a needs-human entry with the exact command. Never idle on it. A greyed suggestion in an input box is not typed text.
+- **"Waiting on the human" has a clock.** Any coordinator line "waiting on you / waiting on human" older than 30 min goes to the top of the pending list with the question and a recommendation; the governor alerts if it passes 2 h.
 
 ## 9. Releases
 
