@@ -30,6 +30,8 @@ def _fake_clock():
     return off
 
 
+# PyYAML may sit in the user site (pip install --user), which the tests' temporary HOME hides from subprocesses
+_YAML_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__import__("yaml").__file__)))
 _REAL_TIME = time.time  # the unshifted clock, for comparing with file times
 _FAKE_OFFSET = _fake_clock()
 
@@ -48,7 +50,7 @@ class FleetEnv:
             "PATH": STUBS + ":/usr/bin:/bin",
             "FLEET_TMUX_SOCKET": "fleet-test-%d" % os.getpid(),
             "FLEET_TMUX_SESSION": "fleet",
-            "PYTHONPATH": os.path.join(REPO, "lib"),
+            "PYTHONPATH": os.path.join(REPO, "lib") + os.pathsep + _YAML_DIR,
             "LANG": "C.UTF-8",
         }
         if _FAKE_OFFSET:

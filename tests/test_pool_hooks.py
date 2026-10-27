@@ -6,7 +6,7 @@ import time
 
 import yaml
 
-from tests.helpers import REPO, FleetTestCase
+from tests.helpers import REPO, _YAML_DIR, FleetTestCase
 
 
 class PoolHooksTest(FleetTestCase):
@@ -428,7 +428,7 @@ class PoolHooksTest(FleetTestCase):
             f.write("INSTALLED-MARK\n")
         out = subprocess.run([sys.executable, "-c",
                               "from fleetlib.pool import hooks; print('INSTALLED-MARK' in hooks._template())"],
-                             env=dict(env, PYTHONPATH=os.path.join(prefix, "lib", "agent-fleet")),
+                             env=dict(env, PYTHONPATH=os.path.join(prefix, "lib", "agent-fleet") + os.pathsep + _YAML_DIR),
                              capture_output=True, text=True, cwd="/")
         self.assertEqual(out.stdout.strip(), "True", out.stderr)
 
