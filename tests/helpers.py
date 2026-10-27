@@ -12,6 +12,26 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUBS = os.path.join(REPO, "tests", "stubs")
+FAKECLOCK = os.path.join(REPO, "tests", "fakeclock")
+
+
+def _fake_clock():
+    """FLEET_TEST_NOW_UTC=2026-10-22T10:17:00 runs the suite as if it were that UTC time, in this process and in every
+    process the tests start, so a time-of-day dependency shows up on any day: `FLEET_TEST_NOW_UTC=... python3 -m unittest`."""
+    want = os.environ.get("FLEET_TEST_NOW_UTC")
+    if want and "FLEET_TEST_OFFSET" not in os.environ:
+        from datetime import datetime, timezone
+        os.environ["FLEET_TEST_OFFSET"] = repr(datetime.fromisoformat(want).replace(tzinfo=timezone.utc).timestamp() - time.time())
+    off = float(os.environ.get("FLEET_TEST_OFFSET") or 0)
+    if off and not getattr(time, "_fleet_faked", False):
+        real = time.time
+        time.time = lambda: real() + off
+        time._fleet_faked = True
+    return off
+
+
+_REAL_TIME = time.time  # the unshifted clock, for comparing with file times
+_FAKE_OFFSET = _fake_clock()
 
 
 class FleetEnv:
@@ -31,6 +51,9 @@ class FleetEnv:
             "PYTHONPATH": os.path.join(REPO, "lib"),
             "LANG": "C.UTF-8",
         }
+        if _FAKE_OFFSET:
+            self.env["PYTHONPATH"] += os.pathsep + FAKECLOCK
+            self.env["FLEET_TEST_OFFSET"] = repr(_FAKE_OFFSET)
         return self
 
     def __exit__(self, *exc):
@@ -155,6 +178,13 @@ class FleetTestCase(unittest.TestCase):
         self._patch = self.fleet.patch()
         self._patch.__enter__()
         self.addCleanup(self._teardown)
+
+    def digests_off(self):
+        """Write a config with `digest: []`: the default digests (10:00 and 18:00 UTC) add an event to any tick run in those hours."""
+        from fleetlib import paths
+        os.makedirs(os.path.dirname(paths.config_path()), exist_ok=True)
+        with open(paths.config_path(), "w") as f:
+            f.write("digest: []\n")
 
     def _teardown(self):
         self._patch.__exit__(None, None, None)
