@@ -461,7 +461,7 @@ class SayTests(FleetTestCase):
         draft = "d" * 60
         self.draft(draft)
         t0 = time.time()
-        with mock.patch.object(self.say, "RESTORE_BUDGET", 0.4), mock.patch.object(self.say, "CHANGE_WAIT", 0.3):
+        with mock.patch.object(self.say, "RESTORE_BUDGET", 0.001), mock.patch.object(self.say, "CHANGE_WAIT", 0.3):
             ok, code, note = self.say.say_ex("myapp/api", "hello", 9.0)
         self.assertLess(time.time() - t0, 6)
         self.assertEqual((ok, code), (False, "draft"))
