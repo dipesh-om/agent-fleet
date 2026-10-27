@@ -13,7 +13,7 @@ class HarnessTest(unittest.TestCase):
             self.assertTrue(found.endswith("tests/stubs/claude"), found)
             self.assertNotEqual(env.env["HOME"], os.path.expanduser("~"))
             self.assertEqual(env.env["FLEET_TMUX_SESSION"], "fleet")
-            self.assertEqual(env.env["PYTHONPATH"], os.path.join(REPO, "lib"))
+            self.assertEqual(env.env["PYTHONPATH"].split(os.pathsep)[0], os.path.join(REPO, "lib"))  # a faked clock adds a second entry
 
     def test_stub_records_argv_and_replies(self):
         with FleetEnv() as env:

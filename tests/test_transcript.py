@@ -3,7 +3,7 @@ import os
 import shutil
 import time
 
-from tests.helpers import FleetTestCase
+from tests.helpers import _REAL_TIME, FleetTestCase
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "transcripts")
 CWD = "/work/myapp/.claude/worktrees/api"
@@ -138,4 +138,4 @@ class TranscriptTests(FleetTestCase):
         self.assertTrue(subs["agent-a1.jsonl"].finished)
         self.assertFalse(subs["agent-b2.jsonl"].finished)
         self.assertFalse(subs["agent-c3.jsonl"].finished)
-        self.assertLess(abs(subs["agent-a1.jsonl"].mtime - time.time()), 60)
+        self.assertLess(abs(subs["agent-a1.jsonl"].mtime - _REAL_TIME()), 60)  # a file time is the real clock's
