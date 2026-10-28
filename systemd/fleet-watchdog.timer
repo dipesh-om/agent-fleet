@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the fleet watchdog every 3 minutes
+
+[Timer]
+# Wall-clock schedule: always has a NEXT, unlike OnUnitActiveSec on a oneshot (same as fleet-tick.timer).
+OnCalendar=*:0/3
+OnBootSec=60s
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
