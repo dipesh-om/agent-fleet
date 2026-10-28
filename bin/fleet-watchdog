@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""fleet-watchdog [--dry-run]: run by a user timer every 3 minutes.
+
+Reports idle, stuck and hung lanes to the coordinator's inbox and presses Enter (only) into undelivered input.
+--dry-run prints what it would do and touches no files and no keys.
+"""
+import os
+import sys
+
+os.umask(0o077)  # state and alerts are for this user only
+
+_here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(_here, "..", "lib"), os.path.join(_here, "..", "lib", "agent-fleet")]
+
+from fleetlib import watchdog  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(watchdog.main(sys.argv[1:]))
