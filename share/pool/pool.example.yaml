@@ -1,0 +1,27 @@
+# Copy to ~/fleet/pool/pool.yaml. Every key is optional.
+mode: live         # Only the exact string `live` acts. Anything else (shadow, a typo, no key) is shadow, and so is a
+                   # missing or unparseable pool.yaml (which also acts on no lanes).
+                   # shadow: tick runs on a copy of the queue and only logs `would ...`;
+                   # the Stop and SessionStart hooks return nothing, so no lane is touched
+repos:
+  workflow-builder: {gh: dipesh-om/workflow-builder, path: ~/work/workflow-builder}
+  agent-fleet: {gh: dipesh-om/agent-fleet, path: ~/work/agent-fleet}
+lanes:             # optional per-lane `worktree: <path>` is what the Stop hook matches the hook's cwd against;
+                   # unset means the cwd's basename must equal the lane name
+  ux-ds2: {repos: [workflow-builder, agent-fleet]}
+  ce-o7: {repos: [workflow-builder]}
+tmux_session: main
+coordinator: wb-watch
+cap_file: ~/coord/watchdog/cap.json
+alerts_dir: ~/coord/inbox
+max_reviewers: 3
+board_repo: dipesh-om/agent-fleet-board   # must be named agent-fleet-board; never fleet-board
+board_clone: ~/fleet/pool/board
+sensitive_paths:   # PRs touching these are never auto-reviewed; they go to the coordinator
+  - db/migrations/**
+  - apps/server/src/modules/platform/**
+  - "**/ledger/**"
+  - "**/payments/**"
+  - scripts/seed/live-*
+  - scripts/release*
+  - deploy/**

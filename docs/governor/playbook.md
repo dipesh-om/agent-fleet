@@ -1,0 +1,114 @@
+# Governor playbook
+
+What a fleet governor does, situation by situation. It's written from running a pool of about 16 Claude Code lanes on one box for three weeks. **The goal is that agent-fleet does all of this itself.** Each row says what is automated today and what still needs an LLM governor or the human.
+
+The incident log behind each rule is [lessons.md](lessons.md). A rule without a lesson is a guess, so add the lesson first.
+
+## 0. Where each piece lives
+
+Status as of 27 Oct 2026. Open PRs are not on `main` yet; this page describes them so the playbook is ready when they merge.
+
+| piece | PR | what it adds |
+|---|---|---|
+| `fleet-watchdog` | af#7 | 3-minute non-AI check; lane cap in `cap.json`; presses Enter once on undelivered input |
+| pool queue, hooks, dispatcher | af#10 | `fleet-pool`: SQLite queue from plans, Stop/SessionStart hooks, own timer |
+| pool delivery, reviewers, metrics, board | af#11 | receipts, read-only reviewers, pilot metrics, the agent-fleet board (`fleet-pool board`, own private repo, never the fleet-board repo) |
+| heavy-run queue | af#13 | `heavy-run`: one box-wide queue for heavy jobs |
+| orphan reaper, lane reasons, box guard | af#16 | one reason per lane, resource codes, alert-only reaping |
+
+The pool has its own board, separate from the whole-fleet board; they never write to each other's repo. See `docs/pool.md` once af#11 merges.
+
+## 1. The governor's job in one paragraph
+
+Keep every lane busy on ready work, deliver every message with a receipt, catch stalls within minutes, keep the box healthy, review and merge green work, and ask the human only for what the rules reserve for them. Everything that a script can decide (state, timing, routing, thresholds) moves out of the LLM governor into `fleet-tick` / `fleet-pool tick` / `fleet-watchdog`. The LLM governor keeps judgment: reviews, escalations, splitting plans into tasks.
+
+## 2. Lane reasons: one per idle lane, each with an action
+
+Precedence is top to bottom; the first match wins.
+
+| code | detected by | automatic action | owner / escalate after | automated today? |
+|---|---|---|---|---|
+| `undelivered` | non-dim text after `❯` while idle | press Enter once, re-check | governor / 10 min | `fleet-watchdog` presses Enter once (af#7) |
+| `orphan_process` | node/nest/next in a lane worktree, parent systemd, no listening port, older than 6 h | stop it (TERM, then KILL) when the lane is idle | governor / at once if ≥4 GB | orphan reaper, alert-only unless `--reap` (af#16) |
+| `mem_hog` | lane process tree ≥8 GB, or growing ≥1 GB/h | alert with the top process; an idle lane stops its dev stack | governor / 15 min | watchdog detects and alerts (af#16) |
+| `permission_blocked` | a prompt on screen, or a classifier denial in the transcript | **never answered**; exact command to the human list | human / at once | watchdog detects, never answers (af#16) |
+| `usage_limit` | the usage guard is paused, or a limit message | wait for the reset | none | fleet-tick usage guard |
+| `hung_subagent` | a subagent line ≥20 min with a quiet transcript | tell the lane to stop it | governor / 20 min | watchdog detects; pool tells the lane (af#16, af#10) |
+| `cpu_hog` | one process ≥90% CPU for ≥30 min while the lane is idle | ask the lane what runs; stop a stray loop | governor / 30 min | watchdog detects and alerts (af#16) |
+| `context_full` | <10% until auto-compact, or ≥180k tokens, while idle | handover file → `/clear` → "read the handover and continue" (§4) | governor / 15 min | board; manual procedure |
+| `ci_failed` | the lane's PR has a failing check at its head | flake: rerun once; real: send the lane the test names and the first error | lane, then governor / 30 min | board; manual triage |
+| `waiting_human` | an open needs-human entry names the lane or its task | shown on the human list with options and a recommendation | human | board |
+| `waiting_dependency` | the task's dependency hasn't merged | none; it unblocks on merge | none | pool queue (af#10) |
+| `waiting_ci` | the PR's checks are queued or running | none; after 60 min check the runners | governor / 60 min | board |
+| `waiting_review` | green at its head, no review at that head | start a reviewer (parallel batch) | governor / 30 min | pool reviewers (af#11) |
+| `capped` | busy lanes ≥ the cap | none; resumes when load drops | none | `cap.json` from the watchdog (af#7) |
+| `no_work` | no open PR and its last task is finished | claim the next ready task | governor / 15 min | pool Stop hook (af#10) |
+| `unknown` | none of the above | ask "What are you waiting on? One line." and record it; grow this table | governor / 30 min | manual |
+
+**Measure it:** idle minutes per reason per day go to `health.json` (af#16); the pool also samples `lane_idle` (af#11). Log one row per lane every 5 min. On the reference fleet, two thirds of idle time was coordination (finished lanes not reassigned, full contexts left for hours), not hardware.
+
+## 3. Messages
+
+- Never fire-and-forget: confirm every message in the target's transcript, or use a transport with a receipt. Retry once, then alert.
+- Long messages go in a file; the typed line only points at it.
+- Label every message with its sender. A relayed human decision quotes the human's words with a time; nothing else may claim to be the human.
+- Dim text after `❯` is a suggestion, not a pending message.
+
+## 4. Context: the only allowed slash command
+
+`/clear` only for `context_full`, only when the lane is idle:
+1. ask for `.claude/handover.md` (task, branch, PR, next step, open questions);
+2. wait until the file is newer than the request;
+3. send `/clear`, confirm the input box is empty;
+4. send "Read .claude/handover.md (and .claude/task-card.md) and continue".
+
+Pool lanes re-read their task card from the SessionStart hook automatically.
+
+## 5. Work flow
+
+- Every plan task has a queue row from the plan file: nothing exists only in someone's head. Re-importing keeps states.
+- Plans move. Read every plan directory (e.g. both `docs/superpowers/plans` and `docs/internal/superpowers/plans`). Prefer plan-prefixed task ids in PR titles and branch names (`CLEAN4-T27: …`, `clean4-t27-…`).
+- A manual "in progress" mark never outlives its PRs: all linked PRs merged means done.
+- Totals must add up to the plan file. Fold split rows (T13a, T13b) into one task.
+- A merge freeze holds merges, not new branches.
+- The coordinator's PR survey covers every repo the fleet works in (platform, workspace, governor), not just the platform repo. A green PR older than 4 h with no review is an alert.
+- **Push once per task** (plus once per review round). Every push cancels and restarts the PR's CI.
+
+## 6. CI and runners
+
+- One CI run per change: PR branches run on `pull_request`; `push` only on main. Cancel superseded PR runs.
+- Every repo the fleet works in needs the runner switch (`CI_RUNNER`) and a runner. A repo without one fails at job start, with no log.
+- A failing job with no steps and no log is infrastructure (runner, billing, label), not code.
+- Tests must not depend on the time of day (digest hours, timezones) or on which python is first on PATH.
+- Watch runner saturation: when all runners are busy more than a third of the time and jobs queue for over 15 min, add runners if memory allows.
+- Fetching a private repo in CI over HTTPS needs Basic auth (`x-access-token:<token>`), not a Bearer header.
+
+## 7. Box health
+
+- Heavy jobs (install, build, verify, snapshot, e2e, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue with per-kind caps, admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
+- Sample CPU (from /proc/stat deltas, not just load), RAM, swap, disk, per-lane RSS and CPU, orphans, containers and busy runners every 5 min, and keep the history.
+- When available memory is under 15 GB or swap is above 80%: alert with the top 3 lanes by RAM and lower the lane cap one step.
+- Raise the cap again automatically after two healthy samples. Never rely on someone remembering to raise it.
+- Long-running dev servers can leak (one reached 77 GB after 9 days). Reap orphans, and file a leak investigation whenever a server grows steadily.
+
+## 8. The human
+
+- **One pending list**, built every 5 min from three sources:
+  - the coordinator's checklist (fixed table: id, type, what, blocks, recommendation, since, status);
+  - lane needs-human entries in a fixed format (`## <time> | <ID> | NEEDS-HUMAN | <title>` plus Question, Options, Recommendation, Blocks);
+  - lanes blocked on the human.
+
+  Blocking items go first, then the oldest.
+- A needs-human entry that only records a default must not be marked NEEDS-HUMAN.
+- The governor never answers permission prompts, never changes settings, never handles credentials, and never deploys. It routes these to the human with the exact command and a recommendation.
+- Before asking the human, check whether it's really theirs: a "permission" item can be a merge conflict or a missing CI variable.
+- Notes addressed to the coordinator must surface on its next check; a request can't sit unread for hours.
+- **A safety-check refusal is not the human's "no".** When the coordinator's own auto-mode safety check refuses an action, record it as "refused by safety check", try one narrower form, then raise a needs-human entry with the exact command. Never idle on it. A greyed suggestion in an input box is not typed text.
+- **"Held for the human" needs a question.** A coordinator may hold work for the human only with a pending-list row (question, recommendation). Dispatching tasks from an approved plan and nudging idle lanes never wait on the human. A check line that repeats unchanged for 2 h is an alert, and each check re-reads PR and CI status instead of copying the previous line.
+- **"Waiting on the human" has a clock.** Any coordinator line "waiting on you / waiting on human" older than 30 min goes to the top of the pending list with the question and a recommendation; the governor alerts if it passes 2 h.
+
+## 9. Releases
+
+- A release gate is a list of PRs plus green checks. When it's met, hand over once (with a marker file), and never twice.
+- Before anything on live is stopped or dropped, run every check that can fail in a read-only preflight, including a dry restore into a scratch database with live's role layout.
+- After the release: build or refresh derived data (report views). An unbuilt view answers "not built yet", not 500.

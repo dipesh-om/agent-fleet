@@ -1,7 +1,13 @@
 name: ci
 on:
+  # one run per change: pull requests run on pull_request; push runs only for main (after a merge)
   push:
+    branches: [main]
   pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # a newer push to the same pull request cancels its older run (one runner, so stale runs only queue up)
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     # CI_RUNNER=wb-box (repo variable) runs this on the self-hosted box runner while GitHub-hosted minutes are unavailable
@@ -18,3 +24,4 @@ jobs:
       - run: pip install pyyaml
       - run: python -m unittest discover -s tests -t . -v
       - run: python tests/leak_check.py
+      - run: node --test test/*.mjs  # a bare `node --test test/` fails on Node 22

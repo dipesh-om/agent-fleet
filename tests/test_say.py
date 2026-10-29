@@ -457,11 +457,12 @@ class SayTests(FleetTestCase):
     def test_restore_gives_up_within_its_budget_and_says_so(self):
         from unittest import mock
         os.environ["STUB_SLOWCLEAR"] = "1"
+        os.environ["STUB_SLOWREDRAW"] = "0.1"  # each C-u takes 0.1 s, so 55 of them cannot fit in the budget however fast the box is
         self.start()
         draft = "d" * 60
         self.draft(draft)
         t0 = time.time()
-        with mock.patch.object(self.say, "RESTORE_BUDGET", 0.4), mock.patch.object(self.say, "CHANGE_WAIT", 0.3):
+        with mock.patch.object(self.say, "RESTORE_BUDGET", 0.001), mock.patch.object(self.say, "CHANGE_WAIT", 0.3):
             ok, code, note = self.say.say_ex("myapp/api", "hello", 9.0)
         self.assertLess(time.time() - t0, 6)
         self.assertEqual((ok, code), (False, "draft"))
