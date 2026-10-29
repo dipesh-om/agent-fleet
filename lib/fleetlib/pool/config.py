@@ -20,14 +20,8 @@ DEFAULTS = {
     # Only the exact string "live" acts. Anything else (shadow, a typo, a wrong type, no key) is shadow, which makes
     # `tick` inert and the Stop/SessionStart hooks do nothing. Going live is an explicit `mode: live` in pool.yaml.
     "mode": "shadow",
-    "repos": {
-        "workflow-builder": {"gh": "dipesh-om/workflow-builder", "path": "~/work/workflow-builder"},
-        "agent-fleet": {"gh": "dipesh-om/agent-fleet", "path": "~/work/agent-fleet"},
-    },
-    "lanes": {
-        "ux-ds2": {"repos": ["workflow-builder", "agent-fleet"]},
-        "ce-o7": {"repos": ["workflow-builder"]},
-    },
+    "repos": {},   # tenant values (repos, lanes, coordinator) belong in the user's pool.yaml, not here
+    "lanes": {},
     "tmux_session": "main",
     "coordinator": "wb-watch",
     "cap_file": "~/coord/watchdog/cap.json",

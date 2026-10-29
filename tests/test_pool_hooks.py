@@ -185,6 +185,21 @@ class PoolHooksTest(FleetTestCase):
         out = self.hooks.session_start_hook({"source": "resume", "cwd": sub})
         self.assertEqual(out["hookSpecificOutput"]["additionalContext"], "the card")
 
+    def test_session_start_skips_a_card_whose_task_is_done(self):
+        self.add(1)
+        self.queue.claim(self.db, "ce-o7", ["wb"], 900)
+        row = self.queue.get(self.db, "CLEAN4-T1")
+        self.hooks.write_card(self.wt, self.hooks.card(row, {}))
+        src = {"source": "clear", "cwd": self.wt}
+        self.assertIsNotNone(self.hooks.session_start_hook(src))
+        for state in ("pr_open", "merged", "dropped", "todo"):
+            self.queue.set_state(self.db, "CLEAN4-T1", state)
+            self.assertIsNone(self.hooks.session_start_hook(src), state)
+
+    def test_defaults_name_no_repos_or_lanes(self):
+        from fleetlib.pool import config
+        self.assertEqual((config.DEFAULTS["repos"], config.DEFAULTS["lanes"]), ({}, {}))
+
     def test_session_start_blank_card(self):
         self.hooks.write_card(self.wt, "  \n")
         self.assertIsNone(self.hooks.session_start_hook({"source": "clear", "cwd": self.wt}))

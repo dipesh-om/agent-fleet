@@ -250,6 +250,19 @@ def stop_hook(payload, now):
     return {"decision": "block", "reason": text}
 
 
+def _card_is_stale(text) -> bool:
+    """True when the card names a task the queue says is no longer being worked on (PR open, merged, dropped, back in
+    the queue). Re-injecting it would make the lane redo finished work. An unreadable queue or an unknown id keeps the card."""
+    m = re.match(r"\s*# Task (\S+):", text)
+    if not m:
+        return False
+    try:
+        row = queue.get(queue.open_db(), m.group(1))
+    except Exception:
+        return False
+    return bool(row) and row["state"] not in ("claimed", "changes")
+
+
 def session_start_hook(payload):
     if payload.get("source") not in ("compact", "clear", "resume"):
         return None
@@ -264,5 +277,7 @@ def session_start_hook(payload):
     except OSError:
         return None
     if not text.strip():
+        return None
+    if _card_is_stale(text):
         return None
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}

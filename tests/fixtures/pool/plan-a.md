@@ -12,7 +12,7 @@ Soon to vanish.
 ## Task 6: Another old thing
 Soon to vanish too.
 
-### Task 12a: Wire the UI [repo: carrum-workspace]
+### Task 12a: Wire the UI [repo: other-repo]
 **Depends on:** T2, CLEAN2-T8
 
 ```

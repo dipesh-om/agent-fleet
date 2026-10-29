@@ -32,7 +32,7 @@ class PoolImporterTest(FleetTestCase):
     def test_heading_repo_tag(self):
         self.imp(self.a)
         t = self.queue.get(self.db, "CLEAN4-T12a")
-        self.assertEqual(t["repo"], "carrum-workspace")
+        self.assertEqual(t["repo"], "other-repo")
         self.assertEqual(t["title"], "Wire the UI")
         self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["repo"], "workflow-builder")
 
