@@ -6,7 +6,7 @@ import sys
 import time
 
 from .. import paths
-from . import config, hooks, importer, lanes, queue, tick
+from . import board, config, hooks, importer, lanes, metrics, queue, tick
 
 
 def _hook(kind):
@@ -74,7 +74,8 @@ def status_text(now) -> str:
     out += ["", "## Running reviews"] + (["- %s (#%s %s)" % (k, v.get("pr"), v.get("task")) for k, v in running.items()]
                                           or ["none"])
     out += ["", "## Last events"]
-    rows = db.execute("SELECT ts, task, lane, kind, detail FROM events ORDER BY rowid DESC LIMIT 10").fetchall()
+    rows = db.execute("SELECT ts, task, lane, kind, detail FROM events WHERE kind NOT IN (?,?) ORDER BY rowid DESC LIMIT 10",
+                      metrics.SAMPLED_KINDS).fetchall()
     out += ["- %s %s %s%s" % (time.strftime("%m-%d %H:%M", time.localtime(r["ts"])), r["kind"], r["detail"],
                               " (%s)" % r["task"] if r["task"] else "") for r in rows] or ["none"]
     return "\n".join(out) + "\n"
@@ -159,10 +160,28 @@ def main(argv):
     sub.add_parser("resume")
     sp = sub.add_parser("status")
     sp.add_argument("--md")
+    met = sub.add_parser("metrics")
+    met.add_argument("--days", type=int, default=7)
+    bd = sub.add_parser("board")
+    bd.add_argument("--dry-run", action="store_true")
     hk = sub.add_parser("hook").add_subparsers(dest="hcmd", required=True)
     hk.add_parser("stop")
     hk.add_parser("session-start")
     args = ap.parse_args(argv)
+    if args.cmd == "metrics":
+        if args.days < 1:
+            ap.error("--days must be at least 1")
+        cfg = config.load()
+        print(metrics.table(queue.open_db(), cfg, args.days, metrics.today(cfg)))
+        return 0
+    if args.cmd == "board":
+        cfg = config.load()
+        if args.dry_run:
+            print(board.render(queue.open_db(), cfg, int(time.time())))
+            return 0
+        res = board.publish(cfg, int(time.time()))
+        print(res)
+        return 1 if res.startswith("push failed") else 0
     if args.cmd == "hook":
         return _hook(args.hcmd)
     if args.cmd == "tick":

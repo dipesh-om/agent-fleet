@@ -15,6 +15,8 @@ coordinator: wb-watch
 cap_file: ~/coord/watchdog/cap.json
 alerts_dir: ~/coord/inbox
 max_reviewers: 3
+board_repo: dipesh-om/agent-fleet-board   # must be named agent-fleet-board; never fleet-board
+board_clone: ~/fleet/pool/board
 sensitive_paths:   # PRs touching these are never auto-reviewed; they go to the coordinator
   - db/migrations/**
   - apps/server/src/modules/platform/**

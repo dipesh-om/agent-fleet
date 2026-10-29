@@ -26,8 +26,12 @@ DEFAULTS = {
     "coordinator": "wb-watch",
     "cap_file": "~/coord/watchdog/cap.json",
     "alerts_dir": "~/coord/inbox",
+    "baseline_file": "~/coord/watchdog/health.json",
+    "timezone": "UTC",
     "sensitive_paths": SENSITIVE_PATHS,
     "max_reviewers": 3,
+    "board_repo": "dipesh-om/agent-fleet-board",
+    "board_clone": "~/fleet/pool/board",
 }
 
 
@@ -58,7 +62,7 @@ def load() -> dict:
         cfg.update({k: v for k, v in data.items() if v is not None})
     else:
         cfg["mode"], cfg["lanes"] = "shadow", {}  # no usable config: shadow, and no lane is acted on
-    for k in ("cap_file", "alerts_dir"):
+    for k in ("cap_file", "alerts_dir", "baseline_file", "board_clone"):
         cfg[k] = _expand(cfg[k])
     repos = cfg.get("repos")
     cfg["repos"] = {n: {**r, "path": _expand(r.get("path"))} if isinstance(r, dict) else r

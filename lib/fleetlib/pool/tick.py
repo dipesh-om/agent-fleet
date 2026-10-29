@@ -27,8 +27,10 @@ import sys
 import time
 import traceback
 
-from .. import github, paths
-from . import config, ghsync, hooks, lanes, queue
+from datetime import datetime
+
+from .. import clock, github, paths
+from . import board, config, ghsync, hooks, lanes, queue
 
 LOG_MAX = 1_000_000
 LOG_KEEP = 500_000
@@ -109,6 +111,15 @@ def pr_info(full, n):
     files = [f.get("path") for f in d.get("files") or [] if isinstance(f, dict) and f.get("path")]
     labels = [x.get("name") for x in d.get("labels") or [] if isinstance(x, dict) and x.get("name")]
     return files, labels
+
+
+def base_ref(full, n):
+    """The PR's base branch name, or None when gh failed (a stacked PR's base is not main)."""
+    d = github.gh_json(_home(), "pr", "view", str(n), "-R", full, "--json", "baseRefName")
+    if not isinstance(d, dict):
+        return None
+    b = d.get("baseRefName")
+    return b if isinstance(b, str) and b else "main"
 
 
 def live_head(full, n):
@@ -312,6 +323,20 @@ class Tick:
                 return r
         return None
 
+    def s4b_samples(self, metrics):
+        """Pilot metric samples (live only; a shadow snapshot is discarded): one `lane_idle` per idle lane per tick,
+        `ready` when work for that lane was ready, so `metrics.daily` can count idle-with-ready minutes."""
+        if not self.live or self.db is None:
+            return
+        for name in self.cfg["lanes"]:
+            st = self.states.get(name)
+            if st is None or st.status != "idle":
+                continue
+            if any(r["state"] in ("claimed", "changes") for r in queue.held_by(self.db, name)):
+                continue  # it has its work; the lane is just between prompts
+            repos = (self.cfg["lanes"][name] or {}).get("repos") or []
+            metrics.record_idle(self.db, self.now, name, bool(queue.ready(self.db, repos)))
+
     def s5_push(self, deliver, active):
         if self.db is None:
             return
@@ -355,7 +380,13 @@ class Tick:
             except Exception as e:
                 ok, code = False, "error " + type(e).__name__
             self.log("card to %s: %s %s" % (name, ok, code))
-            if not ok:  # the lane never saw the card: give back OUR claim without burning an attempt
+            if not ok and code == "undelivered":
+                # typed and Enter pressed, but the window did not show it: the lane may be working on it. Keep the
+                # claim (its lease expires on its own) so no second lane takes the task, and tell the coordinator.
+                if self.once("undelivered:%s:%s" % (row["id"], name)):
+                    self.event("card for %s to %s may or may not have arrived (undelivered); claim kept"
+                               % (row["id"], name), row["id"], name)
+            elif not ok:  # the lane never saw the card: give back OUR claim without burning an attempt
                 cur = self.db.execute("UPDATE tasks SET state='todo', owner=NULL, lease_until=NULL, updated=?"
                                       " WHERE id=? AND state='claimed' AND owner=?", (self.now, row["id"], name))
                 if cur.rowcount:
@@ -534,7 +565,17 @@ class Tick:
                 self.planned.add(tid)
                 self.log("%swould start review #%s %s at %s" % ("dry: " if self.dry else "", n, tid, sha[:8]))
                 continue
-            run_id = review.start(self.cfg, repo_key, n, sha)
+            base = base_ref(full, n)
+            if base is None:
+                self.log("review waits: base branch of #%s unknown" % n)
+                continue
+            try:
+                run_id = review.start(self.cfg, repo_key, n, sha, base)
+            except getattr(review, "ReviewError", ()) as e:
+                self.log("review start failed for #%s %s: %s" % (n, tid, e))
+                if self.once("review-start:%s:%s" % (tid, sha)):
+                    self.event("review could not start: #%s %s: %s" % (n, tid, e), tid, t["owner"])
+                continue
             running[run_id] = {"task": tid, "pr": n, "repo": repo_key, "full": full, "head_sha": sha,
                                "started": self.now}
             self._save("reviews.json", self.reviews)
@@ -568,6 +609,7 @@ class Tick:
                     mins = (self.now - last) // 60
                     if mins >= QUIET_MIN and self.once("quiet:%s:%s" % (name, last)):
                         self.event("lane %s: busy but quiet %d min" % (name, mins), None, name)
+                        self._stall(name, mins)
                 elif st.status == "busy":
                     quiet[name] = self.now
                 else:
@@ -583,15 +625,30 @@ class Tick:
             pass
         metrics = _mod("metrics")
         if metrics is not None and self.live and self.db is not None:
-            day = time.strftime("%Y-%m-%d", time.localtime(self.now - 86400))
+            tz = clock.zone(self.cfg.get("timezone") or "UTC")  # the metrics' own days, not the box's local time
+            day = datetime.fromtimestamp(self.now - 86400, tz).strftime("%Y-%m-%d")
             p = os.path.join(queue.pool_dir(), "metrics", day + ".json")
             if not os.path.exists(p):
                 paths.private_dir(os.path.dirname(p))
-                data = metrics.daily(self.db, day)
+                if hasattr(metrics, "prune"):  # once a day, with the daily file
+                    try:
+                        metrics.prune(self.db, self.now)
+                    except Exception as e:
+                        self.log("sample prune failed: %s" % type(e).__name__)
+                data = metrics.daily(self.db, day, self.cfg)
                 tmp = "%s.%d.tmp" % (p, os.getpid())
                 with paths.open_private(tmp) as f:
                     json.dump(data, f)
                 os.replace(tmp, p)
+
+    def _stall(self, lane, minutes):
+        """Log a `stall_detected` sample (minutes from the stall's start to this event) when metrics is installed."""
+        metrics = _mod("metrics")
+        if metrics is not None and self.live and self.db is not None:
+            try:
+                metrics.record_stall(self.db, self.now, lane, minutes)
+            except Exception as e:  # a sample is never worth the rest of the watchdog
+                self.log("stall sample failed: %s" % type(e).__name__)
 
     def _reasons(self, reasons):
         """Task 13: one reason per lane. Facts are what the pool knows without reading panes (never stored)."""
@@ -622,8 +679,18 @@ class Tick:
                         "since": since, "action": reason.action, "owner": reason.owner})
             if lim is not None and self.now >= since + lim * 60 and self.once("reason:%s:%s:%s" % (name, reason.code, since)):
                 self.event("lane %s: %s %s" % (name, reason.code, reason.detail), None, name)
+                if reason.code == "hung_subagent":
+                    self._stall(name, (self.now - since) // 60)
         self._save("lane-reasons.json", store if isinstance(store, dict) else {})
         self._save("lane-reasons-view.json", out)
+
+    def s9_board(self):
+        """Task 12: sample the ready/claimed series and publish the agent-fleet board on every 5th tick."""
+        if self.dry or self.db is None:
+            return
+        res = board.tick_step(self.db, self.cfg, self.now, shadow=not self.live, states=self.states)
+        if res is not None:
+            self.log("board: " + res)
 
     # one batched message
     def s8_events(self):
@@ -681,16 +748,19 @@ class Tick:
         self.step("3 leases", self.s3_leases)
         if self.paused:
             self.log("paused: no claims, pushes, reviews, events or deliveries")
+            self.step("9 board", self.s9_board)
             return []
         active = self.step("4 cap", self.s4_cap)
         if active is None:
             active = 0
+        self.step("4b samples", self.s4b_samples, needs=("metrics",))
         self.step("5 push", lambda d: self.s5_push(d, active), needs=("deliver",))
         self.step("5b fixes retry", self.s5b_retry_fixes, needs=("deliver",))
         self.step("6a collect", self.s6_collect, needs=("review",))
         self.step("6b reviews", lambda r: self.s6_start(r, active), needs=("review",))
         self.step("7 watchdog", self.s7_watchdog)
         self.step("8 events", self.s8_events)
+        self.step("9 board", self.s9_board)
         return list(self.events)
 
 

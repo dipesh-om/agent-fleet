@@ -27,12 +27,14 @@ class FakeDeliver(types.ModuleType):
 class FakeReview(types.ModuleType):
     def __init__(self):
         super().__init__("fleetlib.pool.review")
-        self.started, self.results = [], {}
+        from fleetlib.pool.review import ReviewError
+        self.started, self.results, self.ReviewError = [], {}, ReviewError
 
     def is_sensitive(self, files, labels, cfg):
         return "security" in labels or any(f.startswith("db/migrations/") for f in files)
 
-    def start(self, cfg, repo_key, pr, head_sha):
+    def start(self, cfg, repo_key, pr, head_sha, base_ref="main"):
+        self.bases = getattr(self, "bases", []) + [base_ref]
         run = "%s-%d-%s" % (repo_key, pr, head_sha[:8])
         self.started.append((repo_key, pr, head_sha))
         return run
@@ -68,7 +70,13 @@ class FakeMetrics(types.ModuleType):
         super().__init__("fleetlib.pool.metrics")
         self.days, self.fail = [], fail
 
-    def daily(self, db, day):
+    def record_idle(self, *a):
+        pass
+
+    def record_stall(self, *a):
+        pass
+
+    def daily(self, db, day, cfg=None):
         self.days.append(day)
         if self.fail:
             raise RuntimeError("metrics boom")
@@ -121,7 +129,10 @@ class PoolTickTest(FleetTestCase):
 
     def gh_flush(self):
         g = self.gh
-        rows = [("pr list", "[]", 0), ("headRefOid", json.dumps({"headRefOid": g["head"]}), 0)]
+        rows = [("pr list", "[]", 0)]
+        if g.get("base"):
+            rows.append(("baseRefName", json.dumps({"baseRefName": g["base"]}), 0))
+        rows += [("headRefOid", json.dumps({"headRefOid": g["head"]}), 0)]
         if g["api"] is not None:
             rows.append(("pr diff", "\n".join(g["api"]) + "\n", 0))
         state = "SUCCESS" if g["checks"] == "green" else "FAILURE"
@@ -607,13 +618,137 @@ class PoolTickTest(FleetTestCase):
         fake = FakeMetrics()
         self.lane("a")
         self.run_tick(**{"fleetlib.pool.metrics": fake})
-        day = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
+        import datetime
+        from fleetlib import clock
+        from fleetlib.pool import config
+        tz = clock.zone(config.load().get("timezone") or "UTC")  # the tick's own day source, not the box's TZ
+        day = datetime.datetime.fromtimestamp(NOW - 86400, tz).strftime("%Y-%m-%d")
         p = os.path.join(self.queue.pool_dir(), "metrics", day + ".json")
         with open(p) as f:
             self.assertEqual(json.load(f), {"day": day})
         self.run_tick(now=NOW + 60, **{"fleetlib.pool.metrics": fake})
         self.assertEqual(fake.days, [day])
         self.assertEqual([x for x in os.listdir(os.path.dirname(p)) if x.endswith(".tmp")], [])
+
+    # -- FLEET-POOL PR B: pilot samples and the board
+    def real_metrics(self):
+        from fleetlib.pool import metrics
+        return {"fleetlib.pool.metrics": metrics}
+
+    def kinds(self, kind):
+        return [tuple(r) for r in self.db.execute("SELECT lane, detail FROM events WHERE kind=? ORDER BY rowid", (kind,))]
+
+    def test_idle_lanes_are_sampled_each_tick(self):
+        self.lane("a", "idle", 30)   # idle, work ready (T1 for repo wb)
+        self.lane("b", "busy", 0, grew=True)
+        self.add(1)
+        self.run_tick(**self.real_metrics())
+        self.assertEqual(self.kinds("lane_idle"), [("a", "ready")])
+        self.queue.set_state(self.db, "T1", "merged")
+        self.run_tick(now=NOW + 60, **self.real_metrics())
+        self.assertEqual(self.kinds("lane_idle"), [("a", "ready"), ("a", "none")])
+
+    def test_shadow_samples_nothing_in_the_real_queue(self):
+        self.lane("a", "idle", 30)
+        self.add(1)
+        self.run_tick("shadow", **self.real_metrics())
+        self.assertEqual(self.kinds("lane_idle"), [])
+
+    def test_a_review_that_cannot_start_does_not_stop_the_next_pr(self):
+        from fleetlib.pool.review import ReviewError
+        self.lane("a", "busy", 0, grew=True)
+        self.add(1, "pr_open", owner="a", pr=7, head_sha="abc12345def")
+        self.add(2, "pr_open", owner="a", pr=8, head_sha="def67890abc")
+        self.pr_green()
+        real = self.review.start
+
+        def start(cfg, repo_key, pr, head_sha, base_ref="main"):
+            if pr == 7:
+                raise ReviewError("cannot fetch base main")
+            return real(cfg, repo_key, pr, head_sha, base_ref)
+        self.review.start = start
+        self.run_tick()
+        self.run_tick(now=NOW + 60)
+        self.assertEqual([x[1] for x in self.review.started], [8])
+        n = self.db.execute("SELECT COUNT(*) FROM events WHERE detail LIKE 'review could not start%'").fetchone()[0]
+        self.assertEqual(n, 1)  # once, not every tick
+        self.assertIn("review start failed for #7", self.log_text())
+
+    def test_undelivered_card_keeps_the_claim_and_no_second_lane_takes_it(self):
+        self.lane("a")
+        self.lane("b")
+        self.add(1)
+        self.deliver.result = (False, "undelivered")
+        self.run_tick()
+        row = self.queue.get(self.db, "T1")
+        self.assertEqual(row["state"], "claimed")
+        self.assertIn(row["owner"], ("a", "b"))
+        first = row["owner"]
+        self.run_tick(now=NOW + 60)
+        self.run_tick(now=NOW + 120)
+        row = self.queue.get(self.db, "T1")
+        self.assertEqual((row["state"], row["owner"]), ("claimed", first))
+        n = self.db.execute("SELECT COUNT(*) FROM events WHERE detail LIKE '%undelivered); claim kept%'").fetchone()[0]
+        self.assertEqual(n, 1)
+
+    def test_review_gets_the_prs_base_branch(self):
+        self.lane("a", "busy", 0, grew=True)
+        self.add(1, "pr_open", owner="a", pr=7, head_sha="abc12345def")
+        self.pr_green()
+        self.gh["base"] = "stack-1"
+        self.gh_flush()
+        self.run_tick()
+        self.assertEqual(self.review.bases, ["stack-1"])
+
+    def test_review_waits_when_the_base_is_unknown(self):
+        self.lane("a", "busy", 0, grew=True)
+        self.add(1, "pr_open", owner="a", pr=7, head_sha="abc12345def")
+        self.pr_green()
+        with mock.patch("fleetlib.pool.tick.base_ref", return_value=None):
+            self.run_tick()
+        self.assertEqual(self.review.started, [])
+
+    def test_a_failing_stall_sample_does_not_stop_the_watchdog(self):
+        class Boom(FakeMetrics):
+            def record_stall(self, *a):
+                raise RuntimeError("db locked")
+        self.lane("a", "busy", 0, grew=False)
+        for m in (0, 15, 25):
+            self.run_tick(now=NOW + m * 60, **{"fleetlib.pool.metrics": Boom()})
+        self.assertIn("stall sample failed", self.log_text())
+        self.assertTrue([r for r in self.db.execute("SELECT 1 FROM events WHERE detail LIKE '%busy but quiet%'")])
+
+    def test_stall_is_recorded_when_the_quiet_event_fires(self):
+        self.lane("a", "busy", 0, grew=False)
+        for m in (0, 15, 25):
+            self.run_tick(now=NOW + m * 60, **self.real_metrics())
+        self.assertEqual(self.kinds("stall_detected"), [("a", "25")])
+
+    def test_yesterday_uses_the_configured_timezone(self):
+        import datetime
+        import yaml
+        p = os.path.join(self.queue.pool_dir(), "pool.yaml")
+        with open(p) as f:
+            data = json.load(f)
+        data["timezone"] = "Pacific/Kiritimati"  # UTC+14
+        with open(p, "w") as f:
+            json.dump(data, f)
+        now = int(datetime.datetime(2026, 10, 20, 12, 0, tzinfo=datetime.timezone.utc).timestamp())
+        fake = FakeMetrics()
+        self.lane("a")
+        self.run_tick(now=now, **{"fleetlib.pool.metrics": fake})
+        self.assertEqual(fake.days, ["2026-10-20"])  # it is already the 21st there
+
+    def test_board_runs_in_live_and_not_in_shadow_state_files(self):
+        self.lane("a")
+        self.run_tick()
+        pd = self.queue.pool_dir()
+        self.assertTrue(os.path.exists(os.path.join(pd, "series.csv")))
+        os.unlink(os.path.join(pd, "series.csv"))
+        os.unlink(os.path.join(pd, "board-tick.json"))
+        self.run_tick("shadow")
+        for f in ("series.csv", "board-tick.json"):
+            self.assertFalse(os.path.exists(os.path.join(pd, f)), f)
 
     # -- round 3
     def test_deliver_failure_keeps_a_claim_the_hook_made_earlier(self):
@@ -866,6 +1001,17 @@ class PoolCliTest(FleetTestCase):
         plain = self.cli("status")
         self.assertEqual(plain.returncode, 0)
         self.assertIn("Lanes", plain.stdout)
+
+    def test_status_last_events_skips_samples(self):
+        self.queue.log_event(self.db, 1000, "T1", "a", "review", "CHANGES")
+        for i in range(30):
+            self.queue.log_event(self.db, 2000 + i, "", "a", "lane_idle", "ready")
+        self.queue.log_event(self.db, 3000, "", "a", "stall_detected", "12")
+        out = self.cli("status").stdout
+        events = out.split("Last events")[1]
+        self.assertIn("review", events)
+        self.assertNotIn("lane_idle", events)
+        self.assertNotIn("stall_detected", events)
 
     def test_tick_dry_run_from_cli(self):
         out = self.cli("tick", "--dry-run")
