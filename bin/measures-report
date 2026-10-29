@@ -6,16 +6,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { formatReport, parseJsonl, weeklyReport } from '../lib/measures/measures.mjs';
+import { installsPerDay, liveReseedMinutes, t2BuildMinutes, weeklyLines } from '../lib/measures/seed.mjs';
 process.umask(0o077); // state and reports are for this user only (tests/test_private_files.py)
 
 const args = process.argv.slice(2);
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 const from = opt('--from');
 const to = opt('--to');
-if (!from || !to || [from, to].some((x) => Number.isNaN(new Date(x).getTime()))) { console.error('usage: measures-report --from <iso> --to <iso> [--samples file] [--checks file] [--json]'); process.exit(2); }
+if (!from || !to || [from, to].some((x) => Number.isNaN(new Date(x).getTime()))) { console.error('usage: measures-report --from <iso> --to <iso> [--samples file] [--checks file] [--release-root dir] [--t2-root dir] [--installs-log file] [--json]'); process.exit(2); }
 const samplesFile = opt('--samples') || path.join(process.env.SWEEP_STATE_DIR || path.join(os.homedir(), '.local', 'state', 'stacks-sweep'), 'samples.jsonl');
 const samples = parseJsonl(fs.existsSync(samplesFile) ? fs.readFileSync(samplesFile, 'utf8') : '');
 let checks = [];
 try { if (opt('--checks')) checks = JSON.parse(fs.readFileSync(opt('--checks'), 'utf8')); } catch (e) { console.error(`cannot read --checks: ${e.message}`); process.exit(2); }
 const r = weeklyReport({ samples, checks, from, to });
-console.log(args.includes('--json') ? JSON.stringify(r, null, 2) : formatReport(r));
+// Seed measures (live reseed, T2 build, installs/day). Sources: --release-root, --t2-root, --installs-log (defaults under ~/seed-cache and ~/.cache); a missing source prints n/a.
+for (const k of ['--release-root', '--t2-root', '--installs-log']) if (args.includes(k) && !opt(k)) { console.error(`${k} needs a value`); process.exit(2); }
+const win = { from: new Date(from).getTime(), to: new Date(to).getTime() };
+const seed = { liveReseed: liveReseedMinutes(opt('--release-root'), win), t2Build: t2BuildMinutes(opt('--t2-root'), win), installs: installsPerDay(opt('--installs-log'), win.from, win.to) };
+console.log(args.includes('--json') ? JSON.stringify({ ...r, seed, seedLines: weeklyLines(seed) }, null, 2) : `${formatReport(r)}\n${weeklyLines(seed).join('\n')}`);
