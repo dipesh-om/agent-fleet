@@ -4,6 +4,20 @@ What a fleet governor does, situation by situation. It's written from running a 
 
 The incident log behind each rule is [lessons.md](lessons.md). A rule without a lesson is a guess, so add the lesson first.
 
+## 0. Where each piece lives
+
+Status as of 27 Oct 2026. Open PRs are not on `main` yet; this page describes them so the playbook is ready when they merge.
+
+| piece | PR | what it adds |
+|---|---|---|
+| `fleet-watchdog` | af#7 | 3-minute non-AI check; lane cap in `cap.json`; presses Enter once on undelivered input |
+| pool queue, hooks, dispatcher | af#10 | `fleet-pool`: SQLite queue from plans, Stop/SessionStart hooks, own timer |
+| pool delivery, reviewers, metrics, board | af#11 | receipts, read-only reviewers, pilot metrics, the agent-fleet board (`fleet-pool board`, own private repo, never the fleet-board repo) |
+| heavy-run queue | af#13 | `heavy-run`: one box-wide queue for heavy jobs |
+| orphan reaper, lane reasons, box guard | af#16 | one reason per lane, resource codes, alert-only reaping |
+
+The pool has its own board, separate from the whole-fleet board; they never write to each other's repo. See `docs/pool.md` once af#11 merges.
+
 ## 1. The governor's job in one paragraph
 
 Keep every lane busy on ready work, deliver every message with a receipt, catch stalls within minutes, keep the box healthy, review and merge green work, and ask the human only for what the rules reserve for them. Everything that a script can decide (state, timing, routing, thresholds) moves out of the LLM governor into `fleet-tick` / `fleet-pool tick` / `fleet-watchdog`. The LLM governor keeps judgment: reviews, escalations, splitting plans into tasks.
@@ -14,24 +28,24 @@ Precedence is top to bottom; the first match wins.
 
 | code | detected by | automatic action | owner / escalate after | automated today? |
 |---|---|---|---|---|
-| `undelivered` | non-dim text after `❯` while idle | press Enter once, re-check | governor / 10 min | board shows it; FLEET-WD presses Enter |
-| `orphan_process` | node/nest/next in a lane worktree, parent systemd, no listening port, older than 6 h | stop it (TERM, then KILL) when the lane is idle | governor / at once if ≥4 GB | board lists it; FLEET-WD-2 todo |
-| `mem_hog` | lane process tree ≥8 GB, or growing ≥1 GB/h | alert with the top process; an idle lane stops its dev stack | governor / 15 min | board flags it; FLEET-WD-2 todo |
-| `permission_blocked` | a prompt on screen, or a classifier denial in the transcript | **never answered**; exact command to the human list | human / at once | board; FLEET-WD-2 todo |
+| `undelivered` | non-dim text after `❯` while idle | press Enter once, re-check | governor / 10 min | `fleet-watchdog` presses Enter once (af#7) |
+| `orphan_process` | node/nest/next in a lane worktree, parent systemd, no listening port, older than 6 h | stop it (TERM, then KILL) when the lane is idle | governor / at once if ≥4 GB | orphan reaper, alert-only unless `--reap` (af#16) |
+| `mem_hog` | lane process tree ≥8 GB, or growing ≥1 GB/h | alert with the top process; an idle lane stops its dev stack | governor / 15 min | watchdog detects and alerts (af#16) |
+| `permission_blocked` | a prompt on screen, or a classifier denial in the transcript | **never answered**; exact command to the human list | human / at once | watchdog detects, never answers (af#16) |
 | `usage_limit` | the usage guard is paused, or a limit message | wait for the reset | none | fleet-tick usage guard |
-| `hung_subagent` | a subagent line ≥20 min with a quiet transcript | tell the lane to stop it | governor / 20 min | board (approx.); FLEET-WD-2 todo |
-| `cpu_hog` | one process ≥90% CPU for ≥30 min while the lane is idle | ask the lane what runs; stop a stray loop | governor / 30 min | board flags it; FLEET-WD-2 todo |
+| `hung_subagent` | a subagent line ≥20 min with a quiet transcript | tell the lane to stop it | governor / 20 min | watchdog detects; pool tells the lane (af#16, af#10) |
+| `cpu_hog` | one process ≥90% CPU for ≥30 min while the lane is idle | ask the lane what runs; stop a stray loop | governor / 30 min | watchdog detects and alerts (af#16) |
 | `context_full` | <10% until auto-compact, or ≥180k tokens, while idle | handover file → `/clear` → "read the handover and continue" (§4) | governor / 15 min | board; manual procedure |
 | `ci_failed` | the lane's PR has a failing check at its head | flake: rerun once; real: send the lane the test names and the first error | lane, then governor / 30 min | board; manual triage |
 | `waiting_human` | an open needs-human entry names the lane or its task | shown on the human list with options and a recommendation | human | board |
-| `waiting_dependency` | the task's dependency hasn't merged | none; it unblocks on merge | none | pool queue (FLEET-POOL) |
+| `waiting_dependency` | the task's dependency hasn't merged | none; it unblocks on merge | none | pool queue (af#10) |
 | `waiting_ci` | the PR's checks are queued or running | none; after 60 min check the runners | governor / 60 min | board |
-| `waiting_review` | green at its head, no review at that head | start a reviewer (parallel batch) | governor / 30 min | pool reviewers (FLEET-POOL) |
-| `capped` | busy lanes ≥ the cap | none; resumes when load drops | none | FLEET-WD cap.json |
-| `no_work` | no open PR and its last task is finished | claim the next ready task | governor / 15 min | pool Stop hook (FLEET-POOL) |
+| `waiting_review` | green at its head, no review at that head | start a reviewer (parallel batch) | governor / 30 min | pool reviewers (af#11) |
+| `capped` | busy lanes ≥ the cap | none; resumes when load drops | none | `cap.json` from the watchdog (af#7) |
+| `no_work` | no open PR and its last task is finished | claim the next ready task | governor / 15 min | pool Stop hook (af#10) |
 | `unknown` | none of the above | ask "What are you waiting on? One line." and record it; grow this table | governor / 30 min | manual |
 
-**Measure it:** log idle minutes per reason (one row per lane every 5 min). On the reference fleet, two thirds of idle time was coordination (finished lanes not reassigned, full contexts left for hours), not hardware.
+**Measure it:** idle minutes per reason per day go to `health.json` (af#16); the pool also samples `lane_idle` (af#11). Log one row per lane every 5 min. On the reference fleet, two thirds of idle time was coordination (finished lanes not reassigned, full contexts left for hours), not hardware.
 
 ## 3. Messages
 
@@ -71,6 +85,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 
 ## 7. Box health
 
+- Heavy jobs (install, build, verify, snapshot, e2e, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue with per-kind caps, admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
 - Sample CPU (from /proc/stat deltas, not just load), RAM, swap, disk, per-lane RSS and CPU, orphans, containers and busy runners every 5 min, and keep the history.
 - When available memory is under 15 GB or swap is above 80%: alert with the top 3 lanes by RAM and lower the lane cap one step.
 - Raise the cap again automatically after two healthy samples. Never rely on someone remembering to raise it.
