@@ -183,7 +183,7 @@ class PoolQueueTest(FleetTestCase):
 
 - [ ] **Step 1: Write failing tests**
   - `test_headings_and_deps` (`Task 12a` → `CLEAN4-T12a`; deps parsed; a `### Task 9` inside a fence is ignored);
-  - `test_heading_repo_tag` (`[repo: carrum-workspace]` → repo `carrum-workspace`);
+  - `test_heading_repo_tag` (`[repo: other-repo]` → repo `other-repo`);
   - `test_reimport_drops_only_vanished_todo` (T5 todo and T6 claimed both vanish → T5 `dropped`, T6 still `claimed`);
   - `test_reimport_is_idempotent` (`added == 0` the second time).
 - [ ] **Step 2:** Run `python3 -m unittest tests.test_pool_importer -v`. Expected: FAIL.
@@ -332,7 +332,7 @@ class PoolQueueTest(FleetTestCase):
 
     Escalation returns `{"verdict": "ESCALATE", "findings": ["<reason>"], …}`. Collecting removes the worktree.
   - Schema: `{verdict: enum[MERGE-OK, CHANGES, ESCALATE], findings: string[], head_sha: string}`.
-  - `review-brief.md` holds the review prompt: read the diff against `origin/main`, check correctness, tests and security, and answer only in the schema. It's the text wb-watch uses for r-files, generalised. No Carrum names.
+  - `review-brief.md` holds the review prompt: read the diff against `origin/main`, check correctness, tests and security, and answer only in the schema. It's the text wb-watch uses for r-files, generalised. No company names.
 
 - [ ] **Step 1: Write failing tests:**
   - `test_sensitive_paths` (`db/migrations/0001_init.sql` → True; `docs/x.md` → False; label `security` → True);
