@@ -312,7 +312,7 @@ class Cooldown(Base):
         first = [f for f in self.rig.inbox() if f.endswith("-watchdog.md")]
         self.assertEqual(len(first), 1)                   # only the first run alerted
         self.rig.run(30)
-        ctx = [a for a in watchdog.last_alerts(self.rig.coord) if "context" in a]
+        ctx = [a for a in watchdog.last_alerts(self.rig.coord) if "context" in a and "context_full" not in a]
         self.assertEqual(len(ctx), 2)                     # both lanes again, after the cooldown
 
 

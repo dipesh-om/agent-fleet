@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""fleet-watchdog [--dry-run]: run by a user timer every 3 minutes.
+"""fleet-watchdog [--dry-run] [--reap]: run by a user timer every 3 minutes.
 
 Reports idle, stuck and hung lanes to the coordinator's inbox and presses Enter (only) into undelivered input.
---dry-run prints what it would do and touches no files and no keys.
+--dry-run prints what it would do and touches no files, keys or processes.
+--reap lets the orphan reaper stop stray node/nest/next processes of idle lanes; without it, it only reports.
 """
 import os
 import sys
