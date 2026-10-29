@@ -257,7 +257,13 @@ def _card_is_stale(text) -> bool:
     if not m:
         return False
     try:
-        row = queue.get(queue.open_db(), m.group(1))
+        db = queue.open_current(timeout=DB_WAIT_S)
+        if db is None:
+            return False
+        try:
+            row = queue.get(db, m.group(1))
+        finally:
+            db.close()
     except Exception:
         return False
     return bool(row) and row["state"] not in ("claimed", "changes")
