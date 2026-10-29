@@ -332,7 +332,7 @@ class PoolQueueTest(FleetTestCase):
 
     Escalation returns `{"verdict": "ESCALATE", "findings": ["<reason>"], …}`. Collecting removes the worktree.
   - Schema: `{verdict: enum[MERGE-OK, CHANGES, ESCALATE], findings: string[], head_sha: string}`.
-  - `review-brief.md` holds the review prompt: read the diff against `origin/main`, check correctness, tests and security, and answer only in the schema. It's the text wb-watch uses for r-files, generalised. No Carrum names.
+  - `review-brief.md` holds the review prompt: read the diff against `origin/main`, check correctness, tests and security, and answer only in the schema. It's the text wb-watch uses for r-files, generalised. No company names.
 
 - [ ] **Step 1: Write failing tests:**
   - `test_sensitive_paths` (`db/migrations/0001_init.sql` → True; `docs/x.md` → False; label `security` → True);
