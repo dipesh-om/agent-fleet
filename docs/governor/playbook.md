@@ -6,7 +6,7 @@ The incident log behind each rule is [lessons.md](lessons.md). A rule without a 
 
 ## 0. Where each piece lives
 
-Status as of 27 Oct 2026. Open PRs are not on `main` yet; this page describes them so the playbook is ready when they merge.
+Status as of 30 Oct 2026. All of these are on `main`.
 
 | piece | PR | what it adds |
 |---|---|---|
@@ -16,7 +16,7 @@ Status as of 27 Oct 2026. Open PRs are not on `main` yet; this page describes th
 | heavy-run queue | af#13 | `heavy-run`: one box-wide queue for heavy jobs |
 | orphan reaper, lane reasons, box guard | af#16 | one reason per lane, resource codes, alert-only reaping |
 
-The pool has its own board, separate from the whole-fleet board; they never write to each other's repo. See `docs/pool.md` once af#11 merges.
+The pool has its own board, separate from the whole-fleet board; they never write to each other's repo. See `docs/pool.md`.
 
 ## 1. The governor's job in one paragraph
 
@@ -85,7 +85,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 
 ## 7. Box health
 
-- Heavy jobs (install, build, verify, snapshot, e2e, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue with per-kind caps, admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
+- Heavy jobs (install, build, verify, snapshot, e2e-demo, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue with per-kind caps, admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
 - Sample CPU (from /proc/stat deltas, not just load), RAM, swap, disk, per-lane RSS and CPU, orphans, containers and busy runners every 5 min, and keep the history.
 - When available memory is under 15 GB or swap is above 80%: alert with the top 3 lanes by RAM and lower the lane cap one step.
 - Raise the cap again automatically after two healthy samples. Never rely on someone remembering to raise it.
