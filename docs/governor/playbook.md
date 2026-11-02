@@ -104,6 +104,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - Before asking the human, check whether it's really theirs: a "permission" item can be a merge conflict or a missing CI variable.
 - Notes addressed to the coordinator must surface on its next check; a request can't sit unread for hours.
 - **A safety-check refusal is not the human's "no".** When the coordinator's own auto-mode safety check refuses an action, record it as "refused by safety check", try one narrower form, then raise a needs-human entry with the exact command. Never idle on it. A greyed suggestion in an input box is not typed text.
+- **Gated is not done.** When every ready task is gated (a readiness or approval check fails), read the gate's report and dispatch the work that clears it (missing tests, missing columns, missing approvals routed to the human). Idle lanes plus an unchanged check line for 2 h is an alert.
 - **"Held for the human" needs a question.** A coordinator may hold work for the human only with a pending-list row (question, recommendation). Dispatching tasks from an approved plan and nudging idle lanes never wait on the human. A check line that repeats unchanged for 2 h is an alert, and each check re-reads PR and CI status instead of copying the previous line.
 - **"Waiting on the human" has a clock.** Any coordinator line "waiting on you / waiting on human" older than 30 min goes to the top of the pending list with the question and a recommendation; the governor alerts if it passes 2 h.
 
