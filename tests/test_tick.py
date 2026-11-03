@@ -54,6 +54,7 @@ class TickBase(FleetTestCase):
             f.write(YAML.format(repo=self.repo))
         self.state = os.path.join(self.fleet.home, ".local", "state", "fleet")
         self.gh("[]")
+        self.write_config("")  # no digest events unless a test asks for them (the default fires at 10:00 and 18:00 UTC)
 
     # -- setup helpers
     def gh(self, stdout, code=0):
@@ -138,6 +139,9 @@ class TickBase(FleetTestCase):
         self.assertTrue(wait_for(lambda: self.tmux.windows().get(name) is False))
 
     def write_config(self, text):
+        """The test config. Digests are off unless `text` sets `digest`, so a run between 10:00 and 11:00 UTC (or 18:00 and 19:00) sees no digest event."""
+        if not re.search(r"^digest:", text, re.M):
+            text = "digest: []\n" + text
         os.makedirs(os.path.dirname(self.paths.config_path()), exist_ok=True)
         with open(self.paths.config_path(), "w") as f:
             f.write(text)
@@ -580,7 +584,7 @@ class SignalTests(TickBase):
         self.assertEqual(len(self.batches()), 1)
 
     def test_digest_fires_once_at_its_time(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.fromtimestamp(time.time(), timezone.utc)  # time.time(), so a faked clock (tests/helpers.py) applies
         if now.hour == 0 and now.minute < 5:
             self.skipTest("too close to midnight for a digest one minute ago")
         at = now - timedelta(minutes=1)
@@ -595,7 +599,7 @@ class SignalTests(TickBase):
         self.assertEqual(len(self.batches()), 1)
 
     def test_batch_header_uses_configured_timezone(self):
-        now = datetime.now(timezone.utc)
+        now = datetime.fromtimestamp(time.time(), timezone.utc)  # time.time(), so a faked clock (tests/helpers.py) applies
         if now.hour == 0 and now.minute < 5:
             self.skipTest("too close to midnight")
         self.write_config("timezone: Asia/Kolkata\n")

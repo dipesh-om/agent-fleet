@@ -29,6 +29,7 @@ def read(p):
 class AdoptBase(FleetTestCase):
     def setUp(self):
         super().setUp()
+        self.digests_off()
         from fleetlib import paths, supervisor, tmux
         self.paths, self.sup, self.tmux = paths, supervisor, tmux
         self.repo = os.path.join(self.fleet.home, "src")

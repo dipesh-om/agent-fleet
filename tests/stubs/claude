@@ -4,6 +4,10 @@
 here="$(dirname "$0")"
 [ -d "$HOME" ] || exit 0
 mkdir -p "$HOME/.stub"
+# `claude agents --json`: print the canned list when a test put one at $HOME/.stub/agents.json
+if [ "$1" = agents ] && [ -f "$HOME/.stub/agents.json" ]; then
+  for a in "$@"; do [ "$a" = --json ] && { cat "$HOME/.stub/agents.json"; exit 0; }; done
+fi
 interactive=1
 for a in "$@"; do case "$a" in -p|--print|--version|auth) interactive=0;; esac; done
 python3 "$here/_reply.py" claude "$@"
@@ -12,6 +16,12 @@ code=$?
 [ -n "$STUB_TOUCH" ] && : > "$STUB_TOUCH"
 printf '%s\n' "$@" > "$HOME/.stub/claude.argv.$(basename "$PWD")"
 env | grep '^CLAUDE_' | sort > "$HOME/.stub/claude.env.$(basename "$PWD")"
+# STUB_REVIEW=ok|<file>: a `claude -p` reviewer. ok answers MERGE-OK for the checkout's HEAD in claude's
+# json envelope (structured_output); a file path is printed as it is (any shape, for bad-output tests).
+if [ -n "$STUB_REVIEW" ] && [ "$interactive" = 0 ]; then
+  if [ -f "$STUB_REVIEW" ]; then cat "$STUB_REVIEW"
+  else printf '{"type":"result","is_error":false,"structured_output":{"verdict":"MERGE-OK","findings":[],"head_sha":"%s"}}\n' "$(git rev-parse HEAD 2>/dev/null)"; fi
+fi
 if [ "$interactive" = 0 ] || [ "$code" != 0 ]; then exit "$code"; fi
 sid=""; prev=""
 for a in "$@"; do

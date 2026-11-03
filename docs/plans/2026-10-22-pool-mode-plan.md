@@ -183,7 +183,7 @@ class PoolQueueTest(FleetTestCase):
 
 - [ ] **Step 1: Write failing tests**
   - `test_headings_and_deps` (`Task 12a` → `CLEAN4-T12a`; deps parsed; a `### Task 9` inside a fence is ignored);
-  - `test_heading_repo_tag` (`[repo: carrum-workspace]` → repo `carrum-workspace`);
+  - `test_heading_repo_tag` (`[repo: other-repo]` → repo `other-repo`);
   - `test_reimport_drops_only_vanished_todo` (T5 todo and T6 claimed both vanish → T5 `dropped`, T6 still `claimed`);
   - `test_reimport_is_idempotent` (`added == 0` the second time).
 - [ ] **Step 2:** Run `python3 -m unittest tests.test_pool_importer -v`. Expected: FAIL.
@@ -332,7 +332,7 @@ class PoolQueueTest(FleetTestCase):
 
     Escalation returns `{"verdict": "ESCALATE", "findings": ["<reason>"], …}`. Collecting removes the worktree.
   - Schema: `{verdict: enum[MERGE-OK, CHANGES, ESCALATE], findings: string[], head_sha: string}`.
-  - `review-brief.md` holds the review prompt: read the diff against `origin/main`, check correctness, tests and security, and answer only in the schema. It's the text wb-watch uses for r-files, generalised. No Carrum names.
+  - `review-brief.md` holds the review prompt: read the diff against `origin/main`, check correctness, tests and security, and answer only in the schema. It's the text wb-watch uses for r-files, generalised. No company names.
 
 - [ ] **Step 1: Write failing tests:**
   - `test_sensitive_paths` (`db/migrations/0001_init.sql` → True; `docs/x.md` → False; label `security` → True);
@@ -505,23 +505,26 @@ The two boards never write to each other's repo. **This task doesn't modify flee
 
 **Why** (the human, 22 Oct: "if lanes is stuck and or idle can we also maintain the reason .. and what fleet-agent will do to maintain it ?", approved with "yes, add Task 13 and send it"): "idle" today hides very different causes. Every idle or stuck lane gets **one reason**, an **automatic action**, an **owner** and an **escalation time**. The watchdog (FLEET-WD, all lanes) and the pool (pool lanes) share one detector.
 
-**The reason table** (the code is the contract; order = precedence, the first match wins):
+**The reason table** (16 codes; the last three added are `orphan_process`, `mem_hog` and `cpu_hog`; the code is the contract; order = precedence, the first match wins):
 
 | # | code | detected by | automatic action | owner / escalate after |
 |---|---|---|---|---|
 | 1 | `undelivered` | non-dim text after `❯` while idle (`say._dim_text` false) | press Enter once and re-check (watchdog) | wb-watch / 10 min |
-| 2 | `permission_blocked` | a prompt on screen (`say._is_menu`, "Do you want to") or a classifier denial in the last 20 transcript records | **never answer**; write the exact command to needs-human.md | **human** / at once |
-| 3 | `usage_limit` | the usage guard's paused marker, or a limit message in the pane | wait for the reset | none |
-| 4 | `hung_subagent` | a subagent line ≥20 min with no transcript growth | pool: tell the lane to stop it; manual: alert wb-watch | wb-watch / 20 min |
-| 5 | `context_full` | `<10% until auto-compact`, or `/clear to save ≥180k` while idle | pool: ask for a handover, then wb-watch runs `/clear` (SessionStart re-injects the card); manual: alert | wb-watch / 15 min |
-| 6 | `ci_failed` | the lane's open PR (from its branch) has a failing required check at its head | pool: send the lane the failing check names; manual: alert | lane, then wb-watch / 30 min |
-| 7 | `waiting_human` | an unresolved needs-human.md entry naming the lane, or the lane's task, in the last 48 h | shown in "Needs you" with the recommendation | **human** |
-| 8 | `waiting_dependency` | the lane's task has an unmerged dependency (queue deps, or board `depends_on`) | none: it unblocks on merge | none |
-| 9 | `waiting_ci` | the lane's PR checks are queued or running | none; flag if no runner is online | wb-watch / 60 min |
-| 10 | `waiting_review` | the lane's PR is green at its head with no review at that head | pool: start a reviewer; manual: add to wb-watch's review list | wb-watch / 30 min |
-| 11 | `capped` | busy lanes ≥ the cap in `cap.json` | none: resumes when the cap rises | none |
-| 12 | `no_work` | no PR, no claim, and no `todo` row owned by the lane | pool: claim the next ready task; manual: alert wb-watch with the top 3 ready tasks | wb-watch / 15 min |
-| 13 | `unknown` | none of the above | ask the lane one line, "What are you waiting on? Reply in one line." (pool via `deliver`; manual via wb-watch), and record the answer as the note | wb-watch / 30 min |
+| 2 | `orphan_process` | a leftover dev or test process of the lane (re-parented to init or the user manager, 6 h or older, no merged-PR listener) found by the orphan reaper | the reaper: alert only by default; with `--reap` TERM, wait 10 s, then KILL after a full re-check; the alert carries pid, age, RSS and process name only | wb-watch / no timer; **at once** when the process RSS is 4 GB or more |
+| 3 | `mem_hog` | the lane's process tree holds 8 GB RSS or more, or grew 1 GB/h or more over 3 samples | alert with the top process name, RSS and age; an idle lane whose top process is a dev or test server is asked, in alert text only (never typed), to stop its stack | wb-watch / 15 min |
+| 4 | `permission_blocked` | a prompt on screen (`say._is_menu`, "Do you want to") or a classifier denial in the last 20 transcript records | **never answer**; write the exact command to needs-human.md | **human** / at once |
+| 5 | `usage_limit` | the usage guard's paused marker, or a limit message in the pane | wait for the reset | none |
+| 6 | `hung_subagent` | a subagent line ≥20 min with no transcript growth | pool: tell the lane to stop it; manual: alert wb-watch | wb-watch / 20 min |
+| 7 | `cpu_hog` | one process at 90% CPU or more for 30 min or more while the lane is idle (no tool call in the transcript) | alert asking the lane what it runs | wb-watch / 30 min |
+| 8 | `context_full` | `<10% until auto-compact`, or `/clear to save ≥180k` while idle | pool: ask for a handover, then wb-watch runs `/clear` (SessionStart re-injects the card); manual: alert | wb-watch / 15 min |
+| 9 | `ci_failed` | the lane's open PR (from its branch) has a failing required check at its head | pool: send the lane the failing check names; manual: alert | lane, then wb-watch / 30 min |
+| 10 | `waiting_human` | an unresolved needs-human.md entry naming the lane, or the lane's task, in the last 48 h | shown in "Needs you" with the recommendation | **human** |
+| 11 | `waiting_dependency` | the lane's task has an unmerged dependency (queue deps, or board `depends_on`) | none: it unblocks on merge | none |
+| 12 | `waiting_ci` | the lane's PR checks are queued or running | none; flag if no runner is online | wb-watch / 60 min |
+| 13 | `waiting_review` | the lane's PR is green at its head with no review at that head | pool: start a reviewer; manual: add to wb-watch's review list | wb-watch / 30 min |
+| 14 | `capped` | busy lanes ≥ the cap in `cap.json` | none: resumes when the cap rises | none |
+| 15 | `no_work` | no PR, no claim, and no `todo` row owned by the lane | pool: claim the next ready task; manual: alert wb-watch with the top 3 ready tasks | wb-watch / 15 min |
+| 16 | `unknown` | none of the above | ask the lane one line, "What are you waiting on? Reply in one line." (pool via `deliver`; manual via wb-watch), and record the answer as the note | wb-watch / 30 min |
 
 **Governor playbook** (what wb-watch does when a reason escalates to it; added to its manual):
 
@@ -535,6 +538,7 @@ The two boards never write to each other's repo. **This task doesn't modify flee
 | `waiting_review` | review it in the next parallel batch (one Opus review agent per PR, batches of 4–5), not serially |
 | `no_work` | assign the top ready task (the alert lists the top 3) to the lane with nudge-tracks; record it on the board |
 | `unknown` | ask the lane "What are you waiting on? Reply in one line." and record the answer as the lane's note; if the answer names a new cause, tell the Mac session so the table can grow |
+| `orphan_process`, `mem_hog`, `cpu_hog` | read the alert (pid, age, RSS, process name), ask the lane what it runs, and have it stop what it no longer needs; never signal a process from here, the reaper's own rules decide that |
 | `permission_blocked`, `waiting_human` | never decide; make sure needs-human.md has the exact command or question with options and a recommendation; the Mac session takes it to the human |
 | `waiting_dependency`, `capped`, `usage_limit` | nothing: these resolve themselves; only check that the blocker is real (the dependency PR is open, the cap is current) |
 
