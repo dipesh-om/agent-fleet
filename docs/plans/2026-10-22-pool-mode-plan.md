@@ -179,7 +179,7 @@ class PoolQueueTest(FleetTestCase):
   - Task ids: `<prefix>-T<n>` from `^#{2,3} Task (\w+): (.+)$`.
   - Deps: from a `**Depends on:** T3, T7` line in the task's section, as `<prefix>-T3`; a full id (`CLEAN2-T8`) is kept as is.
   - The repo comes from `[repo: <name>]` in the heading when present, else the `repo` argument.
-- CLI: `fleet-pool queue import <plan.md> --prefix CLEAN4 --repo workflow-builder` prints the dict as one line plus `no explicit deps: <ids>`.
+- CLI: `fleet-pool queue import <plan.md> --prefix CLEAN4 --repo example-app` prints the dict as one line plus `no explicit deps: <ids>`.
 
 - [ ] **Step 1: Write failing tests**
   - `test_headings_and_deps` (`Task 12a` → `CLEAN4-T12a`; deps parsed; a `### Task 9` inside a fence is ignored);
@@ -222,8 +222,8 @@ class PoolQueueTest(FleetTestCase):
 **Interfaces:**
 - Produces:
   - `config.load() -> dict` from `~/fleet/pool/pool.yaml`. Keys and defaults:
-    - `repos: {workflow-builder: {gh: dipesh-om/workflow-builder, path: ~/work/workflow-builder}, …}`;
-    - `lanes: {ux-ds2: {repos: [workflow-builder, agent-fleet]}, ce-o7: {repos: [workflow-builder]}}`;
+    - `repos: {example-app: {gh: example-org/example-app, path: ~/work/example-app}, …}`;
+    - `lanes: {ux-ds2: {repos: [example-app, agent-fleet]}, ce-o7: {repos: [example-app]}}`;
     - `tmux_session: main`, `coordinator: wb-watch`;
     - `cap_file: ~/coord/watchdog/cap.json`, `alerts_dir: ~/coord/inbox`;
     - `sensitive_paths:` the Global Constraints list; `max_reviewers: 3`.
@@ -433,7 +433,7 @@ class PoolQueueTest(FleetTestCase):
   1. `./install.sh`.
   2. Write `~/fleet/pool/pool.yaml` from the example, with lanes `ux-ds2` and `ce-o7`.
   3. `fleet-pool lane add ux-ds2`, `fleet-pool lane add ce-o7`, `fleet-pool lane add --coordinator`.
-  4. Import the not-started tasks for the pilot: `fleet-pool queue import` for the CLEAN2 and CLEAN4 plans (`docs/internal/superpowers/plans/2026-10-21-cleanup-{2,4}-*.md`, prefixes `CLEAN2` and `CLEAN4`, repo `workflow-builder`). Then `fleet-pool queue set <id> merged` for every task the fleet-board `board.csv` shows as merged, and `queue set <id> blocked` for tasks other lanes hold.
+  4. Import the not-started tasks for the pilot: `fleet-pool queue import` for the CLEAN2 and CLEAN4 plans (`docs/internal/superpowers/plans/2026-10-21-cleanup-{2,4}-*.md`, prefixes `CLEAN2` and `CLEAN4`, repo `example-app`). Then `fleet-pool queue set <id> merged` for every task the fleet-board `board.csv` shows as merged, and `queue set <id> blocked` for tasks other lanes hold.
   5. Send wb-watch the `no explicit deps` list to confirm or add with `queue dep add`.
 - [ ] **Step 4:** Shadow hour: `fleet-pool tick --shadow` every minute for 60 min (install the timer with `ExecStart=… tick --shadow`). Read `tick.log`. Expected: `would claim` / `would send` lines only for idle pilot lanes, no `would` lines for other lanes, and no errors. Any surprise → fix, re-run the hour.
 - [ ] **Step 5:** Go live:
@@ -457,7 +457,7 @@ class PoolQueueTest(FleetTestCase):
 
 | | fleet-board (unchanged) | agent-fleet board (this task) |
 |---|---|---|
-| **Repo** | `dipesh-om/fleet-board` | `dipesh-om/agent-fleet-board` (private, new) |
+| **Repo** | `example-org/fleet-board` | `example-org/agent-fleet-board` (private, new) |
 | **Shows** | The whole fleet: all plans and totals, all lanes, box, PRs, needs-the-human | The pool only: its lanes, queue, claims and leases, deliveries, reviews, events, pilot metrics, dispatcher health |
 | **Built by** | `~/coord/bin/board-sync` + `board-publish` (box timer `fleet-board.timer`) | `fleet-pool board`, owned and tested in agent-fleet |
 | **Source of truth** | Plans plus PR titles and branches | The pool queue (`queue.db`) plus `claude agents --json` |
@@ -479,7 +479,7 @@ The two boards never write to each other's repo. **This task doesn't modify flee
     - **Events:** the last 20 (time, kind, id, lane, PR; no pane text).
     - **Pilot:** the `metrics` table for the last 7 days against the baseline, with the spec §2 targets and a pass/miss mark per measure.
     - **Chart:** an hourly line of ready vs claimed over 48 h (`xychart-beta`), from `pool_dir()/series.csv`, which the tick appends to.
-  - `board.publish(cfg, now) -> str`: writes `README.md`, `queue.csv` (id, plan, repo, state, owner, pr, attempts, updated) and `series.csv` into `board_clone`, then force-pushes ONE commit to `board_repo`. It returns `pushed`, `unchanged` or `push failed: …`. It never touches `dipesh-om/fleet-board`.
+  - `board.publish(cfg, now) -> str`: writes `README.md`, `queue.csv` (id, plan, repo, state, owner, pr, attempts, updated) and `series.csv` into `board_clone`, then force-pushes ONE commit to `board_repo`. It returns `pushed`, `unchanged` or `push failed: …`. It never touches `example-org/fleet-board`.
 - CLI: `fleet-pool board [--dry-run]`. A dry run prints the README.
 
 - [ ] **Step 1: Write failing tests:**
@@ -495,7 +495,7 @@ The two boards never write to each other's repo. **This task doesn't modify flee
 - [ ] **Step 4:** Run the full suite: `python3 -m unittest discover -s tests -v`. Expected: PASS.
 - [ ] **Step 5:** Commit: `git commit -m "feat(pool): the agent-fleet board, published to its own repo"`
 - [ ] **Step 6** (on wb-app, with Task 11 step 3):
-  1. The repo `dipesh-om/agent-fleet-board` (private) must exist. The Mac session creates it; lanes don't create repos.
+  1. The repo `example-org/agent-fleet-board` (private) must exist. The Mac session creates it; lanes don't create repos.
   2. Set `board_repo` and `board_clone` in `pool.yaml`.
   3. Run `fleet-pool board --dry-run` and check the sections.
   4. During the shadow hour, confirm the board shows SHADOW and updates every 5 min.

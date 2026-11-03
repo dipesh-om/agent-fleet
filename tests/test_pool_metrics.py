@@ -24,7 +24,7 @@ class PoolMetricsTest(FleetTestCase):
         self.cfg = config.load()
         self.cfg["baseline_file"] = self.baseline
         self.cfg["timezone"] = "UTC"
-        self.cfg["lanes"] = {"ce-o7": {"repos": ["workflow-builder"]}, "ux-ds2": {"repos": ["workflow-builder"]}}
+        self.cfg["lanes"] = {"ce-o7": {"repos": ["example-app"]}, "ux-ds2": {"repos": ["example-app"]}}
         p = mock.patch.object(config, "load", return_value=self.cfg)
         p.start()
         self.addCleanup(p.stop)

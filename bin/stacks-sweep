@@ -4,7 +4,7 @@
 // worktree of lanes whose PR is merged, unless COORD_DIR/active-lanes.txt lists the lane active (missing file: every lane is active). Never touches snapshot-builder, ~/work/wb-live or
 // anything named in protected.txt. Run from cron (wb-watch checks).
 // Env: COORD_DIR (default ~/coord; reads active-lanes.txt and protected.txt; no protected.txt: only SWEEP_ALLOW_PATTERN stacks are eligible), SWEEP_STATE_DIR (default ~/.local/state/stacks-sweep),
-//      SWEEP_REPO (default ~/work/workflow-builder, the repo whose worktrees are the lanes), SWEEP_GH_REPO (default dipesh-om/workflow-builder),
+//      SWEEP_REPO (REQUIRED: path of the repo whose worktrees are the lanes), SWEEP_GH_REPO (REQUIRED: <owner>/<repo> of that repo on GitHub),
 //      SWEEP_PROTECT_PATHS (colon-separated, added to ~/work/wb-live, which is always protected), SWEEP_ALLOW_PATTERN (unanchored regex on the lane name), DOCKER (default docker).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,12 +16,13 @@ process.umask(0o077); // state and reports are for this user only (tests/test_pr
 const home = os.homedir();
 const coord = process.env.COORD_DIR || path.join(home, 'coord');
 const stateDir = process.env.SWEEP_STATE_DIR || path.join(home, '.local', 'state', 'stacks-sweep');
-const repo = process.env.SWEEP_REPO || path.join(home, 'work', 'workflow-builder');
-const ghRepo = process.env.SWEEP_GH_REPO || 'dipesh-om/workflow-builder';
+const repo = process.env.SWEEP_REPO;
+const ghRepo = process.env.SWEEP_GH_REPO;
+if (!repo || !ghRepo) { console.error('stacks-sweep: set SWEEP_REPO (path of the lanes repo) and SWEEP_GH_REPO (<owner>/<repo>)'); process.exit(2); }
 const realOr = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 const livePath = path.join(home, 'work', 'wb-live');
 const protectPaths = [...new Set([livePath, ...(process.env.SWEEP_PROTECT_PATHS || '').split(':').filter(Boolean)].flatMap((p) => [p, realOr(p)]))];
-// same derivation as scripts/lib/stack.mjs projectName() in workflow-builder
+// same derivation as scripts/lib/stack.mjs projectName() in the app repo
 const projectName = (dir) => `wbs-${dir.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').replace(/^wb-/, '')}`;
 const [dockerBin, ...dockerPre] = (process.env.DOCKER || 'docker').split(/\s+/);
 const dryRun = process.argv.includes('--dry-run');

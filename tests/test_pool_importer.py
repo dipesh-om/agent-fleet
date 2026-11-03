@@ -15,7 +15,7 @@ class PoolImporterTest(FleetTestCase):
         self.b = os.path.join(FIX, "plan-a-renumbered.md")
 
     def imp(self, path):
-        return self.importer.import_plan(self.db, path, "CLEAN4", "workflow-builder")
+        return self.importer.import_plan(self.db, path, "CLEAN4", "example-app")
 
     def test_headings_and_deps(self):
         res = self.imp(self.a)
@@ -34,7 +34,7 @@ class PoolImporterTest(FleetTestCase):
         t = self.queue.get(self.db, "CLEAN4-T12a")
         self.assertEqual(t["repo"], "other-repo")
         self.assertEqual(t["title"], "Wire the UI")
-        self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["repo"], "workflow-builder")
+        self.assertEqual(self.queue.get(self.db, "CLEAN4-T1")["repo"], "example-app")
 
     def test_reimport_drops_only_vanished_todo(self):
         self.imp(self.a)

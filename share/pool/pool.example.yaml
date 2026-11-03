@@ -4,18 +4,18 @@ mode: live         # Only the exact string `live` acts. Anything else (shadow, a
                    # shadow: tick runs on a copy of the queue and only logs `would ...`;
                    # the Stop and SessionStart hooks return nothing, so no lane is touched
 repos:
-  workflow-builder: {gh: dipesh-om/workflow-builder, path: ~/work/workflow-builder}
-  agent-fleet: {gh: dipesh-om/agent-fleet, path: ~/work/agent-fleet}
+  example-app: {gh: example-org/example-app, path: ~/work/example-app}
+  agent-fleet: {gh: example-org/agent-fleet, path: ~/work/agent-fleet}
 lanes:             # optional per-lane `worktree: <path>` is what the Stop hook matches the hook's cwd against;
                    # unset means the cwd's basename must equal the lane name
-  ux-ds2: {repos: [workflow-builder, agent-fleet]}
-  ce-o7: {repos: [workflow-builder]}
+  ux-ds2: {repos: [example-app, agent-fleet]}
+  ce-o7: {repos: [example-app]}
 tmux_session: main
 coordinator: wb-watch
 cap_file: ~/coord/watchdog/cap.json
 alerts_dir: ~/coord/inbox
 max_reviewers: 3
-board_repo: dipesh-om/agent-fleet-board   # must be named agent-fleet-board; never fleet-board
+board_repo: example-org/agent-fleet-board   # must be named agent-fleet-board; never fleet-board
 board_clone: ~/fleet/pool/board
 sensitive_paths:   # PRs touching these are never auto-reviewed; they go to the coordinator
   - db/migrations/**

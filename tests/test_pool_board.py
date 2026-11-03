@@ -23,7 +23,7 @@ class BoardBase(FleetTestCase):
         self.board, self.queue = board, queue
         self.db = queue.open_db()
         self.cfg = config.load()
-        self.cfg["lanes"] = {"ux-ds2": {"repos": ["workflow-builder"]}, "ce-o7": {"repos": ["workflow-builder"]}}
+        self.cfg["lanes"] = {"ux-ds2": {"repos": ["example-app"]}, "ce-o7": {"repos": ["example-app"]}}
         self.cfg["cap_file"] = os.path.join(self.fleet.home, "nocap.json")
         self.cfg["baseline_file"] = os.path.join(self.fleet.home, "health.json")
         p = mock.patch("fleetlib.pool.lanes.states", return_value={})
@@ -31,7 +31,7 @@ class BoardBase(FleetTestCase):
         self.addCleanup(p.stop)
 
     def add(self, id, title="A task", state="todo", **kw):
-        self.queue.upsert_task(self.db, id, "PLAN", kw.pop("repo", "workflow-builder"), title, "/p.md", "h", kw.pop("deps", []))
+        self.queue.upsert_task(self.db, id, "PLAN", kw.pop("repo", "example-app"), title, "/p.md", "h", kw.pop("deps", []))
         fields = {"state": state, "updated": NOW, **kw}
         self.queue.set_state(self.db, id, **fields)
 
@@ -219,15 +219,15 @@ class PublishTest(BoardBase):
         self.assertFalse([a for c in calls for a in c if a.endswith("/fleet-board") or a.endswith("/fleet-board.git")])
 
     def test_refuses_fleet_board_and_other_repos(self):
-        for bad in ("dipesh-om/fleet-board", "https://github.com/dipesh-om/fleet-board.git", "git" + "@github.com:dipesh-om/fleet-board.git",
-                    "/srv/fleet-board", "/srv/fleet-board.git/", "other/agent-fleet-board", "dipesh-om/agent-fleet", "", None,
-                    "https://github.com/dipesh-om/fleet-board-agent-fleet-board2"):
+        for bad in ("example-org/fleet-board", "https://github.com/example-org/fleet-board.git", "git" + "@github.com:example-org/fleet-board.git",
+                    "/srv/fleet-board", "/srv/fleet-board.git/", "example-org/agent-fleet", "", None,
+                    "https://github.com/example-org/fleet-board-agent-fleet-board2"):
             cfg = dict(self.cfg, board_repo=bad)
             with mock.patch("fleetlib.pool.board.subprocess.run") as run:
                 res = self.board.publish(cfg, NOW)
             self.assertTrue(res.startswith("push failed"), (bad, res))
             run.assert_not_called()
-        self.assertEqual(self.board.check_repo("dipesh-om/agent-fleet-board"), "https://github.com/dipesh-om/agent-fleet-board.git")
+        self.assertEqual(self.board.check_repo("example-org/agent-fleet-board"), "https://github.com/example-org/agent-fleet-board.git")
         self.assertEqual(self.board.check_repo(SSH), SSH)
 
     def test_refuses_a_clone_whose_origin_is_not_the_board(self):

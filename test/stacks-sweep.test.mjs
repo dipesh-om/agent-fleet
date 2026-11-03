@@ -75,12 +75,12 @@ test('bin/stacks-sweep --dry-run over a fake docker/gh/git changes nothing and r
   fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh
 echo "$@" >> ${log}
 case "$1" in
-  ps) printf 'wbs-idle-db-1\\trunning\\twbs-idle\\nwbs-gone-db-1\\texited\\twbs-gone\\nwbs-reused-db-1\\texited\\twbs-reused\\nwbs-workflow-builder-db-1\\trunning\\twbs-workflow-builder\\nwbs-snapshot-builder-db-1\\trunning\\twbs-snapshot-builder\\n';;
+  ps) printf 'wbs-idle-db-1\\trunning\\twbs-idle\\nwbs-gone-db-1\\texited\\twbs-gone\\nwbs-reused-db-1\\texited\\twbs-reused\\nwbs-example-app-db-1\\trunning\\twbs-example-app\\nwbs-snapshot-builder-db-1\\trunning\\twbs-snapshot-builder\\n';;
   exec) echo 0;;
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
-case "$*" in *"--head br-gone"*"--state merged"*) echo '[{"number":1,"headRefOid":"tipgone","headRepositoryOwner":{"login":"dipesh-om"},"baseRefName":"main"}]';; *"--head br-reused"*"--state merged"*) echo '[{"number":2,"headRefOid":"oldtip","headRepositoryOwner":{"login":"dipesh-om"},"baseRefName":"main"}]';; *) echo '[]';; esac
+case "$*" in *"--head br-gone"*"--state merged"*) echo '[{"number":1,"headRefOid":"tipgone","headRepositoryOwner":{"login":"example-org"},"baseRefName":"main"}]';; *"--head br-reused"*"--state merged"*) echo '[{"number":2,"headRefOid":"oldtip","headRepositoryOwner":{"login":"example-org"},"baseRefName":"main"}]';; *) echo '[]';; esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh
 case "$*" in
@@ -97,7 +97,7 @@ esac
   fs.writeFileSync(path.join(dir, 'state', 'last-active.json'), JSON.stringify({ 'wbs-idle': 0 }));
   const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'stacks-sweep');
   const out = execFileSync(process.execPath, [bin, '--dry-run'], {
-    encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, COORD_DIR: path.join(dir, 'coord'), SWEEP_STATE_DIR: path.join(dir, 'state'), SWEEP_REPO: dir, SWEEP_PROTECT_PATHS: '' },
+    encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, COORD_DIR: path.join(dir, 'coord'), SWEEP_STATE_DIR: path.join(dir, 'state'), SWEEP_REPO: dir, SWEEP_GH_REPO: 'example-org/example-app', SWEEP_PROTECT_PATHS: '' },
   });
   assert.match(out, /\[dry-run\] stop\s+wbs-idle/);
   assert.match(out, /\[dry-run\] remove\s+wbs-gone/);
@@ -142,4 +142,10 @@ test('stop-only: a removable merged lane is never removed, only stopped when idl
   const deps = { stop: async (p) => calls.push(['stop', p]), removeStack: async (p) => calls.push(['rm', p]), removeWorktree: async (w) => calls.push(['wt', w]) };
   const done = await executeSweep([{ stack: stack('x'), action: 'remove', reason: 'forced' }], deps, { stopOnly: true });
   assert.deepEqual([done, calls], [[], []]);
+});
+
+test('bin/stacks-sweep refuses to run without SWEEP_REPO and SWEEP_GH_REPO (no built-in defaults)', () => {
+  const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'stacks-sweep');
+  const env = { ...process.env }; delete env.SWEEP_REPO; delete env.SWEEP_GH_REPO;
+  assert.throws(() => execFileSync(process.execPath, [bin, '--dry-run'], { encoding: 'utf8', env, stdio: 'pipe' }), /SWEEP_REPO/);
 });
