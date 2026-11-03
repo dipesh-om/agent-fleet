@@ -44,9 +44,6 @@ class FakeReview(types.ModuleType):
 
 
 class FakeReasons(types.ModuleType):
-    class Facts:
-        def __init__(self, **kw):
-            self.__dict__.update(kw)
 
     class Reason:
         def __init__(self, code, detail, action, owner, escalate_after_min):
@@ -55,6 +52,8 @@ class FakeReasons(types.ModuleType):
 
     def __init__(self):
         super().__init__("fleetlib.reasons")
+        from fleetlib.reasons import Facts   # the real dataclass: an unknown keyword must fail here as it does in production
+        self.Facts = Facts
         self.seen = []
 
     def classify(self, f):
@@ -612,7 +611,7 @@ class PoolTickTest(FleetTestCase):
         self.run_tick(**{"fleetlib.reasons": fake})
         self.assertEqual([f.lane for f in fake.seen], ["a"])
         self.assertIn("lane a: no_work nothing ready", self.deliver.of("coordinator")[0]["text"])
-        self.assertNotIn("pane", " ".join(f.pane_tail_raw for f in fake.seen))
+        self.assertTrue(all(isinstance(f, fake.Facts) for f in fake.seen))
 
     def test_metrics_module_path_writes_yesterday_once(self):
         fake = FakeMetrics()

@@ -667,8 +667,8 @@ class Tick:
                         done = self.reviews["done"]
                         pr = {"number": r["pr"], "head_sha": r["head_sha"], "checks": "none",
                               "reviewed_at_head": "%s@%s" % (r["id"], r["head_sha"]) in done}
-            facts = reasons.Facts(lane=name, status=st.status, idle_s=st.idle_s, pane_tail_raw="",
-                                  transcript_recent=[], pr=pr, task=task, needs_human=False,
+            facts = reasons.Facts(lane=name, status=st.status, idle_s=st.idle_s,
+                                  pr=pr, task=task, needs_human=False,
                                   cap_reached=sum(1 for s in self.states.values() if s.status == "busy") >= self.cap,
                                   usage_paused=False, subagent_quiet_min=None)
             reason = reasons.classify(facts)
