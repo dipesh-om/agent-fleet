@@ -30,7 +30,7 @@ DEFAULTS = {
     "timezone": "UTC",
     "sensitive_paths": SENSITIVE_PATHS,
     "max_reviewers": 3,
-    "board_repo": "dipesh-om/agent-fleet-board",
+    "board_repo": None,  # required: <owner>/agent-fleet-board
     "board_clone": "~/fleet/pool/board",
 }
 

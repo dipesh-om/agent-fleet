@@ -76,7 +76,7 @@ events(ts, task, lane, kind, detail)   -- append-only audit
 ```
 
 - **Ready** means `state=todo` and every dependency is `merged`. A task whose `repo` the lane isn't set up for is never offered to that lane.
-- **`fleet queue import <plan.md> --prefix CLEAN4 --repo workflow-builder`** reads `### Task N:` headings. Dependencies come from a `**Depends on:** T3, T7` line under a heading, or from `fleet queue dep add`. Without either, the task has none. Re-importing is idempotent: it adds new tasks and never resets state.
+- **`fleet queue import <plan.md> --prefix CLEAN4 --repo example-app`** reads `### Task N:` headings. Dependencies come from a `**Depends on:** T3, T7` line under a heading, or from `fleet queue dep add`. Without either, the task has none. Re-importing is idempotent: it adds new tasks and never resets state.
 - **GitHub sync** (every tick):
   - a PR whose title starts with `<ID>:` sets `pr` and moves the task to `pr_open`;
   - merged moves it to `merged`;

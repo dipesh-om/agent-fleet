@@ -6,13 +6,13 @@ The pool has its own live board, separate from fleet-board. The two never write 
 
 | | fleet-board | agent-fleet board |
 |---|---|---|
-| Repo | `dipesh-om/fleet-board` | `dipesh-om/agent-fleet-board` (private) |
+| Repo | `example-org/fleet-board` | `example-org/agent-fleet-board` (private) |
 | Shows | The whole fleet | The pool only: lanes, queue, leases, deliveries, reviews, events, pilot metrics, dispatcher health |
 | Built by | `board-sync` and `board-publish` | `fleet-pool board`, from `queue.db` and `claude agents --json` |
 
 `README.md` has the sections Dispatcher, Lanes, Queue, Reviews, Events, Pilot and Chart. `queue.csv` and `series.csv` sit next to it. Only counts, ids, lane names, times and task titles (cut to 60 characters) are published. No pane text, no message text, and no event detail beyond a delivery result code. CSV cells that start with `=`, `+`, `-` or `@` get a leading `'` so a spreadsheet never evaluates them.
 
-Config keys (`pool.yaml`): `board_repo` (default `dipesh-om/agent-fleet-board`) and `board_clone` (default `~/fleet/pool/board`). The Mac session creates the GitHub repo; lanes never do.
+Config keys (`pool.yaml`): `board_repo` (required, no default; e.g. `example-org/agent-fleet-board`) and `board_clone` (default `~/fleet/pool/board`). The Mac session creates the GitHub repo; lanes never do.
 
 Commands:
 
@@ -21,7 +21,7 @@ Commands:
 
 ### Safety
 
-- `board_repo` must name a repository called exactly `agent-fleet-board`: either the shorthand `dipesh-om/agent-fleet-board`, or a URL or local path whose repo name is `agent-fleet-board`. Anything else, including `dipesh-om/fleet-board`, is refused before git runs.
+- `board_repo` must name a repository called exactly `agent-fleet-board`: either the shorthand `example-org/agent-fleet-board`, or a URL or local path whose repo name is `agent-fleet-board`. Anything else, including `example-org/fleet-board`, is refused before git runs.
 - An existing `board_clone` whose `origin` is not such a repo is refused too.
 - Publishing is a plain `git push` of one new commit on top of the clone's history, after a fetch and a fast-forward. It never force-pushes or rewrites history. **This deliberately differs from the plan's "force-push ONE commit"**: the board keeps its history, and a diverged remote is reported as `push failed`, not overwritten.
 - The guard also checks the clone's own config, not just `board_repo`. `git remote get-url --push --all origin` and `git ls-remote --get-url origin` must each give exactly one URL, there must be no `pushurl`, and it must equal `board_repo` (local paths compared by `realpath`, so a symlink to fleet-board is refused). The push goes to that explicit URL, so `insteadOf` rewrites cannot redirect it. `GIT_*` environment variables are stripped from every git call.

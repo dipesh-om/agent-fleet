@@ -1,6 +1,6 @@
-"""The agent-fleet board: a read-only README of the pool, published to its own repo (dipesh-om/agent-fleet-board).
+"""The agent-fleet board: a read-only README of the pool, published to its own repo (<owner>/agent-fleet-board).
 
-It never touches dipesh-om/fleet-board; any board_repo whose repository name is not exactly `agent-fleet-board` is
+It never touches fleet-board; any board_repo whose repository name is not exactly `agent-fleet-board` is
 refused, and so is a clone whose origin is not such a repo.
 
 Contract with the tick (tick.py calls `tick_step(db, cfg, now, shadow, states)` once per tick, after step 8):
@@ -35,7 +35,6 @@ from datetime import datetime, timedelta, timezone
 from .. import clock, paths
 from . import config, lanes, metrics, queue, review
 
-OWNER_REPO = "dipesh-om/agent-fleet-board"
 REPO_NAME = "agent-fleet-board"
 TITLE_MAX = 60
 SERIES_KEEP_S = 72 * 3600
@@ -394,9 +393,9 @@ def check_repo(spec) -> str:
         raise BoardError("board_repo is not set")
     spec = spec.strip()
     if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", spec) and not os.path.isabs(spec) and not spec.startswith("."):
-        if spec != OWNER_REPO:
-            raise BoardError("board_repo %s is not %s" % (spec, OWNER_REPO))
-        return "https://github.com/%s.git" % OWNER_REPO
+        if spec.split("/")[1] != REPO_NAME:
+            raise BoardError("board_repo %s is not named %s" % (spec, REPO_NAME))
+        return "https://github.com/%s.git" % spec
     spec = _canon(spec)
     if _name(spec) != REPO_NAME:
         raise BoardError("board_repo %s is not named %s" % (spec, REPO_NAME))
