@@ -84,15 +84,15 @@ test('HEAVY_NO_SCOPE=1 says on stderr that the memory cap is not applied', { ski
   assert.match(l.run(['verify', '--', 'true']).stderr, /HEAVY_NO_SCOPE=1: running without the 14G MemoryMax scope/);
 });
 
-test('verify: the third job waits for a slot until one of two running jobs ends', { skip }, async () => {
+test('build: the third job waits for a slot until one of two running jobs ends', { skip }, async () => {
   const l = lane();
   const go = path.join(l.dir, 'GO');
-  const hold = ['verify', '--', 'sh', '-c', `while [ ! -f ${go} ]; do sleep 0.05; done`];
+  const hold = ['build', '--', 'sh', '-c', `while [ ! -f ${go} ]; do sleep 0.05; done`];
   const a = start(l, hold);
   const b = start(l, hold);
   assert.ok(await until(() => /running=2/.test(status(l))), status(l));
-  const c = start(l, ['verify', '--', 'sh', '-c', 'echo third']);
-  assert.ok(await until(() => /waiting for a verify slot/.test(c.err)), c.err);
+  const c = start(l, ['build', '--', 'sh', '-c', 'echo third']);
+  assert.ok(await until(() => /waiting for a build slot/.test(c.err)), c.err);
   assert.match(status(l), /running=2 waiting=1/);
   assert.equal(c.done, null);
   fs.writeFileSync(go, '');

@@ -8,12 +8,12 @@ import { admit, next, enqueue, tryAdmit, release, reap, status, CAPS, MEMORY_MAX
 const run = (kind, n) => Array.from({ length: n }, () => ({ kind }));
 
 test('admit false when memory below 16 GB', () => {
-  assert.equal(admit({ kind: 'install', memAvailableGb: 15.9, load5: 1, running: [] }), false);
-  assert.equal(admit({ kind: 'install', memAvailableGb: 16, load5: 1, running: [] }), true);
+  assert.equal(admit({ kind: 'install', memAvailableGb: 19.9, load5: 1, running: [] }), false);
+  assert.equal(admit({ kind: 'install', memAvailableGb: 20, load5: 1, running: [] }), true);
 });
-test('admit false when load5 above 24', () => {
-  assert.equal(admit({ kind: 'install', memAvailableGb: 32, load5: 24.1, running: [] }), false);
-  assert.equal(admit({ kind: 'install', memAvailableGb: 32, load5: 24, running: [] }), true);
+test('admit false when load5 above 12', () => {
+  assert.equal(admit({ kind: 'install', memAvailableGb: 32, load5: 12.1, running: [] }), false);
+  assert.equal(admit({ kind: 'install', memAvailableGb: 32, load5: 12, running: [] }), true);
 });
 test('admit false at the per-kind cap', () => {
   assert.equal(admit({ kind: 'build', memAvailableGb: 32, load5: 1, running: run('build', 2) }), false);
@@ -23,7 +23,7 @@ test('admit true for install with 1 running, 20 GB, load 10', () => {
   assert.equal(admit({ kind: 'install', memAvailableGb: 20, load5: 10, running: run('install', 1) }), true);
 });
 test('caps and memory scopes match the plan', () => {
-  assert.deepEqual(CAPS, { snapshot: 1, build: 2, verify: 2, install: 2, 'e2e-demo': 1, stress: 1 });
+  assert.deepEqual(CAPS, { snapshot: 1, build: 2, verify: 1, install: 2, 'e2e-demo': 1, stress: 1 });
   assert.deepEqual(MEMORY_MAX, { install: '8G', build: '6G', verify: '14G', snapshot: '8G', 'e2e-demo': '8G', stress: '12G' });
 });
 test('admit rejects unknown kind', () => {
