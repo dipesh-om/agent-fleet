@@ -197,6 +197,28 @@ test('relinking in another mode replaces the old farm, nested node_modules inclu
   } finally { await clean(f); }
 });
 
+test('a hardlink farm left with read-only directories (interrupted cp -al) is replaced by relink and removed by detach', async () => {
+  const f = await fixture('lock ro-dirs');
+  try {
+    const l = await link(f, fakeRun, 'hardlink');
+    const ws = await workspacesOf(l.worktree);
+    const lockDirs = () => {
+      for (const d of ['node_modules/pkg-a', 'node_modules/@scope', 'apps/ops/node_modules/nested']) execFileSync('chmod', ['a-w', path.join(l.worktree, d)]);
+    };
+    lockDirs();
+    await linkFarm({ store: l.store, worktree: l.worktree, workspaces: ws, hash: l.hash, mode: 'hardlink' });
+    assert.deepEqual(await check(l.worktree, { root: f.root, nodeMajor: '24' }), []);
+    lockDirs();
+    const ran = [];
+    await detach(l.worktree, { run: async ({ cwd }) => { ran.push(cwd); } });
+    assert.deepEqual(ran, [l.worktree]);
+    assert.ok(!fs.existsSync(path.join(l.worktree, 'node_modules')));
+    assert.ok(!fs.existsSync(path.join(l.worktree, 'apps/ops/node_modules')));
+    assert.ok(fs.existsSync(path.join(l.store, 'node_modules/pkg-a/index.js')), 'the store is untouched');
+    assert.equal((await fsp.stat(path.join(l.store, 'node_modules/pkg-a/index.js'))).mode & 0o222, 0, 'store files stay read-only');
+  } finally { await clean(f); }
+});
+
 test('detach replaces the farm with a private install', async () => {
   const f = await fixture('lock v9');
   try {
