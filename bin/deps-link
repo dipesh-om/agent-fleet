@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+// deps-link <worktree>            link the worktree's node_modules to the shared read-only store of its lockfile (builds the store once)
+// deps-link --check <worktree>    report a changed lockfile, a broken link, a writable store file
+// deps-link --detach <worktree>   replace the links with a private `heavy-run install -- npm ci` (do this before any `npm install`)
+// deps-link --gc [dir ...]        remove stores no worktree uses, keeping the newest 5; dirs default to ~/work/* and ~/work/*/.claude/worktrees/*
+// Env: DEPS_LINK_MODE (symlink | hardlink, default hardlink: Turbopack refuses symlinks out of the project root), DEPS_LINK_ROOT (store root, default ~/.cache/wb-node-modules), DEPS_LINK_HEAVY_RUN (default heavy-run).
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { MODES, check, defaultRun, hintFor, lockHolder, worktreeLockPath, detach, ensureStore, linkFarm, lockHash, readMarker, removeStoreLocked, retainStores, scanInUse, sweepLeftovers, storeDir, withWorktreeLock, workspacesOf } from '../lib/deps/store.mjs';
+
+process.umask(0o077); // stores and markers are for this user only (tests/test_private_files.py)
+const root = process.env.DEPS_LINK_ROOT || undefined;
+const mode = process.env.DEPS_LINK_MODE || 'hardlink';
+if (!MODES.includes(mode)) { console.error(`DEPS_LINK_MODE must be one of ${MODES.join(', ')}`); process.exit(2); }
+const [a, ...rest] = process.argv.slice(2);
+const usage = () => { console.error('usage: deps-link <worktree> | --check <worktree> | --detach <worktree> | --gc [dir ...]'); process.exit(2); };
+const nodeMajor = process.versions.node.split('.')[0];
+const wt = (p) => { if (!p) usage(); const r = path.resolve(p); if (!fs.existsSync(path.join(r, 'package-lock.json'))) { console.error(`${r} has no package-lock.json`); process.exit(2); } return r; };
+
+try {
+  if (a === '--check') {
+    const w = wt(rest[0]);
+    const holder = await lockHolder(await worktreeLockPath(w, { exclude: false })); // read-only: a link in progress would look like a damaged farm
+    if (holder) { console.error(`deps-link: a link is in progress on ${w} (pid ${holder}); check again when it is done`); process.exit(2); }
+    const problems = await check(w, { root });
+    for (const p of problems) console.log(p);
+    const hint = hintFor(problems, w);
+    if (problems.length) console.error(`deps-link: ${problems.length} problem(s)${hint ? `; ${hint}` : ''}`);
+    process.exit(problems.length ? 1 : 0);
+  } else if (a === '--detach') {
+    const w = wt(rest[0]);
+    await withWorktreeLock(w, () => detach(w));
+  } else if (a === '--gc') {
+    const home = os.homedir();
+    const dirs = rest.length ? rest : [path.join(home, 'work'), ...fs.readdirSync(path.join(home, 'work'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(home, 'work', e.name, '.claude', 'worktrees'))];
+    const scanDirs = dirs.flatMap((d) => [d, ...(fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)) : [])]);
+    const used = await scanInUse(scanDirs);
+    const gone = await retainStores({ inUse: used, root });
+    let skipped = 0;
+    for (const h of gone) { if (await removeStoreLocked(h, root, { recheck: () => scanInUse(scanDirs) })) console.log(`removed ${h.slice(0, 12)}`); else { skipped++; console.log(`skipped ${h.slice(0, 12)} (locked)`); } }
+    const swept = await sweepLeftovers(root);
+    console.log(`${swept} leftover dir(s) swept, ${gone.length - skipped} store(s) removed, ${used.size} in use`);
+  } else if (a && !a.startsWith('-')) {
+    const worktree = wt(a);
+    await withWorktreeLock(worktree, () => linkOne(worktree));
+  } else usage();
+} catch (e) {
+  console.error(`deps-link: ${e.message}`);
+  process.exit(1);
+}
+
+async function linkOne(worktree) {
+    const t0 = Date.now();
+    const hash = lockHash(fs.readFileSync(path.join(worktree, 'package-lock.json'), 'utf8'), nodeMajor);
+    const marker = await readMarker(worktree);
+    if (marker?.hash === hash && !marker.partial && (marker.mode ?? 'symlink') === mode) {
+      const problems = await check(worktree, { root, sample: 2000 }); // the fast path walks a bounded sample; --check walks everything
+      if (!problems.length) {
+        await fsp.utimes(storeDir(hash, root), new Date(), new Date()).catch(() => {}); // tells --gc this store is in use; failing to say so is not an error
+        console.log(`already linked (${hash.slice(0, 12)})`);
+        return;
+      }
+      // fail closed: a farm that no longer matches its store is never relinked over and reported as fine
+      throw new Error(`${worktree} does not match its store:\n${problems.map((x) => `  ${x}`).join('\n')}${hintFor(problems, worktree) ? `\n${hintFor(problems, worktree)}` : ''}`); // thrown, not process.exit, so the worktree lock is released
+    }
+    const { dir, built, seconds } = await ensureStore({ repo: worktree, hash, run: defaultRun, root });
+    const { links } = await linkFarm({ store: dir, worktree, workspaces: await workspacesOf(worktree), hash, mode });
+    console.log(`${built ? `built store in ${seconds} s, ` : ''}linked ${links} entries in ${(Date.now() - t0) / 1000} s (${hash.slice(0, 12)})`);
+}
