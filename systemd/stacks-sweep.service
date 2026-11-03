@@ -6,6 +6,10 @@ Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Set SWEEP_ALLOW_PATTERN here to let it act while ~/coord/protected.txt does not exist yet.
 TimeoutStartSec=10min
+# REQUIRED, no defaults: the lanes repo (path) and its GitHub name. Set them in a drop-in (systemctl --user edit stacks-sweep.service), e.g.:
+#   [Service]
+#   Environment=SWEEP_REPO=%h/work/example-app
+#   Environment=SWEEP_GH_REPO=example-org/example-app
 # Where active-lanes.txt / protected.txt are read from (explicit, not a hidden default).
 Environment=COORD_DIR=%h/coord
 # Stop-only (human decision, 17 Oct): idle stacks are stopped, nothing is ever removed. Remove this line to enable lane removal.
