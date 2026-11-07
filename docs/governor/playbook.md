@@ -51,6 +51,8 @@ Precedence is top to bottom; the first match wins.
 
 - Never fire-and-forget: confirm every message in the target's transcript, or use a transport with a receipt. Retry once, then alert.
 - Long messages go in a file; the typed line only points at it.
+- A file dropped in an inbox is not a message: type a pointer to it and confirm the coordinator logged reading it.
+- Questions addressed to a session belong to whoever owns its work now; when a session closes, its open questions move with the handover.
 - Label every message with its sender. A relayed human decision quotes the human's words with a time; nothing else may claim to be the human.
 - Dim text after `❯` is a suggestion, not a pending message.
 
