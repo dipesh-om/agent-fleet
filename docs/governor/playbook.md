@@ -84,11 +84,14 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - Tests must not depend on the time of day (digest hours, timezones) or on which python is first on PATH.
 - Watch runner saturation: when all runners are busy more than a third of the time and jobs queue for over 15 min, add runners if memory allows.
 - Fetching a private repo in CI over HTTPS needs Basic auth (`x-access-token:<token>`), not a Bearer header.
+- CI runs on its own machine, not on the box the lanes use. CI machines are on-demand; spot only with automatic restart and an alert when no runner is online.
+- Artifacts: save one only where a later run or a person uses it (main or release, not every PR), and keep it ≤2 days unless a later run downloads it (for example a deploy job re-run after approval). Alert when stored artifacts pass 70% of the quota. When every PR fails at the same upload or infrastructure step, raise it to the human at once; storage usage is re-measured only every 6–12 h, so deleting is slow to take effect.
 
 ## 7. Box health
 
 - Heavy jobs (install, build, verify, snapshot, e2e-demo, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue with per-kind caps, admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
 - Sample CPU (from /proc/stat deltas, not just load), RAM, swap, disk, per-lane RSS and CPU, orphans, containers and busy runners every 5 min, and keep the history.
+- Report CPU as the 1-hour average of those samples, per machine (box and CI). A snapshot taken during the reporting script's own run misleads.
 - When available memory is under 15 GB or swap is above 80%: alert with the top 3 lanes by RAM and lower the lane cap one step.
 - Raise the cap again automatically after two healthy samples. Never rely on someone remembering to raise it.
 - Long-running dev servers can leak (one reached 77 GB after 9 days). Reap orphans, and file a leak investigation whenever a server grows steadily.
@@ -110,6 +113,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - **"Held for the human" needs a question.** A coordinator may hold work for the human only with a pending-list row (question, recommendation). Dispatching tasks from an approved plan and nudging idle lanes never wait on the human. A check line that repeats unchanged for 2 h is an alert, and each check re-reads PR and CI status instead of copying the previous line.
 - **"Waiting on the human" has a clock.** Any coordinator line "waiting on you / waiting on human" older than 30 min goes to the top of the pending list with the question and a recommendation; the governor alerts if it passes 2 h.
 - **Liveness is checked from outside.** The coordinator can't report its own death. A check outside the box runs every 30 min and alerts the human when the coordinator's state file is older than 45 min, any session shows "Login expired", or the box is unreachable. A relay with no ack after 30 min means the receiver is down: check liveness before resending.
+- **Entries for another session escalate.** An urgent entry addressed to another session (a planner, a deploy session) with no ack in 30 min goes on the human's pending list with the question and a recommendation. Logging "silent since" is not escalation.
 
 ## 9. Releases
 
