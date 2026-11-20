@@ -83,6 +83,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - A failing job with no steps and no log is infrastructure (runner, billing, label), not code.
 - Tests must not depend on the time of day (digest hours, timezones) or on which python is first on PATH.
 - Watch runner saturation: when all runners are busy more than a third of the time and jobs queue for over 15 min, add runners if memory allows.
+- A new runner whose name must be in a repo-side map (port bases, for example): merge the map first, then label the runner only after every open PR's latest run was created after that merge. Older runs use their old merge ref, even on re-run, and fail on the new runner.
 - Fetching a private repo in CI over HTTPS needs Basic auth (`x-access-token:<token>`), not a Bearer header.
 - CI runs on its own machine, not on the box the lanes use. CI machines are on-demand; spot only with automatic restart and an alert when no runner is online.
 - Artifacts: save one only where a later run or a person uses it (main or release, not every PR), and keep it ≤2 days unless a later run downloads it (for example a deploy job re-run after approval). Alert when stored artifacts pass 70% of the quota. When every PR fails at the same upload or infrastructure step, raise it to the human at once; storage usage is re-measured only every 6–12 h, so deleting is slow to take effect.
