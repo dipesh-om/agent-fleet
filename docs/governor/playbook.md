@@ -81,6 +81,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - One CI run per change: PR branches run on `pull_request`; `push` only on main. Cancel superseded PR runs.
 - Every repo the fleet works in needs the runner switch (`CI_RUNNER`) and a runner. A repo without one fails at job start, with no log.
 - A failing job with no steps and no log is infrastructure (runner, billing, label), not code.
+- "Runners busy but nothing running" is usually wrong: a run with any job still waiting is listed as `queued`, not `in_progress`, so `run list --status in_progress` misses it. Check each runner's job with the run's jobs API (`runner_name`, `status`) before restarting any runner.
 - Tests must not depend on the time of day (digest hours, timezones) or on which python is first on PATH.
 - Watch runner saturation: when all runners are busy more than a third of the time and jobs queue for over 15 min, add runners if memory allows.
 - A new runner whose name must be in a repo-side map (port bases, for example): merge the map first, then label the runner only after every open PR's latest run was created after that merge. Older runs use their old merge ref, even on re-run, and fail on the new runner.
