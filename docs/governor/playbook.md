@@ -75,6 +75,8 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - A merge freeze holds merges, not new branches.
 - The coordinator's PR survey covers every repo the fleet works in (platform, workspace, governor), not just the platform repo. A green PR older than 4 h with no review is an alert.
 - **Push once per task** (plus once per review round). Every push cancels and restarts the PR's CI.
+- **A hand-off carries its tools and its proof.** Before a plan goes to a lane, the skills it names are installed where lanes run: user-level on the box, or restored from a lock file committed in the repo. Project folders that git ignores never reach a lane. Install at user level only what is safe for every lane on the box; a skill whose description says "load me before any change of kind X" will be picked up by unrelated lanes.
+- **The last task of a plan is "before merge".** Its outputs go in the PR description: the diff-review findings (changed code with no test, what else the change can break), the code-review findings, and the verification commands with their real output, each with how it was settled. The coordinator holds the merge when one is missing. For a plan already running, add this as a merge condition by relay; do not edit its tasks.
 
 ## 6. CI and runners
 
