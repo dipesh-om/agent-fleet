@@ -81,6 +81,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - One CI run per change: PR branches run on `pull_request`; `push` only on main. Cancel superseded PR runs.
 - Every repo the fleet works in needs the runner switch (`CI_RUNNER`) and a runner. A repo without one fails at job start, with no log.
 - A failing job with no steps and no log is infrastructure (runner, billing, label), not code.
+- Runners that share one Docker daemon must not prune globally after each job: prune only old objects while other jobs run, and do the full prune when the host is idle or disk is low.
 - "Runners busy but nothing running" is usually wrong: a run with any job still waiting is listed as `queued`, not `in_progress`, so `run list --status in_progress` misses it. Check each runner's job with the run's jobs API (`runner_name`, `status`) before restarting any runner.
 - Tests must not depend on the time of day (digest hours, timezones) or on which python is first on PATH.
 - Watch runner saturation: when all runners are busy more than a third of the time and jobs queue for over 15 min, add runners if memory allows.
