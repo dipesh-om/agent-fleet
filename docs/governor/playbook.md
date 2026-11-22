@@ -119,6 +119,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - **"Waiting on the human" has a clock.** Any coordinator line "waiting on you / waiting on human" older than 30 min goes to the top of the pending list with the question and a recommendation; the governor alerts if it passes 2 h.
 - **Liveness is checked from outside.** The coordinator can't report its own death. A check outside the box runs every 30 min and alerts the human when the coordinator's state file is older than 45 min, any session shows "Login expired", or the box is unreachable. A relay with no ack after 30 min means the receiver is down: check liveness before resending.
 - **Entries for another session escalate.** An urgent entry addressed to another session (a planner, a deploy session) with no ack in 30 min goes on the human's pending list with the question and a recommendation. Logging "silent since" is not escalation.
+- **Measure idleness from dated evidence.** A lane's idle time comes from the last dated transcript entry or its pane output, never from a file's modified time (idle sessions get undated housekeeping lines appended). Before trusting an idle alarm, test it against a lane known to be idle.
 
 ## 9. Releases
 
