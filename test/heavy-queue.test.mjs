@@ -23,7 +23,7 @@ test('admit true for install with 1 running, 20 GB, load 10', () => {
   assert.equal(admit({ kind: 'install', memAvailableGb: 20, load5: 10, running: run('install', 1) }), true);
 });
 test('caps and memory scopes match the plan', () => {
-  assert.deepEqual(CAPS, { snapshot: 1, build: 2, verify: 2, install: 2, 'e2e-demo': 1, stress: 1 });
+  assert.deepEqual(CAPS, { snapshot: 1, build: 2, verify: 2, install: 2, 'e2e-demo': 2, stress: 1 });
   assert.deepEqual(MEMORY_MAX, { install: '8G', build: '6G', verify: '14G', snapshot: '8G', 'e2e-demo': '8G', stress: '12G' });
 });
 test('a second verify is admitted, a third is not', () => {
@@ -33,6 +33,12 @@ test('a second verify is admitted, a third is not', () => {
 test('a second verify still waits for memory and load', () => {
   assert.equal(admit({ kind: 'verify', memAvailableGb: 19, load5: 1, running: run('verify', 1) }), false);
   assert.equal(admit({ kind: 'verify', memAvailableGb: 32, load5: 13, running: run('verify', 1) }), false);
+});
+test('a second e2e-demo is admitted, a third is not, and it still waits for memory and load', () => {
+  assert.equal(admit({ kind: 'e2e-demo', memAvailableGb: 32, load5: 1, running: run('e2e-demo', 1) }), true);
+  assert.equal(admit({ kind: 'e2e-demo', memAvailableGb: 32, load5: 1, running: run('e2e-demo', 2) }), false);
+  assert.equal(admit({ kind: 'e2e-demo', memAvailableGb: 19, load5: 1, running: run('e2e-demo', 1) }), false);
+  assert.equal(admit({ kind: 'e2e-demo', memAvailableGb: 32, load5: 13, running: run('e2e-demo', 1) }), false);
 });
 test('admit rejects unknown kind', () => {
   assert.equal(admit({ kind: 'bogus', memAvailableGb: 32, load5: 1, running: [] }), false);
