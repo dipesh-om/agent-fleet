@@ -55,6 +55,7 @@ Precedence is top to bottom; the first match wins.
 - Questions addressed to a session belong to whoever owns its work now; when a session closes, its open questions move with the handover.
 - Label every message with its sender. A relayed human decision quotes the human's words with a time; nothing else may claim to be the human.
 - Dim text after `❯` is a suggestion, not a pending message.
+- A watcher that polls a notes file matches every heading level the writer uses and survives its own machine sleeping: the poll loop runs on the watcher's side with a fresh connection per poll, and it prints a visible "armed at N" line. After a watcher was down, the watching session reads everything since its last baseline before answering anything else.
 
 ## 4. Context: the only allowed slash command
 
