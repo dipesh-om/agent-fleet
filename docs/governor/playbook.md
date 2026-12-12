@@ -121,6 +121,8 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 - **Liveness is checked from outside.** The coordinator can't report its own death. A check outside the box runs every 30 min and alerts the human when the coordinator's state file is older than 45 min, any session shows "Login expired", or the box is unreachable. A relay with no ack after 30 min means the receiver is down: check liveness before resending.
 - **Entries for another session escalate.** An urgent entry addressed to another session (a planner, a deploy session) with no ack in 30 min goes on the human's pending list with the question and a recommendation. Logging "silent since" is not escalation.
 - **Measure idleness from dated evidence.** A lane's idle time comes from the last dated transcript entry or its pane output, never from a file's modified time (idle sessions get undated housekeeping lines appended). Before trusting an idle alarm, test it against a lane known to be idle.
+- **A human override reaches the plan.** When the human overrides a plan line (do it now, do it earlier, skip a wait), the coordinator edits that line in the operator's plan, marks the old line overtaken, and asks the operator to confirm. A GO with no "started" mark after 6 h is an alert on the pending list.
+- **Handed-over pushes freeze the branch.** Once a push is handed to the human, the lane does not move that branch (no merge of main, no new commit) until it has run. Push first, mark the PR ready at least 60 s later, so the ready-state CI run is the one kept.
 
 ## 9. Releases
 
