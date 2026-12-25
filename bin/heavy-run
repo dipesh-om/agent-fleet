@@ -3,7 +3,7 @@
 // kind: install|build|verify|snapshot|e2e-demo|stress. Exit code = the command's.
 // Env: HEAVY_DIR (default ~/coord/heavy), HEAVY_POLL_MS (default 10000, at least 10),
 //      HEAVY_NO_SCOPE=1 to skip systemd-run (tests only; the MemoryMax cap is then NOT applied and a warning is printed).
-// HEAVY_DIR holds the one shared queue that enforces the caps. A lane that points it somewhere else gets a queue of its own and
+// HEAVY_DIR holds the one shared queue that enforces the limit. A lane that points it somewhere else gets a queue of its own and
 // is no longer counted against the others, so leave it unset except in tests.
 // Admission looks at MemAvailable and load when a job starts, not at the memory of jobs admitted a moment ago, and a slot is held
 // while the wrapper (this process) is alive: the per-kind MemoryMax scopes are what bound each job.
@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CAPS, MEMORY_MAX } from '../lib/heavy/queue.mjs';
+import { MEMORY_MAX } from '../lib/heavy/queue.mjs';
 
 const userUmask = process.umask(0o077); // the queue files are for this user only; the command itself runs with the umask it was started with
 const dir = process.env.HEAVY_DIR || path.join(os.homedir(), 'coord', 'heavy');
@@ -35,8 +35,10 @@ const dd = argv.indexOf('--');
 if (dd < 0 || dd === argv.length - 1) usage();
 const [kind, ...flags] = argv.slice(0, dd);
 const cmd = argv.slice(dd + 1);
-if (!(kind in CAPS) || flags.some((f) => f !== '--priority')) usage();
+if (!(kind in MEMORY_MAX) || flags.some((f) => f !== '--priority')) usage();
 const priority = flags.includes('--priority');
+// The outer job holds the only slot, so a nested one would wait for itself for ever.
+if (process.env.HEAVY_HELD_DIR === dir) { console.error(`heavy-run: already inside a heavy job: run the ${kind} command directly, without heavy-run`); process.exit(2); }
 
 const id = `${process.pid}-${Date.now()}`;
 let child = null;
@@ -64,7 +66,7 @@ if (process.env.HEAVY_NO_SCOPE === '1') console.error(`heavy-run: HEAVY_NO_SCOPE
 const full = process.env.HEAVY_NO_SCOPE === '1' ? cmd
   : ['systemd-run', '--user', '--scope', '--quiet', '-p', `MemoryMax=${MEMORY_MAX[kind]}`, '--', ...cmd];
 process.umask(userUmask);
-child = spawn(full[0], full.slice(1), { stdio: 'inherit' });
+child = spawn(full[0], full.slice(1), { stdio: 'inherit', env: { ...process.env, HEAVY_HELD_DIR: dir } });
 process.umask(0o077);
 child.on('error', (e) => { console.error(`heavy-run: ${e.message}`); cleanup(); process.exit(127); });
 child.on('exit', (code, sig) => { cleanup(); process.exit(code ?? 128 + (os.constants.signals[sig] || 1)); });
