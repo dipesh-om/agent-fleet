@@ -1,5 +1,5 @@
 // bin/heavy-run end to end, with HEAVY_NO_SCOPE=1 (no systemd-run) and a private HEAVY_DIR. Skipped when the box itself is
-// below the admission gate (16 GB available, load5 at most 24), since the real gate is not bypassed.
+// below the admission gate (MIN_MEM_GB, MAX_LOAD5), since the real gate is not bypassed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -81,24 +81,30 @@ test('SIGTERM to the wrapper stops the command, exits 143 and frees the slot', {
 
 test('HEAVY_NO_SCOPE=1 says on stderr that the memory cap is not applied', { skip }, () => {
   const l = lane();
-  assert.match(l.run(['verify', '--', 'true']).stderr, /HEAVY_NO_SCOPE=1: running without the 14G MemoryMax scope/);
+  assert.match(l.run(['verify', '--', 'true']).stderr, /HEAVY_NO_SCOPE=1: running without the 10G MemoryMax scope/);
 });
 
-test('build: the third job waits for a slot until one of two running jobs ends', { skip }, async () => {
+test('a second job of another kind waits until the running one ends', { skip }, async () => {
   const l = lane();
   const go = path.join(l.dir, 'GO');
-  const hold = ['build', '--', 'sh', '-c', `while [ ! -f ${go} ]; do sleep 0.05; done`];
-  const a = start(l, hold);
-  const b = start(l, hold);
-  assert.ok(await until(() => /running=2/.test(status(l))), status(l));
-  const c = start(l, ['build', '--', 'sh', '-c', 'echo third']);
-  assert.ok(await until(() => /waiting for a build slot/.test(c.err)), c.err);
-  assert.match(status(l), /running=2 waiting=1/);
-  assert.equal(c.done, null);
+  const a = start(l, ['build', '--', 'sh', '-c', `while [ ! -f ${go} ]; do sleep 0.05; done`]);
+  assert.ok(await until(() => /running=1/.test(status(l))), status(l));
+  const b = start(l, ['install', '--', 'sh', '-c', 'echo second']);
+  assert.ok(await until(() => /waiting for a install slot/.test(b.err)), b.err);
+  assert.match(status(l), /running=1 waiting=1/);
+  assert.equal(b.done, null);
   fs.writeFileSync(go, '');
-  assert.ok(await until(() => a.done && b.done && c.done), 'all three finish');
-  assert.deepEqual([a.done.code, b.done.code, c.done.code], [0, 0, 0]);
-  assert.equal(c.out, 'third\n');
+  assert.ok(await until(() => a.done && b.done), 'both finish');
+  assert.deepEqual([a.done.code, b.done.code], [0, 0]);
+  assert.equal(b.out, 'second\n');
+});
+
+test('a heavy job inside a heavy job is refused at once instead of waiting for itself', { skip }, () => {
+  const l = lane();
+  const r = l.run(['verify', '--', process.execPath, bin, 'install', '--', 'true']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /already inside a heavy job/);
+  assert.match(status(l), /running=0 waiting=0/);
 });
 
 test('a bad HEAVY_POLL_MS is refused', () => {

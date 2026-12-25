@@ -95,7 +95,7 @@ Pool lanes re-read their task card from the SessionStart hook automatically.
 
 ## 7. Box health
 
-- Heavy jobs (install, build, verify, snapshot, e2e-demo, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue with per-kind caps, admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
+- Heavy jobs (install, build, verify, snapshot, e2e-demo, stress) go through `heavy-run <kind> -- <cmd>` (af#13): one shared queue that runs one job at a time (16 GB box), admission on free memory and load, and a systemd memory cap per job. Never point `HEAVY_DIR` elsewhere.
 - Sample CPU (from /proc/stat deltas, not just load), RAM, swap, disk, per-lane RSS and CPU, orphans, containers and busy runners every 5 min, and keep the history.
 - Report CPU as the 1-hour average of those samples, per machine (box and CI). A snapshot taken during the reporting script's own run misleads.
 - When available memory is under 15 GB or swap is above 80%: alert with the top 3 lanes by RAM and lower the lane cap one step.
